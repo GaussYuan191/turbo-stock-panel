@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { expect, it, vi } from 'vitest'
+import type { WatchlistQuoteSnapshot } from '@/lib/api'
+import { QK } from '@/lib/queryKeys'
+import { DesktopWatch } from './DesktopWatch'
+
+vi.mock('@/lib/theme', () => ({ useTheme: () => 'dark' }))
+
+it('pages by whole visible cards and recalculates the page size when the width changes', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const client = new QueryClient()
+  const names = ['甲', '乙', '丙', '丁', '戊', '己', '庚']
+  let width = 480
+  let measure!: () => void
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { measure = callback }
+    observe() {}
+    disconnect() {}
+  })
+  client.setQueryData(QK.watchlistQuotes(null), {
+    groups: [],
+    group_id: null,
+    quotes: names.map((name, index) => ({
+      symbol: `60000${index}.SH`, name, asset_type: 'stock', price: 10, change_pct: 0, change_amount: 0,
+      quote_freshness: { state: 'historical', message: '', data_date: null, quote_ts: null, checked_at: Date.now(), max_age_ms: 60_000 },
+    })),
+  } satisfies WatchlistQuoteSnapshot)
+
+  const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  const cards = () => [...host.querySelectorAll('[aria-label="自选行情"] button')].map(card => card.getAttribute('aria-label'))
+  try {
+    act(() => root.render(<QueryClientProvider client={client}><DesktopWatch /></QueryClientProvider>))
+    expect(cards()).toEqual(['查看 甲', '查看 乙', '查看 丙'])
+    const ticker = host.querySelector('main')!
+    expect(ticker.dataset.toolbarVisible).toBe('false')
+    act(() => ticker.dispatchEvent(new MouseEvent('pointermove', { bubbles: true })))
+    expect(ticker.dataset.toolbarVisible).toBe('false')
+    act(() => ticker.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+    expect(ticker.dataset.toolbarVisible).toBe('false')
+    act(() => button('展开顶部菜单').click())
+    expect(ticker.dataset.toolbarVisible).toBe('true')
+    act(() => ticker.dispatchEvent(new MouseEvent('pointerout', { bubbles: true })))
+    expect(ticker.dataset.toolbarVisible).toBe('true')
+    act(() => ticker.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(ticker.dataset.toolbarVisible).toBe('true')
+    act(() => button('收起顶部菜单').click())
+    expect(ticker.dataset.toolbarVisible).toBe('false')
+    expect(button('向左查看更多').disabled).toBe(true)
+    act(() => button('向右查看更多').click())
+    expect(cards()).toEqual(['查看 丁', '查看 戊', '查看 己'])
+    act(() => button('向右查看更多').click())
+    expect(cards()).toEqual(['查看 庚'])
+    expect(button('向右查看更多').disabled).toBe(true)
+    act(() => button('向左查看更多').click())
+    expect(cards()).toEqual(['查看 丁', '查看 戊', '查看 己'])
+    width = 650
+    act(() => measure())
+    expect(cards()).toEqual(['查看 甲', '查看 乙', '查看 丙', '查看 丁'])
+    act(() => button('向右查看更多').click())
+    expect(cards()).toEqual(['查看 戊', '查看 己', '查看 庚'])
+  } finally {
+    act(() => root.unmount())
+    client.clear()
+    host.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})

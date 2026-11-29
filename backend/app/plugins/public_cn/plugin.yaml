@@ -1,0 +1,14 @@
+name: public_cn
+display_name: "A 股公开数据（免 Key）"
+runtime: none
+entry: app.plugins.public_cn.provider:PublicChinaProvider
+datasets: [daily, adj_factor, realtime, minute, depth5, financial, stock_messages]
+description: "东方财富公开日线、分钟线和财务报表，腾讯公开实时行情和五档盘口，新浪公开股票与 ETF 复权资料。无需 API Key。"
+usage_notes:
+  - "日K：沪深京股票、ETF 和指数按标的请求，全市场历史同步耗时较长。"
+  - "分钟K：东方财富提供近期分钟线。更早的沪深股票与 ETF 分时按交易日查询 BaoStock 5 分钟线，图上标明来源与粒度。"
+  - "概念和行业：新浪公开板块成分每日采集，用于看板热度和成分股详情。"
+  - "除权因子：股票读取新浪累计因子。ETF 根据公开分红、份额折算与除权前收盘价计算事件因子。"
+  - "财务：提供主要指标、三张报表常用科目和股本变动，首次同步每只标的每表最多取最近八条。"
+  - "公开接口可能限流或临时不可达。可使用各能力的试拉按钮核对。"
+  - "个股消息：东方财富公告及新闻搜索，新闻相关性以原文为准。"

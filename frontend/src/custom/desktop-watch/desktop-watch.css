@@ -1,0 +1,112 @@
+:root.desktop-watch-document,
+:root.desktop-watch-document body {
+  background: transparent;
+}
+
+.desktop-watch-shell {
+  --watch-surface: 220 22% 97%;
+  background: hsl(var(--watch-surface) / var(--watch-alpha, 1));
+  border: 1px solid hsl(var(--border) / 0.76);
+  border-radius: 12px;
+}
+
+.dark .desktop-watch-shell {
+  --watch-surface: 225 12% 15%;
+}
+
+.desktop-watch-ball {
+  --watch-tint: 217 72% 60%;
+  border-radius: 50%;
+  border-color: hsl(var(--watch-tint) / 0.28);
+  background: radial-gradient(ellipse at 48% 20%, hsl(var(--watch-tint) / 0.13), transparent 73%),
+    hsl(var(--watch-surface) / var(--watch-alpha, 1));
+}
+
+.desktop-watch-ball[data-trend="up"] { --watch-tint: 352 67% 53%; }
+.desktop-watch-ball[data-trend="down"] { --watch-tint: 154 64% 42%; }
+
+.desktop-watch-header {
+  border-bottom: 1px solid hsl(var(--border) / 0.55);
+}
+
+.desktop-watch-ticker {
+  position: relative;
+}
+
+.desktop-watch-ticker > .desktop-watch-header {
+  position: absolute;
+  inset: 0 0 auto;
+  padding-right: 36px;
+  visibility: hidden;
+}
+
+.desktop-watch-menu-toggle {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 1;
+}
+
+.desktop-watch-ticker:not([data-toolbar-visible="true"]) > .desktop-watch-menu-toggle {
+  height: 19px;
+}
+
+.desktop-watch-quote-row {
+  flex: 0 0 72px;
+  margin-block: auto;
+}
+
+.desktop-watch-ticker .desktop-watch-page-arrow,
+.desktop-watch-ticker .desktop-watch-page-arrow:disabled {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.desktop-watch-ticker[data-toolbar-visible="true"] {
+  padding-top: 40px;
+}
+
+.desktop-watch-ticker[data-toolbar-visible="true"] > .desktop-watch-header {
+  visibility: visible;
+}
+
+.desktop-watch-quote-row:is(:hover, :has(:focus-visible)) .desktop-watch-page-arrow {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.desktop-watch-quote-row:is(:hover, :has(:focus-visible)) .desktop-watch-page-arrow:disabled {
+  opacity: 0.35;
+}
+
+.desktop-watch-page {
+  --watch-page-offset: 16px;
+  animation: desktop-watch-page-in 180ms ease-out;
+}
+
+.desktop-watch-page[data-direction="-1"] { --watch-page-offset: -16px; }
+
+@keyframes desktop-watch-page-in {
+  from { opacity: 0; transform: translateX(var(--watch-page-offset)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-watch-page { animation: none; }
+  .desktop-watch-page-arrow { transition: none; }
+}
+
+.desktop-watch-panel-header > button { width: 24px; }
+
+.desktop-watch-list > button + button {
+  border-top: 1px solid hsl(var(--border) / 0.45);
+}
+
+.desktop-watch-appearance {
+  background: hsl(var(--watch-surface) / 0.54);
+  border-bottom: 1px solid hsl(var(--border) / 0.55);
+}
+
+.desktop-watch-range {
+  accent-color: hsl(var(--accent));
+}
