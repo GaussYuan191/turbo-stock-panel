@@ -39,6 +39,9 @@ def _by_id(matrix: dict) -> dict[str, dict]:
 def test_packaged_windows_uses_public_defaults_without_overriding_saved_routes(monkeypatch):
     from app.api.settings import get_capability_matrix
 
+    # 本用例断言发行版默认白名单 (仅 public_cn); conftest 默认放开了白名单。
+    monkeypatch.delenv("TSP_ENABLED_SOURCES", raising=False)
+
     datasets = ["daily", "adj_factor", "realtime", "minute", "depth5", "financial", "stock_messages"]
     _fake_sources(monkeypatch, [{"name": "public_cn", "available": True, "datasets": datasets}])
     monkeypatch.setattr(capabilities, "_PACKAGED_WINDOWS", True)
@@ -366,7 +369,7 @@ def test_api_endpoint_full_minute_usable_follows_preference(monkeypatch):
     _fake_sources(
         monkeypatch,
         [{"name": "public_cn", "available": True, "datasets": datasets}],
-        [{"name": "eltdx", "display_name": "ELTDX", "datasets": ["full_minute"]}],
+        [{"name": "retired_feed", "display_name": "RETIRED", "datasets": ["full_minute"]}],
     )
     for name in (
         "get_realtime_data_provider", "get_daily_data_provider",

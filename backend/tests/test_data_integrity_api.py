@@ -179,12 +179,16 @@ def test_api_empty_scan_does_not_require_data_source(app_env):
         assert report["no_data_assets"] == ["etf"]
 
 
-def test_api_repair_reports_unavailable_source_without_starting_job(app_env):
+def test_api_repair_reports_unavailable_source_without_starting_job(app_env, monkeypatch):
+    from app.services import preferences
+
     app, store, root, _ = app_env
     part = root / "kline_daily/date=2026-10-29"
     part.mkdir(parents=True)
     (part / "part.parquet").write_bytes(b"bad parquet")
     report = integrity_check.run_check(root, asset_types=["stock"])
+    # 日K源钉在无能力的 tickflow: 声明式自定义源 (public_cn) 不参与本用例。
+    monkeypatch.setattr(preferences, "get_daily_data_provider", lambda: "tickflow")
     app.state.capabilities = SimpleNamespace(has=lambda cap: False)
     with TestClient(app) as client:
         response = client.post("/api/data/integrity/repair", json={"report_id": report["id"]})

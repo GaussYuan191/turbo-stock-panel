@@ -20,7 +20,9 @@ def _run_pipeline(tmp_path: Path, monkeypatch, minute_provider: str) -> tuple[di
     """跑 run_now 到分钟阶段, 返回 (result, sync_and_persist_minute 调用记录)。"""
     monkeypatch.setattr(daily_pipeline.settings, "data_dir", tmp_path)
     monkeypatch.setattr(preferences, "load", lambda: {
+        # 本用例只验证分钟阶段门控: 关掉个股/ETF/指数日K阶段, 免走指数维表。
         "pipeline_pull_a_share": False, "pipeline_pull_etf": False,
+        "pipeline_pull_index": False,
         "pipeline_regime_enabled": False, "minute_sync_enabled": True,
         "minute_sync_days": 5, "minute_data_provider": minute_provider,
         "adj_factor_provider": "tickflow",

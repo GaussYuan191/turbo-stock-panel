@@ -266,12 +266,14 @@ def test_routed_factor_permission_and_source_change(feed):
     from app.tickflow.capabilities import Cap, CapabilityLimits, CapabilitySet
 
     spec = factor_input(routed())
+    # 发行版默认除权源已是 public_cn; 本用例验证「档位不足 → 能力拒绝」, 显式钉在 tickflow。
+    preferences.save({"adj_factor_provider": "tickflow"})
     policy._persist(CapabilitySet({Cap.KLINE_DAILY_BATCH: CapabilityLimits(batch=10)}), "Free")
     with pytest.raises(TiveloError) as denied:
         source_provider(feed.store, spec)
     assert denied.value.code == ErrorCode.UNSUPPORTED_CAPABILITY
     preferences.save({"adj_factor_provider": "missing_plugin"})
-    assert preferences.get_adj_factor_provider() == "tickflow"
+    assert preferences.get_adj_factor_provider() == "public_cn"
     with pytest.raises(TiveloError) as changed:
         source_provider(feed.store, spec)
     assert changed.value.code == ErrorCode.DATA_CONFLICT
