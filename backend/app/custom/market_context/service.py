@@ -1,9 +1,11 @@
 """Compute dashboard statistics from completed public market observations."""
 
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, time, timedelta
 from statistics import mean
+from time import monotonic, sleep
 
 import polars as pl
 
@@ -98,13 +100,131 @@ def indices(as_of: date | None) -> dict:
     return _WORK.run(("indices", end, as_of is None), fetch, ttl_s=90)
 
 
-def _turnover(sh: pl.DataFrame, sz: pl.DataFrame) -> dict:
-    if sh.is_empty() or sz.is_empty():
+def _local_turnover(limit: int = 60) -> list[dict]:
+    """本地指数 enriched 聚合两市成交额 (腾讯/新浪日线不带成交额时兜底)。"""
+    from app.config import settings
+
+    try:
+        lf = pl.scan_parquet(
+            str(settings.data_dir / "kline_index_enriched" / "**" / "*.parquet"),
+            hive_partitioning=True, extra_columns="ignore",
+        )
+        frame = (
+            lf.filter(pl.col("symbol").is_in(["000001.SH", "399106.SZ"]))
+            .select("date", "symbol", "amount")
+            .drop_nulls("amount")
+            .group_by("date")
+            .agg(pl.col("amount").sum().alias("value"), pl.len().alias("n"))
+            .filter(pl.col("n") == 2)
+            .sort("date")
+            .tail(limit)
+            .collect()
+        )
+    except Exception as exc:  # noqa: BLE001 — 本地缺表/格式差异按无数据处理
+        logger.warning("本地成交额聚合失败: %s", exc)
+        return []
+    return frame.select("date", "value").to_dicts()
+
+
+_SOHU_HIS_URL = "https://q.stock.sohu.com/hisHq"
+_SOHU_TURNOVER_TTL = 600.0
+_sohu_turnover_cache: tuple[float, list[dict]] = (0.0, [])
+
+
+def _sohu_turnover() -> list[dict]:
+    """两市成交额兜底: 搜狐指数日线 (含成交额, 单位万元)。
+
+    腾讯/新浪的指数日线都不带 amount, 全新安装没有本地 amount 历史时
+    成交额卡片会一直为空; 这里按需回源一次并缓存 10 分钟。
+    """
+    global _sohu_turnover_cache
+    expires, cached = _sohu_turnover_cache
+    if monotonic() < expires and cached:
+        return cached
+    end = cn_now().date()
+    start = end - timedelta(days=120)
+    totals: dict[date, float] = {}
+    try:
+        for code in ("zs_000001", "zs_399106"):
+            response = None
+            for attempt in range(2):
+                try:
+                    # 同包内的请求封装, 复用 UA/超时
+                    response = sources._get(
+                        _SOHU_HIS_URL,
+                        params={
+                            "code": code,
+                            "start": start.strftime("%Y%m%d"),
+                            "end": end.strftime("%Y%m%d"),
+                            "stat": 1,
+                            "order": "D",
+                            "period": "d",
+                            "rt": "json",
+                        },
+                        referer="https://q.stock.sohu.com/",
+                    )
+                    break
+                except Exception:
+                    # 搜狐偶发 503, 退避后重试一次; 两次都失败才整体放弃。
+                    if attempt == 1:
+                        raise
+                    sleep(0.4)
+            if response is None:
+                continue
+            payload = json.loads(response.content.decode("gb18030", errors="replace"))
+            block = payload[0] if isinstance(payload, list) and payload else {}
+            for row in block.get("hq") or []:
+                if len(row) < 9:
+                    continue
+                try:
+                    when = date.fromisoformat(str(row[0]))
+                    amount = float(row[8]) * 1e4  # 万元 → 元
+                except (TypeError, ValueError):
+                    continue
+                totals[when] = totals.get(when, 0.0) + amount
+    except Exception as exc:  # noqa: BLE001 — 兜底失败按无数据处理
+        logger.warning("搜狐两市成交额兜底失败: %s", exc)
+        return []
+    rows = [{"date": when, "value": value} for when, value in sorted(totals.items())][-60:]
+    _sohu_turnover_cache = (monotonic() + _SOHU_TURNOVER_TTL, rows)
+    return rows
+
+
+def _realtime_turnover(day: date) -> dict | None:
+    """当日实时成交额 (腾讯/新浪指数快照含 amount), 补齐本地尚未落库的当天。"""
+    try:
+        quotes = custom.get_provider("public_cn").get_realtime_indices(
+            ["000001.SH", "399106.SZ"]
+        ) or []
+        by_symbol = {row.get("symbol"): row for row in quotes}
+        value = sum(
+            (by_symbol.get(code) or {}).get("amount") or 0
+            for code in ("000001.SH", "399106.SZ")
+        )
+        if value > 0 and len(by_symbol) == 2:
+            return {"date": day, "value": value}
+    except Exception as exc:  # noqa: BLE001 — 快照失败不影响历史曲线
+        logger.warning("实时两市成交额读取失败: %s", exc)
+    return None
+
+
+def _turnover(sh: pl.DataFrame, sz: pl.DataFrame, end: date | None = None) -> dict:
+    rows: list[dict] = []
+    if not sh.is_empty() and not sz.is_empty():
+        aligned = sh.select("date", "amount").join(
+            sz.select("date", "amount"), on="date"
+        ).sort("date").with_columns((pl.col("amount") + pl.col("amount_right")).alias("value"))
+        rows = aligned.select("date", "value").drop_nulls().tail(60).to_dicts()
+    if not rows:
+        rows = _local_turnover()
+    if not rows:
+        rows = _sohu_turnover()
+    if end is not None and rows and rows[-1]["date"] < end:
+        live = _realtime_turnover(end)
+        if live is not None:
+            rows = [*rows, live]
+    if not rows:
         return {"rows": []}
-    aligned = sh.select("date", "amount").join(
-        sz.select("date", "amount"), on="date"
-    ).sort("date").with_columns((pl.col("amount") + pl.col("amount_right")).alias("value"))
-    rows = aligned.select("date", "value").drop_nulls().tail(60).to_dicts()
     amounts = [row["value"] for row in rows]
     return {"rows": rows, "ma20": _average(amounts, 20), "ma60": _average(amounts, 60)}
 
@@ -146,7 +266,7 @@ def trends(as_of: date | None) -> dict:
         values, errors = _collect(tasks)
         return {
             "indices": [_index_row(code, name, values.get(code, pl.DataFrame())) for code, name in MAJOR.items()],
-            "turnover": _turnover(values.get("000001.SH", pl.DataFrame()), values.get("399106.SZ", pl.DataFrame())),
+            "turnover": _turnover(values.get("000001.SH", pl.DataFrame()), values.get("399106.SZ", pl.DataFrame()), end),
             "margin": _margin(values.get("margin", [])),
             "valuation": _valuation(values.get("valuation", []), values.get("bond", {})),
             "errors": errors,

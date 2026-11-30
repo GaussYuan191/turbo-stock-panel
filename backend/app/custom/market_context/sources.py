@@ -14,6 +14,13 @@ _EASTMONEY = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 _CSI = "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/indicator/000300indicator.xls"
 _CHINABOND = "https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/historyQuery"
 _CHINA = ZoneInfo("Asia/Shanghai")
+_YAHOO_SYMBOLS = {
+    "int_nikkei": "^N225",
+    "znb_KOSPI": "^KS11",
+    "hkHSI": "^HSI",
+    "usDJI": "^DJI",
+    "usIXIC": "^IXIC",
+}
 _GLOBAL = (
     ("usDJI", "道琼斯", "美股"),
     ("usIXIC", "纳斯达克综合", "美股"),
@@ -158,4 +165,36 @@ def global_quotes(tencent: bool) -> list[dict]:
             stamp = f"{parts[6]} {parts[7]}" if len(parts) > 7 else None
         result.append({"code": code, "name": name, "market": market, "value": price if price and price > 0 else None,
                        "change": change, "time": stamp, "source": source})
+    if not tencent:
+        # 新浪部分全球指数只返回 4 个字段 (无时间戳, 数值可能长期不更新),
+        # 用雅虎补一次最新报价; 失败保留原值, 不影响其他卡片。
+        for row in result:
+            symbol = _YAHOO_SYMBOLS.get(row["code"])
+            if row["time"] is not None or not symbol:
+                continue
+            try:
+                patch = _yahoo_quote(symbol)
+            except Exception:  # noqa: BLE001 — 兜底源失败不阻断整卡
+                continue
+            if patch.get("value"):
+                row.update(patch)
     return result
+
+
+def _yahoo_quote(symbol: str) -> dict:
+    from urllib.parse import quote as urlquote
+
+    payload = _get(
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{urlquote(symbol)}",
+        params={"interval": "1d", "range": "5d"},
+    ).json()
+    meta = payload["chart"]["result"][0]["meta"]
+    price = number(meta.get("regularMarketPrice"))
+    previous = number(meta.get("chartPreviousClose"))
+    stamp = meta.get("regularMarketTime")
+    return {
+        "value": price,
+        "change": (price / previous - 1) * 100 if price and previous else None,
+        "time": datetime.fromtimestamp(stamp, _CHINA).strftime("%Y-%m-%d %H:%M") if stamp else None,
+        "source": "Yahoo Finance",
+    }

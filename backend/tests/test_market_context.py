@@ -57,3 +57,106 @@ def test_stock_bond_spread_uses_same_day_yield_when_newer_one_exists():
     assert aligned["spread_date"] == earlier
     assert aligned["dividend_spread"] == pytest.approx(1.4)
     assert aligned["earnings_spread"] == pytest.approx(3.4)
+
+
+def test_local_turnover_sums_two_markets(tmp_path, monkeypatch):
+    from app import config
+
+    monkeypatch.setattr(config.settings, "data_dir", tmp_path)
+    folder = tmp_path / "kline_index_enriched"
+    for day in (date(2026, 11, 27), date(2026, 11, 28)):
+        part = folder / f"date={day.isoformat()}"
+        part.mkdir(parents=True)
+        pl.DataFrame({
+            "symbol": ["000001.SH", "399106.SZ"],
+            "date": [day, day],
+            "amount": [1.0e9, 2.0e9],
+        }).write_parquet(part / "part.parquet")
+
+    rows = service._local_turnover()
+
+    assert [row["date"] for row in rows] == [date(2026, 11, 27), date(2026, 11, 28)]
+    assert rows[-1]["value"] == pytest.approx(3.0e9)
+
+
+def test_turnover_falls_back_to_local_when_frames_have_no_amount(tmp_path, monkeypatch):
+    from app import config
+
+    monkeypatch.setattr(config.settings, "data_dir", tmp_path)
+    part = tmp_path / "kline_index_enriched" / "date=2026-11-28"
+    part.mkdir(parents=True)
+    pl.DataFrame({
+        "symbol": ["000001.SH", "399106.SZ"],
+        "date": [date(2026, 11, 28)] * 2,
+        "amount": [1.0e9, 2.0e9],
+    }).write_parquet(part / "part.parquet")
+
+    out = service._turnover(pl.DataFrame(), pl.DataFrame(), None)
+
+    assert len(out["rows"]) == 1
+    assert out["rows"][0]["value"] == pytest.approx(3.0e9)
+
+
+def test_global_quote_uses_yahoo_when_sina_lacks_timestamp(monkeypatch):
+    """新浪部分全球指数只返回 4 字段 (无时间戳且数值陈旧) → 雅虎补最新报价。"""
+    from app.custom.market_context import sources
+
+    class _Resp:
+        def __init__(self, *, content=None, payload=None):
+            self.content = content
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, *, params=None, referer=None):
+        if "sinajs" in url:
+            return _Resp(content='var hq_str_int_nikkei="日经,44946.64,-408.35,-0.90";'.encode("gb18030"))
+        return _Resp(payload={"chart": {"result": [{"meta": {
+            "regularMarketPrice": 60070.75,
+            "chartPreviousClose": 58644.63,
+            "regularMarketTime": 1796021103,
+        }}]}})
+
+    monkeypatch.setattr(sources, "_get", fake_get)
+    rows = sources.global_quotes(False)
+    nikkei = next(row for row in rows if row["code"] == "int_nikkei")
+
+    assert nikkei["value"] == pytest.approx(60070.75)
+    assert nikkei["source"] == "Yahoo Finance"
+    assert nikkei["time"]
+
+
+def test_sohu_turnover_sums_both_markets_and_retries(monkeypatch):
+    """本地没有 amount 历史时, 用搜狐指数日线兜底 (万元 → 元), 且 503 会重试。"""
+    import json
+
+    from app.custom.market_context import sources
+
+    monkeypatch.setattr(service, "_sohu_turnover_cache", (0.0, []))
+    calls: list[str] = []
+    failed_once = {"done": False}
+
+    class _Resp:
+        def __init__(self, payload):
+            self.content = json.dumps(payload, ensure_ascii=False).encode("gb18030")
+
+    def fake_get(url, *, params=None, referer=None):
+        code = params["code"]
+        calls.append(code)
+        if code == "zs_399106" and not failed_once["done"]:
+            failed_once["done"] = True
+            raise RuntimeError("503")
+        amount = 100000.0 if code == "zs_000001" else 50000.0
+        return _Resp([{"status": 0, "hq": [
+            ["2026-11-28", "3600", "3674", "68", "1.89%", "3592", "3674", "100", str(amount), "-"],
+        ]}])
+
+    monkeypatch.setattr(sources, "_get", fake_get)
+
+    rows = service._sohu_turnover()
+
+    assert calls == ["zs_000001", "zs_399106", "zs_399106"]
+    assert len(rows) == 1
+    assert rows[0]["date"] == date(2026, 11, 28)
+    assert rows[0]["value"] == pytest.approx(1.5e9)
