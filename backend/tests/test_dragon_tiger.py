@@ -243,3 +243,47 @@ def test_get_dragon_tiger_normalizes_provider_null_thscode(data_dir, monkeypatch
     payload = dt.get_dragon_tiger(data_dir, date(2026, 8, 28))
     assert payload["state"] == "ok"
     assert payload["all"]["stock_items"][0]["thscode"] == "002731.SZ"
+
+
+def test_em_provider_maps_and_aggregates_stock_rows():
+    """东财报表 → 前端契约: 百分比转小数、同股聚合、3日榜标记。"""
+    provider = dt._EmDragonTiger()
+    rows = [
+        {"SECUCODE": "300339.SZ", "SECURITY_CODE": "300339", "SECURITY_NAME_ABBR": "润和软件",
+         "CHANGE_RATE": 20.0058, "BILLBOARD_NET_AMT": 100.0, "BILLBOARD_BUY_AMT": 150.0,
+         "BILLBOARD_SELL_AMT": 50.0, "DEAL_NET_RATIO": 2.5,
+         "EXPLANATION": "连续三个交易日内，涨幅偏离值累计达到30%的证券"},
+        {"SECUCODE": "300339.SZ", "SECURITY_CODE": "300339", "SECURITY_NAME_ABBR": "润和软件",
+         "CHANGE_RATE": 20.0058, "BILLBOARD_NET_AMT": 50.0, "BILLBOARD_BUY_AMT": 80.0,
+         "BILLBOARD_SELL_AMT": 30.0, "DEAL_NET_RATIO": 1.2,
+         "EXPLANATION": "日涨幅达到15%的前5只证券"},
+    ]
+
+    board = provider._stocks(rows, "2026-11-30", org=False)
+
+    assert board["stock_count"] == 1
+    item = board["stock_items"][0]
+    assert item["net_value"] == pytest.approx(150.0)
+    assert item["buy_value"] == pytest.approx(230.0)
+    assert item["change"] == pytest.approx(0.200058)
+    assert item["range_days"] == 3
+
+
+def test_em_provider_groups_hot_money_by_seat():
+    provider = dt._EmDragonTiger()
+    rows = [
+        {"OPERATEDEPT_NAME": "宁波桑田路", "SECUCODE": "300339.SZ", "SECURITY_CODE": "300339",
+         "SECURITY_NAME_ABBR": "润和软件", "NET_AMT": 10.0, "ACT_BUY": 12.0, "ACT_SELL": 2.0,
+         "CHANGE_RATE": 20.0, "EXPLANATION": "日涨幅达到15%的前5只证券"},
+        {"OPERATEDEPT_NAME": "宁波桑田路", "SECUCODE": "002261.SZ", "SECURITY_CODE": "002261",
+         "SECURITY_NAME_ABBR": "拓维信息", "NET_AMT": 5.0, "ACT_BUY": 5.0, "ACT_SELL": 0.0,
+         "CHANGE_RATE": 10.0, "EXPLANATION": "日涨幅达到15%的前5只证券"},
+    ]
+
+    board = provider._hot_money(rows, "2026-11-30")
+
+    assert board["count"] == 1
+    seat = board["hot_money_items"][0]
+    assert seat["name"] == "宁波桑田路"
+    assert seat["buying"] == pytest.approx(15.0)
+    assert [r["thscode"] for r in seat["rows"]] == ["300339.SZ", "002261.SZ"]

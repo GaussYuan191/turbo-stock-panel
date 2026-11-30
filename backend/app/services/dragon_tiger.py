@@ -20,6 +20,7 @@ import logging
 import re
 from datetime import date as date_cls
 from pathlib import Path
+from typing import ClassVar
 
 from app.market_time import cn_today
 
@@ -67,12 +68,174 @@ def _prev_trading_day(data_dir: Path, d: date_cls) -> date_cls | None:
     return max(earlier) if earlier else None
 
 
-def _provider():
-    from app.data_providers import custom as custom_sources
+class DragonTigerError(RuntimeError):
+    """龙虎榜免费源不可用/当日未发布。"""
 
-    if not custom_sources.is_custom_provider("fuyao"):
+
+def _num(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
         return None
-    return custom_sources.get_provider("fuyao")
+    return number
+
+
+def _pct(value) -> float | None:
+    """东财百分比 (4.08) → 小数制 (0.0408)。"""
+    number = _num(value)
+    return number / 100 if number is not None else None
+
+
+def _range_days(explanation) -> int:
+    text = str(explanation or "")
+    return 3 if "连续三个交易日" in text or "三个交易日" in text else 1
+
+
+class _EmDragonTiger:
+    """免费源: 东方财富数据中心龙虎榜三张报表 (无需 Key)。
+
+    - 全部: RPT_DAILYBILLBOARD_DETAILSNEW
+    - 机构: RPT_ORGANIZATION_TRADE_DETAILS
+    - 游资: RPT_OPERATEDEPT_TRADE_DETAILS (席位 × 个股)
+    """
+
+    _URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+    _REPORTS: ClassVar[dict[str, str]] = {
+        "all": "RPT_DAILYBILLBOARD_DETAILSNEW",
+        "org": "RPT_ORGANIZATION_TRADE_DETAILS",
+        "hot_money": "RPT_OPERATEDEPT_TRADE_DETAILS",
+    }
+
+    def _rows(self, report: str, iso: str) -> list[dict]:
+        import httpx
+
+        params = {
+            "reportName": report,
+            "columns": "ALL",
+            "filter": f"(TRADE_DATE='{iso}')",
+            "pageNumber": 1,
+            "pageSize": 500,
+            "sortColumns": "SECURITY_CODE",
+            "sortTypes": "1",
+            "source": "WEB",
+            "client": "WEB",
+        }
+        rows: list[dict] = []
+        try:
+            with httpx.Client(
+                timeout=12,
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://data.eastmoney.com/"},
+            ) as client:
+                page = 1
+                while True:
+                    params["pageNumber"] = page
+                    payload = client.get(self._URL, params=params).json()
+                    if payload.get("code") != 0:
+                        raise DragonTigerError(
+                            f"龙虎榜接口返回异常: {payload.get('message') or payload.get('code')}"
+                        )
+                    result = payload.get("result") or {}
+                    rows.extend(result.get("data") or [])
+                    if page >= int(result.get("pages") or 0):
+                        break
+                    page += 1
+        except DragonTigerError:
+            raise
+        except Exception as exc:  # 网络/解析失败统一按源不可用
+            raise DragonTigerError(f"龙虎榜请求失败: {exc}") from exc
+        return rows
+
+    def dragon_tiger(self, board_type: str, iso: str | None) -> dict:
+        if iso is None:
+            raise DragonTigerError("缺少交易日")
+        rows = self._rows(self._REPORTS[board_type], iso)
+        if not rows:
+            raise DragonTigerError(f"{iso} 暂无龙虎榜数据")
+        if board_type == "hot_money":
+            return self._hot_money(rows, iso)
+        return self._stocks(rows, iso, org=board_type == "org")
+
+    def _stocks(self, rows: list[dict], iso: str, *, org: bool) -> dict:
+        items: dict[str, dict] = {}
+        for row in rows:
+            code = str(row.get("SECUCODE") or "").strip()
+            if not code:
+                continue
+            net = _num(row.get("BILLBOARD_NET_AMT" if not org else "NET_BUY_AMT")) or 0.0
+            item = items.get(code)
+            if item is None:
+                item = {
+                    "thscode": code,
+                    "ticker": str(row.get("SECURITY_CODE") or code[:6]),
+                    "name": row.get("SECURITY_NAME_ABBR"),
+                    "change": _pct(row.get("CHANGE_RATE")),
+                    "net_value": 0.0,
+                    "buy_value": 0.0,
+                    "sell_value": 0.0,
+                    "net_rate": _pct(row.get("DEAL_NET_RATIO") if not org else "RATIO"),
+                    "range_days": _range_days(row.get("EXPLANATION")),
+                    "hot_rank": None,
+                }
+                items[code] = item
+            item["net_value"] += net
+            if org:
+                item["buy_value"] += _num(row.get("BUY_AMT")) or 0.0
+                item["sell_value"] += _num(row.get("SELL_AMT")) or 0.0
+                item["org_net_value"] = item.get("org_net_value", 0.0) + net
+                item["org_buy_num"] = (item.get("org_buy_num") or 0) + int(row.get("BUY_COUNT") or 0)
+                item["org_sell_num"] = (item.get("org_sell_num") or 0) + int(row.get("SELL_COUNT") or 0)
+                item["org_net_rate"] = _pct(row.get("RATIO"))
+            else:
+                item["buy_value"] += _num(row.get("BILLBOARD_BUY_AMT")) or 0.0
+                item["sell_value"] += _num(row.get("BILLBOARD_SELL_AMT")) or 0.0
+            if _range_days(row.get("EXPLANATION")) == 3:
+                item["range_days"] = 3
+        ordered = sorted(items.values(), key=lambda i: i.get("net_value") or 0.0, reverse=True)
+        return {
+            "trade_date": iso,
+            "stock_count": len(ordered),
+            "count": len(rows),
+            "stock_items": ordered,
+            "hot_money_items": [],
+        }
+
+    def _hot_money(self, rows: list[dict], iso: str) -> dict:
+        seats: dict[str, dict] = {}
+        for row in rows:
+            name = str(row.get("OPERATEDEPT_NAME") or "").strip()
+            code = str(row.get("SECUCODE") or "").strip()
+            if not name or not code:
+                continue
+            net = _num(row.get("NET_AMT")) or 0.0
+            seat = seats.setdefault(name, {"name": name, "buying": 0.0, "rows": []})
+            seat["buying"] += net
+            seat["rows"].append(
+                {
+                    "thscode": code,
+                    "ticker": str(row.get("SECURITY_CODE") or code[:6]),
+                    "name": row.get("SECURITY_NAME_ABBR"),
+                    "change": _pct(row.get("CHANGE_RATE")),
+                    "net_value": net,
+                    "hot_money_item_net_value": net,
+                    "buy_value": _num(row.get("ACT_BUY")),
+                    "sell_value": _num(row.get("ACT_SELL")),
+                    "range_days": _range_days(row.get("EXPLANATION")),
+                }
+            )
+        for seat in seats.values():
+            seat["rows"].sort(key=lambda r: r.get("net_value") or 0.0, reverse=True)
+        ordered = sorted(seats.values(), key=lambda s: s["buying"], reverse=True)
+        return {
+            "trade_date": iso,
+            "count": len(ordered),
+            "stock_items": [],
+            "hot_money_items": ordered,
+        }
+
+
+def _provider():
+    """龙虎榜数据源: 免费东财数据中心 (fuyao 已下线, 不再依赖插件)。"""
+    return _EmDragonTiger()
 
 
 def _fetch_boards(provider, d: date_cls) -> dict:
@@ -244,7 +407,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
             with contextlib.suppress(OSError):
                 _store_cache(_cache_path(data_dir, actual), payload)
         return payload
-    except FuyaoError as e:
+    except (FuyaoError, DragonTigerError) as e:
         # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
         if trade_date is not None:
             prev = _prev_trading_day(data_dir, trade_date)
@@ -266,7 +429,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
                         _store_cache(_cache_path(data_dir, prev), {**base, "state": "ok"})
                     return {**base, "state": "fallback_prev",
                             "requested_date": explicit}
-                except FuyaoError:
+                except (FuyaoError, DragonTigerError):
                     pass
         logger.warning("龙虎榜拉取失败: %s", e)
         return {"state": "no_data", "message": str(e)}
