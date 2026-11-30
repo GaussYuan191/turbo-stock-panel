@@ -4,6 +4,7 @@
 
 name: tdxquant
 display_name: "TdxQuant (TdxAiData)"
+hidden: true
 runtime: python
 entry: app.plugins.tdxquant.provider:TdxQuantProvider
 check: app.plugins.tdxquant.provider:availability

@@ -22,6 +22,10 @@ def isolated_settings(tmp_path, monkeypatch):
     preferences._invalidate_cache()
     monkeypatch.setattr(secrets_store, "_cache", None)
     monkeypatch.setattr(secrets_store, "_cache_sig", None)
+    # 本发行版默认只启用 public_cn；本文件验证自定义源守卫, 显式放开白名单。
+    monkeypatch.setenv(
+        "TSP_ENABLED_SOURCES", "public_cn,tickflow,other,fixture_plugin,fixture_yaml"
+    )
     yield
     preferences._invalidate_cache()
 
@@ -34,6 +38,8 @@ def test_backward_sync_checks_only_active_source_before_each_write(tmp_path, mon
     symbol = "600000.SH"
     first = datetime(2026, 11, 2, 9, 31)
     second = first.replace(minute=32)
+    # 本用例验证 TickFlow 凭据/端点变化会让分钟源戳失效, 显式把分钟源钉在 tickflow。
+    preferences.save({"minute_data_provider": "tickflow"})
     secrets_store.save({"tickflow_api_key": "fixture-key"})
 
     def fetch(_symbols, *, on_segment, **_):
@@ -130,6 +136,8 @@ def test_mixed_assets_cannot_restart_with_new_source_between_groups(tmp_path, mo
     caps.grant(Cap.KLINE_MINUTE_BATCH)
     stock, etf = "600000.SH", "510300.SH"
     monkeypatch.setattr(repo, "get_etf_symbol_set", lambda: {etf})
+    # 两组资产之间更换凭据 → 源戳变化必须中止第二轮 (显式钉在 tickflow)。
+    preferences.save({"minute_data_provider": "tickflow"})
     fetched = []
 
     def fetch(symbols, *, on_segment, **_):

@@ -426,7 +426,7 @@ function DataSourceStep({ onNext, onBack }: { onNext: () => void; onBack: () => 
     },
   })
 
-  const rows: SourceRow[] = [
+  const allRows: SourceRow[] = [
     {
       name: 'tickflow',
       display: tfItem?.display_name || 'TickFlow',
@@ -470,6 +470,15 @@ function DataSourceStep({ onNext, onBack }: { onNext: () => void; onBack: () => 
     },
   ]
 
+  // 只展示后端实际返回的源: 本发行版只启用 A 股公开源 (免 Key, 无需配置),
+  // 因此列表为空属于正常状态, 不保留任何已隐藏源的 Key 表单。
+  const rows = allRows.filter(row => {
+    if (row.name === 'tickflow') return !!tfItem
+    if (row.name === 'fuyao') return !!fyPlugin
+    if (row.name === 'tdxquant') return !!tdxPlugin
+    return true
+  })
+
   return (
     <div>
       <div className="flex items-center gap-2.5">
@@ -479,8 +488,8 @@ function DataSourceStep({ onNext, onBack }: { onNext: () => void; onBack: () => 
         <h2 className="text-xl font-bold text-foreground">配置数据源</h2>
       </div>
       <p className="mt-2.5 text-sm text-secondary leading-relaxed">
-        下方数据服务均由第三方提供。TickFlow 不填 Key 即可用,填写后按档位解锁更多能力;
-        其余服务填写 Key 后启用。所有 Key 仅存本地,保存前会先验证。
+        当前发行版只启用「A 股公开数据（免 Key）」：东方财富日线与财务、腾讯实时行情与盘口、新浪复权因子。
+        所有数据源均无需配置 Key。
       </p>
 
       {/* 数据源面板: 每行一个源, 行内完成「看懂 → 配 Key」的闭环 */}
@@ -488,6 +497,10 @@ function DataSourceStep({ onNext, onBack }: { onNext: () => void; onBack: () => 
         <div className="mt-4 flex items-center gap-2 text-xs text-muted">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           正在加载数据源…
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="mt-4 rounded-card border border-border/70 bg-surface/60 px-4 py-5 text-sm text-secondary leading-relaxed">
+          本发行版只启用「A 股公开数据（免 Key）」，已内置且无需配置，可直接进入下一步。
         </div>
       ) : (
         <div className="mt-4 overflow-hidden rounded-card border border-border/70 bg-surface/60 backdrop-blur-sm">
@@ -677,13 +690,7 @@ function DataSourceStep({ onNext, onBack }: { onNext: () => void; onBack: () => 
 // ===== Step 3: 能力路由检测结果 =====
 // 以能力路由矩阵呈现: 每个标准化数据集一行, 展示当前生效源与可用性,
 // 不再以 TickFlow 档位为中心 —— 多源下各数据集独立路由, 矩阵即真相。
-// 进入本步时按默认优先级自动设置路由: 前者可用的能力归前者, 没有则顺延下一个可用源。
-
-// 自动路由的默认优先级 (前者可用的能力优先归前者)
-const ROUTE_PRIORITY = [
-  { name: 'tickflow', display: 'TickFlow' },
-  { name: 'fuyao', display: 'fuyao' },
-]
+// 进入本步时把每个能力自动归到矩阵给出的第一个可用候选。
 
 function ResultStep({ onNext, onBack }: { onNext: () => void; onBack: () => void }) {
   const qc = useQueryClient()
@@ -707,11 +714,9 @@ function ResultStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
     const changes: { label: string; to: string }[] = []
     for (const cap of matrix.data.capabilities) {
       if (!cap.field) continue   // 不可路由能力 (仅 TickFlow 提供) 跳过
-      const pick = ROUTE_PRIORITY.find(p => (
-        p.name === 'tickflow'
-          ? cap.tf_available
-          : cap.candidates.some(c => c.name === p.name && c.available)
-      ))
+      // 候选已按发行版白名单过滤 (本发行版只有 A 股公开源), 取第一个可用候选。
+      // 不用 tf_available 判定: 矩阵可以在候选里排除已停用源, 但档位标记仍为真。
+      const pick = cap.candidates.find(c => c.available)
       if (!pick || pick.name === cap.current) continue   // 全都不可用或无需变化: 保持现状
       desired[cap.field] = pick.name
       changes.push({ label: cap.label, to: pick.display })
@@ -729,7 +734,7 @@ function ResultStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
       .catch(e => setApplyError(`自动设置能力路由失败: ${(e as Error).message}`))
   }, [matrix.data])   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const activeName = prefs.data?.daily_data_provider || 'tickflow'
+  const activeName = prefs.data?.daily_data_provider || 'public_cn'
   const isTickflow = activeName === 'tickflow'
   const routes = matrix.data?.capabilities ?? []
   // 是否配置成功 —— 免费档(free)或付费档(api_key)都算;None 档算未配置

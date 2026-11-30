@@ -23,6 +23,7 @@ usable 契约: 每个能力额外给出 usable = 生效源当前能否真正提�
 
 from __future__ import annotations
 
+import os
 import sys
 
 from app.data_providers import custom as custom_sources
@@ -92,13 +93,29 @@ CAPABILITY_REGISTRY: list[dict] = [
 ]
 
 _PACKAGED_WINDOWS = sys.platform == "win32" and getattr(sys, "frozen", False)
-_PUBLIC_CN_DEFAULTS = {"daily", "adj_factor", "realtime", "minute", "depth5", "financial"}
+_PUBLIC_CN_DEFAULTS = {
+    "daily", "adj_factor", "realtime", "minute", "full_minute", "depth5", "financial",
+}
 _BY_FIELD = {cap["field"]: cap for cap in CAPABILITY_REGISTRY}
+
+# 本发行版启用的数据源白名单: 默认只保留 A 股公开数据 (免 Key)。
+# 其余内置源/插件/自定义源仍可加载, 但不进能力候选、不出现在设置页,
+# 存量偏好由 preferences getter 回退到这里的默认源。
+# TSP_ENABLED_SOURCES=a,b 仅供测试/定制发行版临时放开 (默认不读该变量)。
+_DEFAULT_ENABLED_SOURCES = frozenset({"public_cn"})
+
+
+def enabled_sources() -> frozenset[str]:
+    """发行版数据源白名单 (默认 public_cn)。"""
+    raw = os.environ.get("TSP_ENABLED_SOURCES", "").strip()
+    if not raw:
+        return _DEFAULT_ENABLED_SOURCES
+    return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
 def default_provider(field: str) -> str:
     cap = _BY_FIELD[field]
-    if _PACKAGED_WINDOWS and cap["id"] in _PUBLIC_CN_DEFAULTS:
+    if "public_cn" in enabled_sources() and cap["id"] in _PUBLIC_CN_DEFAULTS:
         return "public_cn"
     return cap["default"]
 
@@ -124,8 +141,13 @@ def _tier_base(tier: str) -> str:
     return text.split()[0].split("+")[0]
 
 
-def _declared_sources() -> list[dict]:
-    """插件 + 自定义源 → 统一能力声明视图。未注册 (hidden/加载失败) 的源不会出现。"""
+def _declared_sources(
+    source_filter: frozenset[str] | None = None,
+) -> list[dict]:
+    """插件 + 自定义源 → 统一能力声明视图。未注册 (hidden/加载失败) 的源不会出现。
+
+    source_filter 非空时只保留白名单内的源 (本发行版只启用 public_cn)。
+    """
     rows: list[dict] = []
     for plugin in custom_sources.list_plugins():
         rows.append({
@@ -146,6 +168,8 @@ def _declared_sources() -> list[dict]:
             "status": "ok",
             "kind": "custom",
         })
+    if source_filter is not None:
+        rows = [row for row in rows if row["name"] in source_filter]
     return rows
 
 
@@ -158,7 +182,13 @@ def _display_of(sources: list[dict], name: str) -> str:
     return name
 
 
-def build_capability_matrix(current: dict[str, str], tickflow_tier: str = "none") -> dict:
+def build_capability_matrix(
+    current: dict[str, str],
+    tickflow_tier: str = "none",
+    *,
+    include_tickflow: bool = True,
+    source_filter: frozenset[str] | None = None,
+) -> dict:
     """注册表 + 源能力声明 + 当前偏好 → 能力路由矩阵。
 
     current 为 {偏好字段: 当前值}, 由 API 层经 preferences getters 注入;
@@ -172,7 +202,7 @@ def build_capability_matrix(current: dict[str, str], tickflow_tier: str = "none"
     """
     tier_base = _tier_base(tickflow_tier)
     tier_rank = _TIER_RANK.get(tier_base, -1)
-    sources = _declared_sources()
+    sources = _declared_sources(source_filter)
 
     capabilities = []
     for cap in CAPABILITY_REGISTRY:
@@ -181,7 +211,7 @@ def build_capability_matrix(current: dict[str, str], tickflow_tier: str = "none"
         tf_available = cap.get("tickflow_supported", True) and tier_rank >= _TIER_RANK[cap["tf_tier"]]
         candidates: list[dict] = []
         pending: list[dict] = []
-        if tf_available:
+        if tf_available and include_tickflow:
             candidates.append(dict(_TICKFLOW_CANDIDATE))
         for s in sources:
             if cap["id"] not in s["datasets"]:
@@ -244,7 +274,12 @@ def _current_routing() -> dict[str, str]:
     }
 
 
-def resolve_capability_sources(tickflow_tier: str = "none") -> list[dict]:
+def resolve_capability_sources(
+    tickflow_tier: str = "none",
+    *,
+    include_tickflow: bool = False,
+    source_filter: frozenset[str] | None = None,
+) -> list[dict]:
     """每个能力一行: 生效源 + 展示名 + 该源当前能否真正提供 (usable)。
 
     与 build_capability_matrix 同口径 (复用同一 candidates 组装), 供服务层
@@ -255,7 +290,9 @@ def resolve_capability_sources(tickflow_tier: str = "none") -> list[dict]:
     返回 [{id, label, field, source, source_display, usable, tf_available}]。
     """
     tier_rank = _TIER_RANK.get(_tier_base(tickflow_tier), -1)
-    sources = _declared_sources()
+    if source_filter is None:
+        source_filter = enabled_sources()
+    sources = _declared_sources(source_filter)
     current = _current_routing()
 
     rows: list[dict] = []
@@ -265,7 +302,7 @@ def resolve_capability_sources(tickflow_tier: str = "none") -> list[dict]:
             continue
         effective = current.get(field, default_provider(field))
         tf_available = cap.get("tickflow_supported", True) and tier_rank >= _TIER_RANK[cap["tf_tier"]]
-        provider_names = {"tickflow"} if tf_available else set()
+        provider_names = {"tickflow"} if (tf_available and include_tickflow) else set()
         provider_names |= {
             s["name"] for s in sources
             if cap["id"] in s["datasets"] and s["available"]

@@ -152,13 +152,18 @@ class MinuteRefreshService:
             return False
 
     def active_provider(self) -> str:
-        """全量分钟生效源名；失效的自定义源不得静默伪装成 TickFlow。"""
+        """全量分钟生效源名；可用名单外/运行期失效的源不得静默伪装成默认源。"""
         try:
-            saved = str(preferences.load().get("full_minute_data_provider", "tickflow") or "tickflow").lower()
+            saved = str(preferences.load().get("full_minute_data_provider") or "").strip().lower()
             selected = preferences.get_full_minute_data_provider()
-            if saved != "tickflow" and selected == "tickflow":
-                return f"unavailable:{saved}"
-            return selected
+            if not saved or saved == selected:
+                return selected
+            from app.data_providers import custom as custom_sources
+            from app.data_providers.capabilities import enabled_sources
+
+            if saved in enabled_sources() or saved in custom_sources.names():
+                return selected
+            return f"unavailable:{saved}"
         except Exception:  # noqa: BLE001
             return "unavailable:unknown"
 

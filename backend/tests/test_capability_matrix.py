@@ -50,12 +50,13 @@ def test_packaged_windows_uses_public_defaults_without_overriding_saved_routes(m
         row = fresh[dataset]
         assert row["default"] == row["effective"] == "public_cn"
         assert row["usable"]
-    assert fresh["full_minute"]["default"] == "tickflow"
-    assert fresh["full_minute"]["effective"] == "tickflow"
+    assert fresh["full_minute"]["default"] == "public_cn"
+    assert fresh["full_minute"]["effective"] == "public_cn"
 
     saved.update({"daily_data_provider": "tickflow", "minute_data_provider": "removed_source"})
     persisted = _by_id(get_capability_matrix())
-    assert persisted["daily"]["effective"] == "tickflow"
+    # 白名单外的存量路由 (含本发行版已停用的 tickflow) 一律回退默认 public_cn
+    assert persisted["daily"]["effective"] == "public_cn"
     assert persisted["daily"]["default"] == "public_cn"
     assert persisted["minute"]["effective"] == "public_cn"
 
@@ -337,9 +338,9 @@ def test_api_endpoint_injects_all_routing_preferences(monkeypatch):
 
     captured: dict[str, dict] = {}
 
-    def _spy(current, tickflow_tier="none"):
+    def _spy(current, tickflow_tier="none", **kwargs):
         captured["current"] = dict(current)
-        return build_capability_matrix(current, tickflow_tier=tickflow_tier)
+        return build_capability_matrix(current, tickflow_tier=tickflow_tier, **kwargs)
 
     monkeypatch.setattr(capabilities_mod, "build_capability_matrix", _spy)
     settings_api.get_capability_matrix()
@@ -351,29 +352,33 @@ def test_api_endpoint_injects_all_routing_preferences(monkeypatch):
 
 
 def test_api_endpoint_full_minute_usable_follows_preference(monkeypatch):
-    """端到端回归 (#301 用户场景): 低档位 + 已路由自定义源 → 全量分钟卡片可用。
+    """端到端回归: 全量分钟默认路由到 A 股公开源, 卡片可用。
 
-    修复前: API 层漏传偏好, effective 恒 tickflow, 档位不足 → usable=False。
+    发行版只启用 public_cn (ENABLED_SOURCES), 白名单外的自定义源即使声明
+    full_minute 也不进候选 —— 这里同时验证「默认可路由」与「白名单外不出现」。
     """
     from app.api import settings as settings_api
     from app.services import preferences
     from app.tickflow import policy
 
+    datasets = ["daily", "adj_factor", "realtime", "minute", "full_minute",
+                "depth5", "financial", "stock_messages"]
     _fake_sources(
         monkeypatch,
-        [],
+        [{"name": "public_cn", "available": True, "datasets": datasets}],
         [{"name": "eltdx", "display_name": "ELTDX", "datasets": ["full_minute"]}],
     )
     for name in (
         "get_realtime_data_provider", "get_daily_data_provider",
         "get_minute_data_provider", "get_depth5_data_provider",
         "get_adj_factor_provider", "get_financial_provider",
+        "get_full_minute_data_provider", "get_stock_messages_provider",
     ):
-        monkeypatch.setattr(preferences, name, lambda: "tickflow")
-    monkeypatch.setattr(preferences, "get_full_minute_data_provider", lambda: "eltdx")
-    monkeypatch.setattr(policy, "base_tier_name", lambda: "pro")
+        monkeypatch.setattr(preferences, name, lambda: "public_cn")
+    monkeypatch.setattr(policy, "base_tier_name", lambda: "none")
 
     fm = _by_id(settings_api.get_capability_matrix())["full_minute"]
-    assert fm["effective"] == "eltdx"
+    assert fm["effective"] == "public_cn"
     assert fm["usable"] is True
     assert fm["tf_available"] is False
+    assert [c["name"] for c in fm["candidates"]] == ["public_cn"]

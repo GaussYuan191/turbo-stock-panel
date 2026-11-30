@@ -4,6 +4,7 @@
 
 name: fuyao
 display_name: "fuyao"
+hidden: true
 runtime: none
 entry: app.plugins.fuyao.provider:FuyaoProvider
 check: app.plugins.fuyao.provider:availability

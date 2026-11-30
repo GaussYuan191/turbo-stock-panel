@@ -1187,6 +1187,10 @@ class KlineRepository:
         except Exception as e:  # noqa: BLE001
             logger.debug("指数 enriched 缓存刷新跳过: %s", e)
 
+    def reload_instruments(self) -> None:
+        """只重载个股维表缓存 (首启补全后调用, 不触发 enriched 重算)。"""
+        self._refresh_instruments()
+
     def _refresh_instruments(self) -> None:
         """加载 instruments 到内存。"""
         try:

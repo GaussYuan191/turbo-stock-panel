@@ -260,7 +260,8 @@ def get_minute_refresh_interval() -> int:
 
 # ===== 数据源选择 (默认 TickFlow；第一阶段仅日K切换入口) =====
 
-_ALLOWED_DATA_PROVIDERS = {"tickflow"}
+# 本发行版只启用 A 股公开数据源; 白名单外的存量偏好由 _validated_provider 回退默认。
+_ALLOWED_DATA_PROVIDERS = {"public_cn"}
 DATA_SOURCE_JOB_TIMEOUT_MIN_S = 60
 
 
@@ -372,11 +373,17 @@ def set_backtest_worker_rss_limit_gib(gib: int) -> int:
 
 
 def _allowed_data_providers() -> set[str]:
-    try:
-        from app.data_providers import custom as custom_sources
-        return _ALLOWED_DATA_PROVIDERS | custom_sources.names()
-    except Exception:  # noqa: BLE001
+    """可用数据源 = 本发行版白名单 (capabilities.enabled_sources), 单一权威。
+
+    白名单之外的插件/自定义源即使已注册也不接受路由: 存量偏好回退发行版默认,
+    避免「配置里指向一个不展示的源」导致页面门控与实际取数不一致。
+    """
+    from app.data_providers.capabilities import enabled_sources
+
+    allowed = set(enabled_sources())
+    if not allowed:
         return set(_ALLOWED_DATA_PROVIDERS)
+    return allowed
 
 
 def _configured_provider(pref_key: str) -> str:
@@ -399,6 +406,35 @@ def _validated_provider(raw: str, pref_key: str) -> str:
         "数据源偏好 %s=%r 不在可用列表 %s, 回退 %s",
         pref_key, raw, sorted(allowed), fallback)
     return fallback
+
+
+def normalize_data_providers() -> dict[str, str]:
+    """把白名单外的存量数据源偏好一次性落盘为发行版默认源 (启动调用)。
+
+    只改写非法值, 合法值原样保留; 返回实际改写项。这样下游的「失效源」判定
+    不必再兼容历史默认值 (saved != selected 即失效), 日志也不会每次取偏好都告警。
+    """
+    from app.data_providers.capabilities import (
+        CAPABILITY_REGISTRY,
+        default_provider,
+        enabled_sources,
+    )
+
+    allowed = enabled_sources()
+    current = load()
+    updates: dict[str, str] = {}
+    for cap in CAPABILITY_REGISTRY:
+        field = cap.get("field")
+        if not field:
+            continue
+        value = str(current.get(field) or "").strip().lower()
+        # 未设置 = 跟随默认, 无需落盘; 只有显式写了白名单外的源才迁移。
+        if value and value not in allowed:
+            updates[field] = default_provider(field)
+    if updates:
+        save(updates)
+        logger.warning("数据源偏好已迁移到发行版默认源: %s", updates)
+    return updates
 
 
 def configured_daily_data_provider() -> str:

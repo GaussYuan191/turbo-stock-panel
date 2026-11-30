@@ -577,14 +577,14 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
   const prefs = usePreferences()
   const sources = useQuery({ queryKey: QK.dataSources, queryFn: api.dataSources })
   const matrix = useQuery({ queryKey: QK.capabilityMatrix, queryFn: api.capabilityMatrix })
-  const [selected, setSelected] = useState<string>('tickflow') // 当前在下方配置的源 name
+  const [selected, setSelected] = useState<string>('public_cn') // 当前在下方配置的源 name
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
 
   const builtin: DataSourceItem[] = sources.data?.builtin ?? []
   const pluginList: PluginDataSourceItem[] = sources.data?.plugins ?? []
   const customList: DataSourceItem[] = sources.data?.custom ?? []
   const errors = sources.data?.errors ?? []
-  const activeName = prefs.data?.daily_data_provider || 'tickflow'
+  const activeName = prefs.data?.daily_data_provider || 'public_cn'
 
   const pluginItems: DataSourceItem[] = pluginList.map(p => ({
     name: p.name, display_name: p.display_name, datasets: p.datasets,
@@ -600,16 +600,16 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
 
   // ===== 各能力当前的有效提供方 (除权 same_as_daily = 跟随日K) =====
   // 用于能力芯片"服务中"态与详情卡标识: 路由切换在上方能力路由区, 这里只读展示
-  const dailyPref = prefs.data?.daily_data_provider || 'tickflow'
-  const adjPref = prefs.data?.adj_factor_provider || 'same_as_daily'
+  const dailyPref = prefs.data?.daily_data_provider || 'public_cn'
+  const adjPref = prefs.data?.adj_factor_provider || 'public_cn'
   const effProvider: Record<string, string> = {
     daily: dailyPref,
     adj_factor: adjPref === 'same_as_daily' ? dailyPref : adjPref,
-    minute: prefs.data?.minute_data_provider || 'tickflow',
-    full_minute: prefs.data?.full_minute_data_provider || 'tickflow',
-    realtime: prefs.data?.realtime_data_provider || 'tickflow',
-    depth5: prefs.data?.depth5_data_provider || 'tickflow',
-    financial: prefs.data?.financial_data_provider || 'tickflow',
+    minute: prefs.data?.minute_data_provider || 'public_cn',
+    full_minute: prefs.data?.full_minute_data_provider || 'public_cn',
+    realtime: prefs.data?.realtime_data_provider || 'public_cn',
+    depth5: prefs.data?.depth5_data_provider || 'public_cn',
+    financial: prefs.data?.financial_data_provider || 'public_cn',
     stock_messages: prefs.data?.stock_messages_provider || 'public_cn',
   }
   const servingDatasets = (name: string) =>
@@ -639,7 +639,7 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
     mutationFn: (name: string) => api.deleteDataSource(name),
     onSuccess: () => {
       invalidateSources()
-      setSelected('tickflow')
+      setSelected('public_cn')
       setConfirmDelete(null)
       toast('数据源已删除', 'success')
     },
@@ -926,10 +926,10 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                 key={selected}
                 initial={null}
                 existingName={undefined}
-                onCancel={() => setSelected('tickflow')}
+                onCancel={() => setSelected('public_cn')}
                 onSaved={() => {
                   invalidateSources()
-                  setSelected('tickflow')
+                  setSelected('public_cn')
                 }}
                 activeName={activeName}
                 onActivate={(name) => switchProvider.mutate(name)}
@@ -939,7 +939,7 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                 key={selected}
                 initial={null}
                 existingName={selected}
-                onCancel={() => setSelected('tickflow')}
+                onCancel={() => setSelected('public_cn')}
                 onSaved={() => {
                   invalidateSources()
                   // 强制清除该源的详情缓存, 下次编辑重新拉取最新配置

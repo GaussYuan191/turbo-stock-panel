@@ -729,13 +729,32 @@ def get_preferences() -> dict:
 
 @router.get("/data-sources")
 def list_data_sources() -> dict:
-    """列出已加载的数据源 (内置 / 插件 / 用户自定义)。"""
+    """列出已加载的数据源 (内置 / 插件 / 用户自定义)。
+
+    本发行版只启用 A 股公开源: 白名单之外的源不返回, 前端因此只展示 public_cn。
+    """
     from app.data_providers import custom as custom_sources
+    from app.data_providers.capabilities import enabled_sources
+
+    allowed = enabled_sources()
+    builtin_sources = [
+        {"name": "tickflow", "display_name": "TickFlow",
+         "datasets": ["daily", "adj_factor", "realtime", "minute"]},
+    ]
     return {
-        "builtin": [{"name": "tickflow", "display_name": "TickFlow", "datasets": ["daily", "adj_factor", "realtime", "minute"]}],
-        "plugins": custom_sources.list_plugins(),
-        "custom": custom_sources.list_sources(),
-        "errors": custom_sources.errors(),
+        "builtin": [src for src in builtin_sources if src["name"] in allowed],
+        "plugins": [
+            plugin for plugin in custom_sources.list_plugins()
+            if plugin.get("name") in allowed
+        ],
+        "custom": [
+            source for source in custom_sources.list_sources()
+            if source.get("name") in allowed
+        ],
+        "errors": [
+            error for error in custom_sources.errors()
+            if error.get("name") in allowed
+        ],
         "config_dir": str(custom_sources.data_sources_dir()),
     }
 
@@ -748,7 +767,7 @@ def get_capability_matrix() -> dict:
     TickFlow 当前档位由 tickflow policy 注入 (候选按档位过滤),
     组装逻辑在 data_providers.capabilities, 本层保持薄。
     """
-    from app.data_providers.capabilities import build_capability_matrix
+    from app.data_providers.capabilities import build_capability_matrix, enabled_sources
     from app.services import preferences
     from app.tickflow import policy
 
@@ -764,6 +783,8 @@ def get_capability_matrix() -> dict:
             "stock_messages_provider": preferences.get_stock_messages_provider(),
         },
         tickflow_tier=policy.base_tier_name(),
+        include_tickflow=False,
+        source_filter=enabled_sources(),
     )
 
 

@@ -199,7 +199,7 @@ export function Data() {
     queryFn: api.dataSources,
     staleTime: 60_000,
   })
-  const activeProvider = prefs.data?.daily_data_provider || 'tickflow'
+  const activeProvider = prefs.data?.daily_data_provider || 'public_cn'
   const activeDataSourceName = activeProvider === 'tickflow'
     ? 'TickFlow'
     : (findDataSource(dataSources.data, activeProvider)?.display_name || activeProvider)

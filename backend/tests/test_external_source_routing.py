@@ -206,6 +206,8 @@ def test_all_declared_routes_survive_cold_upgrades_and_rollback(tmp_path, monkey
 
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "workbench"))
     monkeypatch.setenv("TICKFLOW_API_KEY", "")
+    # 本发行版默认只启用 public_cn；此用例验证第三方源扩展契约，显式放开白名单。
+    monkeypatch.setenv("TSP_ENABLED_SOURCES", NAME)
     with ThreadingHTTPServer(("127.0.0.1", 0), Source) as source:
         worker = threading.Thread(target=source.serve_forever, daemon=True)
         worker.start()

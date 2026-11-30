@@ -831,12 +831,22 @@ def _write_minute_partition(df: pl.DataFrame, minute_dir: Path, *, missing_only:
 
 
 def _selected_minute_provider_name() -> str:
-    """识别偏好 getter 静默回退的失效自定义分钟源。"""
-    saved = str(preferences.load().get("minute_data_provider", "tickflow") or "tickflow").lower()
+    """识别偏好 getter 静默回退的失效分钟源。
+
+    只有「已写配置的源不在可用名单里」才算失效 (卸载/依赖丢失) — 此时返回
+    unavailable 让调用方 fail-closed。白名单内的源即使 getter 被替换/回退,
+    也按生效源处理, 不误报。
+    """
+    saved = str(preferences.load().get("minute_data_provider") or "").strip().lower()
     selected = preferences.get_minute_data_provider()
-    if saved != "tickflow" and selected == "tickflow":
-        return f"unavailable:{saved}"
-    return selected
+    if not saved or saved == selected:
+        return selected
+    from app.data_providers import custom as custom_sources
+    from app.data_providers.capabilities import enabled_sources
+
+    if saved in enabled_sources() or saved in custom_sources.names():
+        return selected
+    return f"unavailable:{saved}"
 
 
 class MinuteSourceStamp(NamedTuple):
@@ -1415,7 +1425,13 @@ def fetch_archived_chart_minute(symbol: str, day: date, *, refresh: bool = False
         return pl.DataFrame()
 
     def fetch():
-        frame = archive(symbol, day)
+        try:
+            frame = archive(symbol, day)
+        except ProviderRequestError as exc:
+            # 归档源不可用时返回空帧并进入 300s 缓存: 否则每次点历史蜡烛都要
+            # 等一次连接超时 (BaoStock 实测约 6s), 详情页分时一直转圈。
+            logger.warning("历史分时归档不可用 (%s %s): %s", symbol, day, exc)
+            frame = pl.DataFrame()
         if source != minute_source_stamp():
             raise WorkBusyError("分钟数据源已变化，请重新加载")
         return frame

@@ -47,8 +47,8 @@ describe('buildProviderRouting', () => {
       ['realtime', 'depth5', 'daily', 'minute', 'full_minute'],
       CAPS,
     )
-    expect(routing.adj_factor_provider).toBe('tickflow')
-    expect(routing.financial_data_provider).toBe('tickflow')
+    expect(routing.adj_factor_provider).toBe(DEFAULT_ROUTING.adj_factor_provider)
+    expect(routing.financial_data_provider).toBe(DEFAULT_ROUTING.financial_data_provider)
   })
 
   it('每个可路由字段都被覆盖 (防止再漏能力)', () => {
@@ -66,7 +66,7 @@ describe('buildProviderRouting', () => {
       CAPS,
     )
     expect(routing.adj_factor_provider).toBe(DEMO)
-    expect(routing.financial_data_provider).toBe('tickflow')
+    expect(routing.financial_data_provider).toBe(DEFAULT_ROUTING.financial_data_provider)
     expect(Object.keys(routing).sort()).toEqual([...ALL_FIELDS].sort())
   })
 

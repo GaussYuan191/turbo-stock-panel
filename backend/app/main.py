@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -202,6 +203,15 @@ async def _application_lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001
         logger.warning("custom data sources init failed: %s", e)
 
+    # 数据源白名单迁移: 白名单外的存量路由 (如旧版默认 tickflow/已停用插件)
+    # 一次性落盘为发行版默认源, 避免每次取偏好都回退告警、也让失效源判定可靠。
+    try:
+        from app.services import preferences as _prefs
+
+        _prefs.normalize_data_providers()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("data provider normalization failed: %s", e)
+
     # 自定义源必须先注册,能力探测才能补充其数据集能力。
     capset = detect_capabilities()
     app.state.capabilities = capset
@@ -219,6 +229,27 @@ async def _application_lifespan(app: FastAPI):
             )
     except Exception as e:  # noqa: BLE001 — 仅日志, 失败不影响启动
         logger.warning("能力路由日志输出失败: %s", e)
+
+    # 首次启动/旧安装可能没有个股维表: 空维表会让「搜索标的、加自选」直接不可用。
+    # 放到后台线程补一次, 不阻塞 ready; 东财列表不可用时 sync 会回退新浪名单。
+    def _bootstrap_instruments_if_empty() -> None:
+        try:
+            if not repo.get_instruments().is_empty():
+                return
+            from app.services import instrument_sync
+
+            rows = instrument_sync.sync_instruments(store.data_dir)
+            if rows:
+                repo.reload_instruments()
+                logger.info("首次启动补全个股维表: %d 只", rows)
+        except Exception as e:  # noqa: BLE001 — 补全失败不阻塞启动
+            logger.warning("首次启动补全个股维表失败: %s", e)
+
+    threading.Thread(
+        target=_bootstrap_instruments_if_empty,
+        name="instruments-bootstrap",
+        daemon=True,
+    ).start()
 
     # 发布完整冻结快照后再启动行情与监控线程，避免首批事件使用未完成的注册表。
     from app.extensions.packages import start_managed_extensions
@@ -282,8 +313,6 @@ async def _application_lifespan(app: FastAPI):
     # 停机缺口自检: 延迟后台扫描, 发现最近交易日的盘中快照/缺口时自动创建
     # 修复任务 (盘中停机→次日开实时场景, 不修则坏数据被"只刷今天"分支永久留存)
     try:
-        import threading
-
         from app.services.data_integrity import boot_integrity_check
 
         timer = threading.Timer(30.0, boot_integrity_check, args=(app.state,))

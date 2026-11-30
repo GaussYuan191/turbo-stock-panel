@@ -1,14 +1,14 @@
 import type { CapabilityRoute, ProviderField } from '@/lib/api'
 
-/** 全部可路由偏好字段的默认生效源。 */
+/** 全部可路由偏好字段的默认生效源 (本发行版只启用 A 股公开源)。 */
 export const DEFAULT_ROUTING: Record<ProviderField, string> = {
-  daily_data_provider: 'tickflow',
-  adj_factor_provider: 'tickflow',
-  minute_data_provider: 'tickflow',
-  full_minute_data_provider: 'tickflow',
-  depth5_data_provider: 'tickflow',
-  realtime_data_provider: 'tickflow',
-  financial_data_provider: 'tickflow',
+  daily_data_provider: 'public_cn',
+  adj_factor_provider: 'public_cn',
+  minute_data_provider: 'public_cn',
+  full_minute_data_provider: 'public_cn',
+  depth5_data_provider: 'public_cn',
+  realtime_data_provider: 'public_cn',
+  financial_data_provider: 'public_cn',
   stock_messages_provider: 'public_cn',
 }
 
