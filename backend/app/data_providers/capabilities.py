@@ -277,7 +277,7 @@ def _current_routing() -> dict[str, str]:
 def resolve_capability_sources(
     tickflow_tier: str = "none",
     *,
-    include_tickflow: bool = False,
+    include_tickflow: bool = True,
     source_filter: frozenset[str] | None = None,
 ) -> list[dict]:
     """每个能力一行: 生效源 + 展示名 + 该源当前能否真正提供 (usable)。
@@ -286,6 +286,10 @@ def resolve_capability_sources(
     的门禁判断与日志标签使用 —— 门禁必须看「生效源能否提供」, 而不是只看
     TickFlow 套餐 (路由到插件时 TickFlow 档位无关; 同理路由到 TickFlow 而
     档位不足时, 插件声明了也不该被算作可用)。
+
+    默认保留 TickFlow 候选: 本函数服务于真实取数门禁, 生效源可能就是
+    TickFlow; 发行版「不展示 TickFlow」只由能力矩阵 API 传
+    include_tickflow=False 表达。
 
     返回 [{id, label, field, source, source_display, usable, tf_available}]。
     """
