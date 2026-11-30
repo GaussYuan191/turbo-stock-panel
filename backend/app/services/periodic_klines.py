@@ -156,6 +156,16 @@ def _minutes(repo, capset, symbol, asset, start, end, refresh):
         logger.warning("分钟周期取数失败 (%s): %s", symbol, exc)
         remote = pl.DataFrame()
         failed = True
+        # 免费公开源的分钟端点只保留近期窗口 (腾讯 320 根 / 新浪 1023 根):
+        # 长窗口失败时用最近 20 天再取一次 (新浪 5m 约覆盖 21 天),
+        # 让图表显示可得区间并标记 partial, 而不是整块 502。
+        # 写盘路径 (sync) 不走这里, 不受影响。
+        recent = max(start, end - timedelta(days=20))
+        if recent > start:
+            try:
+                remote = _minute_window(capset, symbol, asset, recent, end, refresh)
+            except (ProviderRequestError, WorkBusyError):
+                remote = pl.DataFrame()
     if asset != "index":
         daily = repo.get_daily_asset(asset, symbol, start, end, columns=["date", "close", "raw_close"])
         if remote.is_empty() and local.is_empty() and not daily.is_empty():

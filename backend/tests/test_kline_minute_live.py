@@ -148,3 +148,32 @@ def test_in_continuous_session_boundaries(hour: int, minute: int, expected: bool
 
 def test_in_continuous_session_rejects_weekend():
     assert in_continuous_session(datetime(2026, 8, 29, 10, 0, tzinfo=CN_TZ)) is False
+
+
+def test_historical_minute_source_failure_returns_none(monkeypatch):
+    """数据源断连时历史分时不得 502。
+
+    回归: 详情页点历史蜡烛时, 实时源 + 归档源都失败 → 之前直接抛 502,
+    前端弹「公开接口请求失败」并无限转圈。现在返回 200 + source=none。
+    """
+    from app.data_providers.base import ProviderRequestError
+    from app.services import kline_sync
+
+    client = _client()
+    monkeypatch.setattr(_FakeRepo, "get_minute", lambda self, *a, **k: pl.DataFrame())
+
+    def _down(*_a, **_k):
+        raise ProviderRequestError("Server disconnected without sending a response.")
+
+    monkeypatch.setattr(kline_sync, "fetch_minute_single", _down)
+    monkeypatch.setattr(kline_sync, "historical_minute_chart_frequency", lambda *_: None)
+    monkeypatch.setattr(kline_sync, "fetch_archived_chart_minute", _down)
+
+    resp = client.get(
+        "/api/kline/minute", params={"symbol": "600000.SH", "date": "2026-08-20"}
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "none"
+    assert body["rows"] == []

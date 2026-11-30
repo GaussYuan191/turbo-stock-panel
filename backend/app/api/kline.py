@@ -1218,10 +1218,18 @@ def get_minute(
     if trade_date is None:
         # 本地无任何分钟K, 尝试从当前有效分钟源拉取当天
         trade_date = cn_today()
-        df = kline_sync.fetch_minute_single(
-            symbol, trade_date, asset_type=asset_type, capset=capset,
-            raw_basis=raw_basis,
-        )
+        from app.data_providers.base import ProviderRequestError
+
+        try:
+            df = kline_sync.fetch_minute_single(
+                symbol, trade_date, asset_type=asset_type, capset=capset,
+                raw_basis=raw_basis,
+            )
+        except ProviderRequestError as exc:
+            logger.warning("分时实时取数失败 (%s %s): %s", symbol, trade_date, exc)
+            import polars as pl
+
+            df = pl.DataFrame()
         if raw_basis:
             df = minute_adjust.apply_minute_adjustment(df, repo.store.data_dir, asset_type)
         price_limit = _get_price_limit_info(
@@ -1254,11 +1262,19 @@ def get_minute(
     if live and trade_date == cn_today() and in_continuous_session():
         # 详情分时轮询: 当日盘中实时拉取最新一根K, 不落盘; 拉空(源侧延迟/
         # 时段边界)则落回下方本地优先路径。
-        live_df = kline_sync.fetch_minute_single(
-            symbol, trade_date, asset_type=asset_type, capset=capset,
-            raw_basis=raw_basis,
-            **retry_options,
-        )
+        from app.data_providers.base import ProviderRequestError
+
+        try:
+            live_df = kline_sync.fetch_minute_single(
+                symbol, trade_date, asset_type=asset_type, capset=capset,
+                raw_basis=raw_basis,
+                **retry_options,
+            )
+        except ProviderRequestError as exc:
+            logger.warning("分时实时取数失败 (%s %s): %s", symbol, trade_date, exc)
+            import polars as pl
+
+            live_df = pl.DataFrame()
         if not live_df.is_empty():
             if raw_basis:
                 live_df = minute_adjust.apply_minute_adjustment(
@@ -1324,26 +1340,39 @@ def get_minute(
     if historical_local and not refresh:
         return _gzip_payload(request, partial_response, pref_key="minute_batch_compress")
 
-    # 本地无数据 (或当日盘中数据落后) → 从当前有效分钟源实时拉取
-    live_df = kline_sync.fetch_minute_single(
-        symbol, trade_date, asset_type=asset_type, capset=capset,
-        raw_basis=raw_basis,
-        **retry_options,
-    )
+    # 本地无数据 (或当日盘中数据落后) → 从当前有效分钟源实时拉取。
+    # 源不可用 (限流/断连) 不能让整个详情页 502: 继续走 5m / 归档兜底,
+    # 全部拿不到时按 source=none 返回空行, 由前端显示无数据而不是报错弹窗。
+    import polars as pl
+
+    from app.data_providers.base import ProviderRequestError
+
+    def _try_minute(**kwargs):
+        try:
+            return kline_sync.fetch_minute_single(
+                symbol, trade_date, asset_type=asset_type, capset=capset,
+                raw_basis=raw_basis, **kwargs, **retry_options,
+            )
+        except ProviderRequestError as exc:
+            logger.warning("分时取数失败 (%s %s %s): %s", symbol, trade_date, kwargs, exc)
+            return pl.DataFrame()
+
+    live_df = _try_minute()
     frequency, provider = "1m", None
     if historical_local and not live_df.is_empty() and live_df.height <= df.height:
         return _gzip_payload(request, partial_response, pref_key="minute_batch_compress")
     if live_df.is_empty() and trade_date < today:
         fallback = kline_sync.historical_minute_chart_frequency(asset_type)
         if fallback:
-            live_df = kline_sync.fetch_minute_single(
-                symbol, trade_date, asset_type=asset_type, capset=capset, raw_basis=raw_basis, freq=fallback,
-                **retry_options,
-            )
+            live_df = _try_minute(freq=fallback)
             if not live_df.is_empty():
                 frequency = fallback
     if live_df.is_empty() and trade_date < today and asset_type in {"stock", "etf"}:
-        live_df = kline_sync.fetch_archived_chart_minute(symbol, trade_date, refresh=refresh)
+        try:
+            live_df = kline_sync.fetch_archived_chart_minute(symbol, trade_date, refresh=refresh)
+        except ProviderRequestError as exc:
+            logger.warning("历史分时归档不可用 (%s %s): %s", symbol, trade_date, exc)
+            live_df = pl.DataFrame()
         if not live_df.is_empty():
             frequency, provider = "5m", "BaoStock"
     if historical_local and live_df.is_empty():
