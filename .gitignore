@@ -29,6 +29,7 @@ node_modules/
 
 # ===== Vite =====
 frontend/dist/
+frontend/dist.old.*/
 frontend/.vite/
 backend/static/
 backend/app/static/
@@ -77,6 +78,7 @@ tivelo_pro_dynamic*.whl
 # ===== AI IDE =====
 .trae/
 .zcode/
+.workbuddy/
 
 # ===== TypeScript build cache =====
 frontend/tsconfig*.tsbuildinfo
