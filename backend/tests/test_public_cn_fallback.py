@@ -1,0 +1,315 @@
+"""public_cn 东财不可用时的兜底契约测试。
+
+覆盖: 日K/分钟腾讯兜底解析与量纲 (科创板股→手)、长历史回补 fail-closed、
+本地维表兜底、成交额缺失时的列类型。全部假响应, 不依赖网络。
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import polars as pl
+import pytest
+
+from app import config
+from app.data_providers.base import ProviderRequestError
+from app.plugins.public_cn.provider import PublicChinaProvider
+
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+class _Resp:
+    def __init__(self, payload):
+        self._payload = payload
+        self.text = json.dumps(payload, ensure_ascii=False)
+        self.content = self.text.encode("gb18030", errors="replace")
+
+    def json(self):
+        return self._payload
+
+
+def _provider(monkeypatch, payload) -> PublicChinaProvider:
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(provider, "_get", lambda url, referer, params=None: _Resp(payload))
+    return provider
+
+
+def test_daily_falls_back_to_tencent_when_eastmoney_fails(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    payload = {
+        "code": 0,
+        "data": {"sh600519": {"day": [
+            ["2026-11-27", "1469.990", "1472.360", "1481.410", "1452.990", "39808.000"],
+            ["2026-11-30", "1465.000", "1465.500", "1490.000", "1456.360", "47754.000"],
+        ]}},
+    }
+    monkeypatch.setattr(provider, "_get", lambda url, referer, params=None: _Resp(payload))
+
+    rows = provider._bars(
+        "600519.SH", 101,
+        datetime(2026, 11, 26), datetime(2026, 11, 30, 23, 59),
+    )
+
+    assert [row["date"].isoformat() for row in rows] == ["2026-11-27", "2026-11-30"]
+    assert rows[-1]["close"] == 1465.5
+    assert rows[-1]["volume"] == 47754.0
+    assert rows[-1]["amount"] is None
+
+
+def test_daily_fallback_converts_star_volume_to_lots(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    payload = {"data": {"sh688981": {"day": [
+        ["2026-11-30", "133.080", "135.680", "139.980", "131.630", "89472585.000"],
+    ]}}}
+    monkeypatch.setattr(provider, "_get", lambda url, referer, params=None: _Resp(payload))
+
+    rows = provider._bars(
+        "688981.SH", 101, datetime(2026, 11, 29), datetime(2026, 11, 30, 23, 59),
+    )
+
+    assert rows[0]["volume"] == pytest.approx(894725.85)
+
+
+def test_long_history_does_not_silently_use_tencent(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    called = []
+    monkeypatch.setattr(
+        provider, "_get",
+        lambda *a, **k: called.append(1) or _Resp({"data": {}}),
+    )
+
+    with pytest.raises(ProviderRequestError):
+        provider._bars(
+            "600519.SH", 101, datetime(2018, 1, 1), datetime(2026, 11, 30),
+        )
+    assert called == []
+
+
+def test_minute_fallback_returns_beijing_wallclock_rows(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    payload = {"data": {"sh600519": {"m1": [
+        ["202611300930", "1465.00", "1465.00", "1466.00", "1464.00", "354.0", {}, "0"],
+        ["202611301500", "1465.01", "1465.50", "1465.50", "1465.01", "2923.0", {}, "0"],
+    ]}}}
+    monkeypatch.setattr(provider, "_get", lambda url, referer, params=None: _Resp(payload))
+
+    rows = provider._bars(
+        "600519.SH", 1, datetime(2026, 11, 30), datetime(2026, 11, 30, 23, 59),
+    )
+
+    assert [row["datetime"] for row in rows] == [
+        datetime(2026, 11, 30, 9, 30), datetime(2026, 11, 30, 15, 0),
+    ]
+    assert rows[0]["volume"] == 354.0
+    assert rows[0]["amount"] is None
+
+
+def test_instruments_fall_back_to_local_parquet(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.settings, "data_dir", tmp_path)
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    pl.DataFrame({
+        "symbol": ["600519.SH", "000001.SZ", "bad-code"],
+        "name": ["贵州茅台", "平安银行", "坏代码"],
+        "code": ["600519", "000001", "000000"],
+        "exchange": ["SH", "SZ", "SZ"],
+        "region": ["CN", "CN", "CN"],
+        "type": ["stock", "stock", "stock"],
+        "listing_date": ["2001-08-27", "1991-04-03", None],
+    }).write_parquet(folder / "instruments.parquet")
+
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(provider, "_fetch_instruments", lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")))
+    rows = provider.get_instruments("stock")
+
+    assert [row["symbol"] for row in rows] == ["600519.SH", "000001.SZ"]
+    assert rows[0]["ext"]["listing_date"] == "2001-08-27"
+
+
+def test_tencent_cover_windows():
+    now = datetime.now(_SHANGHAI)
+    assert PublicChinaProvider._tencent_covers(101, now - timedelta(days=30))
+    assert not PublicChinaProvider._tencent_covers(101, now - timedelta(days=1200))
+    assert PublicChinaProvider._tencent_covers(1, now - timedelta(days=2))
+    assert not PublicChinaProvider._tencent_covers(1, now - timedelta(days=30))
+
+
+def test_sina_daily_parses_and_converts_shares_to_lots(monkeypatch):
+    payload = [{
+        "day": "2026-11-30", "open": "3600.538", "high": "3674.492",
+        "low": "3592.509", "close": "3674.492", "volume": "64397096000",
+    }]
+    provider = _provider(monkeypatch, payload)
+    rows = provider._sina_bars(
+        "000001.SH", 101, datetime(2026, 11, 29), datetime(2026, 11, 30, 23, 59),
+    )
+
+    assert rows[0]["close"] == 3674.492
+    assert rows[0]["volume"] == pytest.approx(643970960.0)
+    assert rows[0]["amount"] is None
+
+
+def test_bar_chain_falls_back_to_sina_when_tencent_fails(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_tencent_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("tencent down")),
+    )
+    payload = [{
+        "day": "2026-11-30", "open": "1465.0", "high": "1490.0",
+        "low": "1456.36", "close": "1465.5", "volume": "4775406",
+    }]
+    monkeypatch.setattr(provider, "_get", lambda url, referer, params=None: _Resp(payload))
+
+    rows = provider._bars(
+        "600519.SH", 101, datetime(2026, 11, 29), datetime(2026, 11, 30, 23, 59),
+    )
+
+    assert rows[0]["close"] == 1465.5
+    assert rows[0]["volume"] == pytest.approx(47754.06)
+
+
+def test_bar_chain_fails_closed_on_long_history(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_tencent_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("tencent down")),
+    )
+    monkeypatch.setattr(
+        provider, "_sina_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("sina down")),
+    )
+    monkeypatch.setattr(
+        provider, "_eastmoney_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("eastmoney down")),
+    )
+
+    with pytest.raises(ProviderRequestError):
+        provider._bars("600519.SH", 101, datetime(2018, 1, 1), datetime(2026, 11, 30))
+
+
+def test_eastmoney_circuit_breaker_skips_after_failure(monkeypatch):
+    provider = PublicChinaProvider()
+    calls = []
+
+    def _down(*_a, **_k):
+        calls.append(1)
+        raise ProviderRequestError("blocked")
+
+    monkeypatch.setattr(provider, "_get", _down)
+    for _ in range(2):
+        with pytest.raises(ProviderRequestError):
+            provider._eastmoney("https://example.invalid", {})
+
+    # 第二次起不再发请求 (熔断), 只保留首次的真实网络失败
+    assert len(calls) == 1
+
+
+def _sina_line(ticker, name, open_, prev, price, high, low, volume, amount):
+    fields = [
+        name, f"{open_:.3f}", f"{prev:.3f}", f"{price:.3f}", f"{high:.3f}", f"{low:.3f}",
+        "0", "0", f"{volume:.0f}", f"{amount:.0f}",
+        *(["0"] * 20), "2026-11-30", "15:00:00", "00", "",
+    ]
+    return f'var hq_str_{ticker}="' + ",".join(fields) + '";'
+
+
+def test_sina_realtime_units_index_vs_stock(monkeypatch):
+    text = "\n".join([
+        _sina_line("sh600519", "贵州茅台", 1465.0, 1472.36, 1465.5, 1490.0, 1456.36, 4775406, 7007969842),
+        _sina_line("sh000001", "上证指数", 3600.538, 3606.486, 3674.492, 3674.492, 3592.508, 643970960, 1094820262234),
+    ])
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_get",
+        lambda *a, **k: SimpleNamespace(content=text.encode("gb18030")),
+    )
+
+    stock = provider._sina_realtime_rows(["600519.SH"], "stock")[0]
+    index = provider._sina_realtime_rows(["000001.SH"], "index")[0]
+
+    assert stock["volume"] == pytest.approx(47754.06)   # 股 → 手
+    assert index["volume"] == pytest.approx(643970960.0)  # 指数本身为手
+
+
+def _sina_page(prefix: str, start: int, count: int) -> list[dict]:
+    rows = []
+    for offset in range(count):
+        code = f"{start + offset:06d}"
+        rows.append({"symbol": f"{prefix}{code}", "code": code, "name": f"标的{code}"})
+    return rows
+
+
+def test_instrument_list_falls_back_to_sina_and_pages(monkeypatch):
+    """东财 clist 断连 → 新浪名单兜底; 按 100 条/页翻到不足一页为止。"""
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_instruments",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    pages = {1: _sina_page("sh", 600000, 100), 2: _sina_page("sh", 600100, 3)}
+    calls: list[int] = []
+
+    def fake_get(url, referer, params=None):
+        calls.append(params["page"])
+        return _Resp(pages[params["page"]])
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+
+    rows = provider._fetch_instruments("stock")
+
+    assert calls == [1, 2]
+    assert len(rows) == 103
+    assert rows[0]["symbol"] == "600000.SH"
+    assert rows[0]["exchange"] == "SH"
+    assert rows[0]["type"] == "stock"
+
+
+def test_instrument_list_skips_foreign_and_duplicate_symbols(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_instruments",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    page = [
+        {"symbol": "sh600519", "code": "600519", "name": "贵州茅台"},
+        {"symbol": "hk00700", "code": "00700", "name": "腾讯控股"},
+        {"symbol": "sz000001", "code": "000001", "name": "平安银行"},
+        {"symbol": "sz000001", "code": "000001", "name": "平安银行"},
+        {"symbol": "bj920000", "code": "920000", "name": "安徽凤凰"},
+    ]
+    monkeypatch.setattr(provider, "_get", lambda *a, **k: _Resp(page))
+
+    rows = provider._fetch_instruments("stock")
+
+    assert [row["symbol"] for row in rows] == ["000001.SZ", "600519.SH", "920000.BJ"]
+
+
+def test_instrument_index_still_fails_closed_without_eastmoney(monkeypatch):
+    """新浪没有指数名单节点: 指数维表不得假装成功返回空列表。"""
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_instruments",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+
+    with pytest.raises(ProviderRequestError):
+        provider._fetch_instruments("index")

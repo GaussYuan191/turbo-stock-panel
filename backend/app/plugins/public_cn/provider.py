@@ -9,6 +9,7 @@ import re
 import time
 from bisect import bisect_left
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from itertools import pairwise
 from types import SimpleNamespace
@@ -22,7 +23,10 @@ from app.plugins.public_cn.sectors import get_memberships
 
 logger = logging.getLogger(__name__)
 
-_DATASETS = ("daily", "adj_factor", "realtime", "minute", "depth5", "financial", "stock_messages")
+_DATASETS = (
+    "daily", "adj_factor", "realtime", "minute", "full_minute", "depth5",
+    "financial", "stock_messages",
+)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _SYMBOL = re.compile(r"[0-9]{6}\.(?:SH|SZ|BJ)")
 _QUOTE_ROW = re.compile(r'v_((?:sh|sz|bj)[0-9]{6})="([^"\r\n]*)"')
@@ -35,8 +39,32 @@ _INSTRUMENT_FILTERS = {
     "index": "m:1+t:1,m:0+t:5",
 }
 _FRAME_BATCH = 20
+# 免费公开源没有全市场分时批量端点: full_minute 一轮 = 标的数 个单只请求。
+# 8 并发下全市场一轮约 1.5~2 分钟, 由服务层按「仅修复轮」把节奏降到 60s+。
+_FULL_MINUTE_WORKERS = 8
 _KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+_TRENDS_URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
+_MINUTE_KLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
+_TENCENT_DAILY_URL = "https://ifzq.gtimg.cn/appstock/app/kline/kline"
+_SINA_KLINE_URL = (
+    "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php"
+    "/CN_MarketData.getKLineData"
+)
+_SINA_QUOTE_URL = "https://hq.sinajs.cn/list="
+_SINA_QUOTE_BATCH = 400
+_SINA_QUOTE_ROW = re.compile(r'var hq_str_((?:sh|sz|bj)[0-9]{6})="([^"]*)"')
+# 东财连接级失败后的冷却时长: 期间直接走免费源, 不再每轮重试被封的端点。
+_EM_COOLDOWN_SECONDS = 600
 _MARKET_URL = "https://push2.eastmoney.com/api/qt/clist/get"
+# 新浪行情中心列表 (免费, 无需 Key): 东财 clist 断连时的全市场维表兜底。
+# 单页最多 100 条 (num 传更大也只返回 100), 按 symbol 升序翻页直至不足一页。
+_SINA_LIST_URL = (
+    "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php"
+    "/Market_Center.getHQNodeData"
+)
+_SINA_LIST_NODES = {"stock": "hs_a", "etf": "etf_hq_fund"}
+_SINA_LIST_PAGE = 100
+_SINA_LIST_MAX_PAGES = 80
 _FINANCIAL_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 _BAR_COLUMNS = ("open", "high", "low", "close", "volume", "amount")
 _FREQUENCIES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "60m": 60}
@@ -212,6 +240,8 @@ class PublicChinaProvider:
         self.config = SimpleNamespace(datasets=dict.fromkeys(_DATASETS), path=None)
         self._client = httpx.Client(timeout=8, headers={"User-Agent": "Mozilla/5.0"})
         self._market: tuple[float, list[dict]] = (0, [])
+        # 东财连接级失败后的冷却截止时间 (monotonic 秒); 0 = 正常。
+        self._em_down_until = 0.0
 
     def close(self) -> None:
         self._client.close()
@@ -232,9 +262,15 @@ class PublicChinaProvider:
         return response
 
     def _eastmoney(self, url: str, params: dict, *, finance: bool = False) -> dict:
+        if time.monotonic() < self._em_down_until:
+            raise ProviderRequestError("东方财富连接失败，冷却中")
         referer = "https://data.eastmoney.com/" if finance else "https://quote.eastmoney.com/"
         try:
             payload = self._get(url, referer, params).json()
+        except ProviderRequestError:
+            # 连接级失败 (断连/超时/封禁): 熔断 10 分钟, 期间直接用免费源。
+            self._em_down_until = time.monotonic() + _EM_COOLDOWN_SECONDS
+            raise
         except ValueError as exc:
             raise ProviderRequestError("东方财富返回了无效 JSON") from exc
         if not isinstance(payload, dict) or payload.get("code" if finance else "rc") != 0:
@@ -242,6 +278,72 @@ class PublicChinaProvider:
         return payload
 
     def _fetch_instruments(self, asset_type: str) -> list[dict]:
+        """标的维表: 东财为主, 断连/限流时用新浪行情中心名单兜底。
+
+        新浪只有股票与 ETF 节点 (指数节点为空), 指数仍以东财为唯一源;
+        新浪名单不含上市日期与股本, 这些字段留给本地维表逐行补全
+        (instrument_sync._preserve_instrument_fields 会 coalesce 历史值)。
+        """
+        try:
+            return self._eastmoney_instruments(asset_type)
+        except ProviderRequestError as exc:
+            if asset_type not in _SINA_LIST_NODES:
+                raise
+            logger.warning(
+                "东方财富标的列表不可用 (%s), 回退新浪名单: %s", asset_type, exc
+            )
+            return self._sina_instruments(asset_type)
+
+    def _sina_instruments(self, asset_type: str) -> list[dict]:
+        node = _SINA_LIST_NODES[asset_type]
+        referer = "https://vip.stock.finance.sina.com.cn/"
+        by_symbol: dict[str, dict] = {}
+        page = 1
+        while page <= _SINA_LIST_MAX_PAGES:
+            payload = self._get(
+                _SINA_LIST_URL,
+                referer,
+                {
+                    "page": page,
+                    "num": _SINA_LIST_PAGE,
+                    "sort": "symbol",
+                    "asc": 1,
+                    "node": node,
+                    "symbol": "",
+                    "_s_r_a": "page",
+                },
+            ).json()
+            if not isinstance(payload, list):
+                raise ProviderRequestError("新浪标的列表格式异常")
+            if not payload:
+                break
+            for item in payload:
+                ticker = str(item.get("symbol") or "").strip().lower()
+                code = str(item.get("code") or ticker[2:]).strip()
+                market = {"sh": "SH", "sz": "SZ", "bj": "BJ"}.get(ticker[:2])
+                if market is None:
+                    continue
+                symbol = f"{code}.{market}"
+                if not _SYMBOL.fullmatch(symbol) or symbol in by_symbol:
+                    continue
+                by_symbol[symbol] = {
+                    "symbol": symbol,
+                    "code": code,
+                    "exchange": market,
+                    "region": "CN",
+                    "name": item.get("name"),
+                    "type": asset_type,
+                    "ext": {"listing_date": None},
+                }
+            if len(payload) < _SINA_LIST_PAGE:
+                break
+            page += 1
+        if not by_symbol:
+            raise ProviderRequestError("新浪标的列表为空")
+        logger.info("instruments via 新浪 %s: %d 只", node, len(by_symbol))
+        return [by_symbol[symbol] for symbol in sorted(by_symbol)]
+
+    def _eastmoney_instruments(self, asset_type: str) -> list[dict]:
         instruments = {}
         seen = set()
         page = 1
@@ -305,16 +407,70 @@ class PublicChinaProvider:
         return [instruments[symbol] for symbol in sorted(instruments)]
 
     def get_instruments(self, asset_type: str = "stock") -> list[dict]:
+        """标的维表: 东财列表为主, 限流/断连时回退本地 parquet (短 TTL 后重试)。"""
         if asset_type != "stock":
-            return self._fetch_instruments(asset_type)
+            try:
+                return self._fetch_instruments(asset_type)
+            except ProviderRequestError as exc:
+                local = self._local_instruments(asset_type)
+                if not local:
+                    raise
+                logger.warning(
+                    "东方财富标的列表不可用, 回退本地维表 (%s): %s", asset_type, exc
+                )
+                return local
         # Both the quote poll and the daily pipeline can refresh the universe.
         # Publish the complete new list in one assignment after all pages validate.
         expires, cached = self._market
         if time.monotonic() < expires:
             return cached
-        result = self._fetch_instruments(asset_type)
+        try:
+            result = self._fetch_instruments(asset_type)
+        except ProviderRequestError as exc:
+            local = self._local_instruments(asset_type)
+            if not local:
+                raise
+            logger.warning("东方财富标的列表不可用, 回退本地维表 (stock): %s", exc)
+            # 东财熔断期间用本地维表 30 分钟: 宇宙变动低频, 避免每轮行情都重试撞墙。
+            self._market = (time.monotonic() + 1800, local)
+            return local
         self._market = (time.monotonic() + _MARKET_CACHE_SECONDS, result)
         return result
+
+    @staticmethod
+    def _local_instruments(asset_type: str) -> list[dict]:
+        """本地 parquet 维表 → provider 标准行 (东财不可用时的只读兜底)。"""
+        from app.config import settings
+
+        paths = {
+            "stock": settings.data_dir / "instruments" / "instruments.parquet",
+            "index": settings.data_dir / "instruments_index" / "instruments_index.parquet",
+            "etf": settings.data_dir / "instruments_etf" / "instruments_etf.parquet",
+        }
+        path = paths.get(asset_type)
+        if path is None or not path.exists():
+            return []
+        frame = pl.read_parquet(path)
+        if not {"symbol", "name", "code"}.issubset(frame.columns):
+            return []
+        rows = []
+        for row in frame.iter_rows(named=True):
+            symbol = str(row.get("symbol") or "")
+            if not _SYMBOL.fullmatch(symbol):
+                continue
+            listing = row.get("listing_date")
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "code": str(row.get("code") or symbol[:6]),
+                    "exchange": row.get("exchange") or symbol[-2:],
+                    "region": row.get("region") or "CN",
+                    "name": row.get("name"),
+                    "type": row.get("type") or asset_type,
+                    "ext": {"listing_date": str(listing) if listing else None},
+                }
+            )
+        return rows
 
     def _market_symbols(self) -> list[str]:
         return [item["symbol"] for item in self.get_instruments()]
@@ -355,8 +511,64 @@ class PublicChinaProvider:
                 if (row := _realtime_row(symbol, fields, asset_type)) is not None
             ]
         except ProviderRequestError as exc:
-            logger.warning("腾讯实时行情请求失败: %s", exc)
+            logger.warning("腾讯实时行情请求失败, 回退新浪: %s", exc)
+        try:
+            return self._sina_realtime_rows(symbols, asset_type)
+        except ProviderRequestError as exc:
+            logger.warning("新浪实时行情请求失败: %s", exc)
             return None
+
+    def _sina_realtime_rows(self, symbols: list[str], asset_type: str = "stock") -> list[dict]:
+        """新浪批量快照兜底 (hq.sinajs.cn, 400 只/批): 与腾讯行同形。
+
+        成交量口径: 股票/ETF 按股返回 (÷100 为手), 指数本身已是手不换算。
+        无换手率字段。
+        """
+        requested = {_ticker(symbol): symbol for symbol in _symbols(symbols)}
+        tickers = list(requested)
+        rows = []
+        for index in range(0, len(tickers), _SINA_QUOTE_BATCH):
+            batch = tickers[index : index + _SINA_QUOTE_BATCH]
+            response = self._get(
+                _SINA_QUOTE_URL + ",".join(batch), "https://finance.sina.com.cn/"
+            )
+            text = response.content.decode("gb18030", errors="replace")
+            for ticker, raw in _SINA_QUOTE_ROW.findall(text):
+                fields = raw.split(",")
+                if ticker not in batch or len(fields) < 32:
+                    continue
+                price = _number(fields[3])
+                prev_close = _number(fields[2])
+                if price is None or price <= 0:
+                    continue
+                try:
+                    stamp = datetime.strptime(
+                        f"{fields[30]} {fields[31]}", "%Y-%m-%d %H:%M:%S"
+                    ).replace(tzinfo=_SHANGHAI)
+                    timestamp = int(stamp.timestamp() * 1000)
+                except ValueError:
+                    timestamp = None
+                volume = _number(fields[8])
+                rows.append(
+                    {
+                        "symbol": requested[ticker],
+                        "name": fields[0] or None,
+                        "last_price": price,
+                        "prev_close": prev_close,
+                        "open": _number(fields[1]),
+                        "high": _number(fields[4]),
+                        "low": _number(fields[5]),
+                        "volume": (
+                            volume if asset_type == "index" or volume is None else volume / 100
+                        ),
+                        "amount": _number(fields[9]),
+                        "change_amount": price - prev_close if prev_close else None,
+                        "change_pct": price / prev_close - 1 if prev_close else None,
+                        "turnover_rate": None,
+                        "timestamp": timestamp,
+                    }
+                )
+        return rows
 
     def get_realtime_indices(self, symbols: list[str]) -> list[dict] | None:
         return self.get_realtime_symbols(symbols, asset_type="index")
@@ -377,7 +589,316 @@ class PublicChinaProvider:
             }
         return result
 
+    def _intraday_frame(self, symbol: str, count: int) -> pl.DataFrame:
+        """当日 1 分钟K: 腾讯 mkline 为主 (真实 OHLCV), 东财 trends2 兜底 (带成交额)。"""
+        frame = self._tencent_intraday_frame(symbol)
+        if frame.is_empty():
+            frame = self._eastmoney_intraday_frame(symbol)
+        if count and count > 0 and frame.height > count:
+            frame = frame.tail(count)
+        return frame
+
+    def _tencent_intraday_frame(self, symbol: str) -> pl.DataFrame:
+        """腾讯 mkline: 返回 [时间, 开, 收, 高, 低, 量, ...] 的真实分钟K。
+
+        成交量口径: 主板/创业板按手, 科创板按股 (与实时快照一致) —— 库内统一为手。
+        接口不带成交额, amount 置空 (分钟数据集契约允许 amount 为空)。
+        """
+        ticker = _ticker(symbol)
+        response = self._get(
+            _MINUTE_KLINE_URL,
+            "https://gu.qq.com/",
+            {"param": f"{ticker},m1,,320"},
+        )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ProviderRequestError("腾讯分钟K返回了无效 JSON") from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        node = data.get(ticker) if isinstance(data, dict) else None
+        bars = node.get("m1") if isinstance(node, dict) else None
+        bars = bars if isinstance(bars, list) else []
+        today = datetime.now(_SHANGHAI).date()
+        star = symbol.startswith(("688", "689"))
+        rows = []
+        for bar in bars:
+            if not isinstance(bar, list) or len(bar) < 6:
+                continue
+            try:
+                moment = datetime.strptime(str(bar[0]), "%Y%m%d%H%M")
+            except ValueError as exc:
+                raise ProviderRequestError(f"腾讯 {symbol} 分钟时间格式异常") from exc
+            if moment.date() != today:
+                continue
+            values = [_number(value) for value in bar[1:6]]
+            if any(value is None for value in values) or min(values[:4]) <= 0:
+                continue  # 停牌/无成交分钟
+            open_, close_, high_, low_, volume = values
+            if high_ < max(open_, close_) or low_ > min(open_, close_):
+                continue
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "datetime": moment,
+                    "open": open_,
+                    "high": high_,
+                    "low": low_,
+                    "close": close_,
+                    "volume": volume / 100 if star else volume,
+                    "amount": None,
+                }
+            )
+        if not rows:
+            return pl.DataFrame()
+        # 腾讯不带成交额: 显式保持 Float64 空列, 避免全空帧落成 Null dtype,
+        # 与既有分区 (东财/宝思源带 amount) 合并时口径一致。
+        return pl.DataFrame(rows, infer_schema_length=None).with_columns(
+            pl.col("amount").cast(pl.Float64)
+        )
+
+    def _eastmoney_intraday_frame(self, symbol: str) -> pl.DataFrame:
+        """东财 trends2: 当日逐分钟 OHLCV + 成交额 (未复权)。"""
+        secid = f"{int(symbol.endswith('.SH'))}.{symbol[:6]}"
+        payload = self._eastmoney(
+            _TRENDS_URL,
+            {
+                "secid": secid,
+                "fields1": "f1,f2,f3,f4,f5,f6,f7,f8",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+                "ndays": 1,
+                "iscr": 0,
+            },
+        ).get("data") or {}
+        if not isinstance(payload, dict) or payload.get("code") != symbol[:6]:
+            return pl.DataFrame()
+        rows = []
+        try:
+            for raw in payload.get("trends") or []:
+                stamp, open_, close, high, low, volume, amount = raw.split(",")[:7]
+                moment = datetime.strptime(stamp, "%Y-%m-%d %H:%M")
+                values = [_number(value) for value in (open_, high, low, close, volume, amount)]
+                if any(value is None for value in values) or min(values[:4]) <= 0:
+                    continue
+                rows.append(
+                    {
+                        "symbol": symbol,
+                        "datetime": moment,
+                        "open": values[0],
+                        "high": values[1],
+                        "low": values[2],
+                        "close": values[3],
+                        "volume": values[4],
+                        "amount": values[5],
+                    }
+                )
+        except (ValueError, TypeError) as exc:
+            raise ProviderRequestError(f"东方财富 {symbol} 分时结构异常") from exc
+        return pl.DataFrame(rows, infer_schema_length=None) if rows else pl.DataFrame()
+
+    def get_intraday_batch(
+        self, symbols, count: int = 300, asset_type: str = "stock"
+    ) -> pl.DataFrame:
+        """全市场当日 1 分钟K: 东财 trends2 逐只拉取 + 有界并发。
+
+        免费公开源没有批量分时端点, 一轮请求数等于标的数; 单只失败跳过,
+        不阻断整轮 (停牌/退市/限流都不应让全市场落盘整体失败)。
+        """
+        if asset_type != "stock":
+            return pl.DataFrame()
+        targets = _symbols(symbols)
+        if not targets:
+            return pl.DataFrame()
+
+        def _fetch(symbol: str) -> pl.DataFrame:
+            try:
+                return self._intraday_frame(symbol, count)
+            except (ProviderRequestError, KeyError, TypeError, ValueError) as exc:
+                logger.debug("分时拉取失败 %s: %s", symbol, exc)
+                return pl.DataFrame()
+
+        frames = []
+        with ThreadPoolExecutor(max_workers=_FULL_MINUTE_WORKERS) as pool:
+            for frame in pool.map(_fetch, targets):
+                if not frame.is_empty():
+                    frames.append(frame)
+        if not frames:
+            return pl.DataFrame()
+        return pl.concat(frames, how="vertical_relaxed")
+
     def _bars(
+        self, symbol: str, period: int, start: datetime | None, end: datetime | None
+    ) -> list[dict]:
+        """K 线取数: 腾讯 → 新浪 → 东财 (熔断)。
+
+        免费源优先: 东财被封/限流时不再让每个请求先吃一次失败; 两个免费源
+        互相独立 (腾讯 ifzq / 新浪 money.finance), 单家限流不影响可用性。
+        每家都按自身覆盖窗口判断, 长历史不会静默返回残缺数据。
+        """
+        sources = [("腾讯", self._tencent_bars, self._tencent_covers)]
+        if period in (101, 5, 15, 30, 60):
+            sources.append(("新浪", self._sina_bars, self._sina_covers))
+        sources.append(("东方财富", self._eastmoney_bars, None))
+
+        errors: list[ProviderRequestError] = []
+        for name, fetch, covers in sources:
+            if covers is not None and not covers(period, start):
+                continue
+            try:
+                return fetch(symbol, period, start, end)
+            except ProviderRequestError as exc:
+                errors.append(exc)
+                if name != "东方财富":
+                    logger.warning("%s K线不可用 (%s), 尝试下一个源: %s", name, symbol, exc)
+        if errors:
+            raise errors[-1]
+        raise ProviderRequestError(f"{symbol} 无覆盖该窗口的免费 K 线源")
+
+    @staticmethod
+    def _sina_covers(period: int, start: datetime | None) -> bool:
+        """新浪单次最多 1023 根: 日K ~4 年; 5m ~21 天, 30m ~127 天。"""
+        if start is None:
+            return True
+        span_days = (datetime.now(_SHANGHAI).date() - start.date()).days
+        if period == 101:
+            return span_days <= 1400
+        bars_per_day = 240 // period
+        return span_days <= int(1023 / max(bars_per_day, 1)) - 1
+
+    def _sina_bars(
+        self, symbol: str, period: int, start: datetime | None, end: datetime | None
+    ) -> list[dict]:
+        """新浪 K 线: 不复权原始价, 成交量按股返回 (统一 ÷100 为手)。"""
+        ticker = _ticker(symbol)
+        if period not in (101, 5, 15, 30, 60):
+            raise ProviderRequestError(f"新浪 K 线不支持周期 {period}")
+        scale = 240 if period == 101 else period
+        response = self._get(
+            _SINA_KLINE_URL,
+            "https://finance.sina.com.cn/",
+            {"symbol": ticker, "scale": scale, "ma": "no", "datalen": 1023},
+        )
+        text = response.text.strip()
+        if not text or text == "null":
+            return []
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderRequestError("新浪 K 线返回了无效 JSON") from exc
+        if not isinstance(data, list):
+            raise ProviderRequestError("新浪 K 线响应结构异常")
+        rows = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            raw_day = str(item.get("day") or "")
+            try:
+                moment = (
+                    datetime.strptime(raw_day, "%Y-%m-%d")
+                    if period == 101
+                    else datetime.strptime(raw_day, "%Y-%m-%d %H:%M:%S")
+                )
+            except ValueError as exc:
+                raise ProviderRequestError(f"新浪 {symbol} K 线时间格式异常") from exc
+            if (start and moment < start) or (end and moment > end):
+                continue
+            values = [_number(item.get(key)) for key in ("open", "high", "low", "close", "volume")]
+            if any(value is None for value in values) or min(values[:4]) <= 0:
+                continue
+            open_, high_, low_, close_, volume = values
+            if high_ < max(open_, close_) or low_ > min(open_, close_):
+                continue
+            rows.append(
+                {
+                    "symbol": symbol,
+                    **({"date": moment.date()} if period == 101 else {"datetime": moment}),
+                    "open": open_,
+                    "high": high_,
+                    "low": low_,
+                    "close": close_,
+                    "volume": volume / 100,
+                    "amount": None,
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _tencent_covers(period: int, start: datetime | None) -> bool:
+        """腾讯只保留近期 K 线: 日K ~640 根、分钟 ~320 根。
+
+        超出窗口的长历史回补不得静默用腾讯残缺数据, 直接抛出原始错误 (fail-closed)。
+        """
+        if start is None:
+            return True
+        span_days = (datetime.now(_SHANGHAI).date() - start.date()).days
+        return span_days <= 640 if period == 101 else span_days <= 5
+
+    def _tencent_bars(
+        self, symbol: str, period: int, start: datetime | None, end: datetime | None
+    ) -> list[dict]:
+        """腾讯 K 线兜底: 日K 为不复权原始价; 无成交额 (amount 置空)。
+
+        成交量口径与本地库一致: 主板/创业板/ETF 为手, 科创板为股 (除以 100)。
+        """
+        ticker = _ticker(symbol)
+        star = symbol.startswith(("688", "689"))
+        daily = period == 101
+        if daily:
+            response = self._get(
+                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,,,640"}
+            )
+            key = "day"
+        else:
+            if period not in _FREQUENCIES.values():
+                raise ProviderRequestError(f"腾讯 K 线不支持周期 {period}")
+            response = self._get(
+                _MINUTE_KLINE_URL, "https://gu.qq.com/", {"param": f"{ticker},m{period},,320"}
+            )
+            key = f"m{period}"
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ProviderRequestError("腾讯 K 线返回了无效 JSON") from exc
+        data = payload.get("data") if isinstance(payload, dict) else None
+        node = data.get(ticker) if isinstance(data, dict) else None
+        bars = node.get(key) if isinstance(node, dict) else None
+        bars = bars if isinstance(bars, list) else []
+        rows = []
+        for bar in bars:
+            if not isinstance(bar, list) or len(bar) < 6:
+                continue
+            try:
+                if daily:
+                    moment = datetime.combine(
+                        datetime.strptime(str(bar[0]), "%Y-%m-%d").date(),
+                        datetime.min.time(),
+                    )
+                else:
+                    moment = datetime.strptime(str(bar[0]), "%Y%m%d%H%M")
+            except ValueError as exc:
+                raise ProviderRequestError(f"腾讯 {symbol} K 线时间格式异常") from exc
+            if (start and moment < start) or (end and moment > end):
+                continue
+            values = [_number(value) for value in bar[1:6]]
+            if any(value is None for value in values) or min(values[:4]) <= 0:
+                continue
+            open_, close_, high_, low_, volume = values
+            if high_ < max(open_, close_) or low_ > min(open_, close_):
+                continue
+            rows.append(
+                {
+                    "symbol": symbol,
+                    **({"date": moment.date()} if daily else {"datetime": moment}),
+                    "open": open_,
+                    "high": high_,
+                    "low": low_,
+                    "close": close_,
+                    "volume": volume / 100 if star else volume,
+                    "amount": None,
+                }
+            )
+        return rows
+
+    def _eastmoney_bars(
         self, symbol: str, period: int, start: datetime | None, end: datetime | None
     ) -> list[dict]:
         secid = f"{int(symbol.endswith('.SH'))}.{symbol[:6]}"
@@ -621,6 +1142,8 @@ class PublicChinaProvider:
             frame = self.get_daily(targets, end - timedelta(days=10), end)
         elif dataset == "minute":
             frame = self.get_minute(targets, None, None)
+        elif dataset == "full_minute":
+            frame = self.get_intraday_batch(targets[:3])
         elif dataset == "adj_factor":
             frame = self.get_adj_factors(targets, None, None)
         elif dataset == "realtime":
