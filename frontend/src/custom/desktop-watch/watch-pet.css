@@ -1,0 +1,94 @@
+.watch-pet {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  --watch-pet-size: 144px;
+}
+
+.watch-pet-figure {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: var(--watch-pet-size);
+  height: var(--watch-pet-size);
+  transform: translateX(-50%);
+  transition: transform 260ms cubic-bezier(.2,.7,.2,1);
+}
+
+.watch-pet[data-edge="left"] .watch-pet-figure {
+  transform: translateX(calc(-50% - 75px)) rotate(32deg);
+}
+
+.watch-pet[data-edge="right"] .watch-pet-figure {
+  transform: translateX(calc(-50% + 75px)) rotate(-32deg);
+}
+
+.watch-pet-sprite {
+  position: absolute;
+  inset: 0;
+  background: url('./owl-sprite.png') no-repeat 0 0 / 300% 200%;
+  transform-origin: center 92%;
+  pointer-events: none;
+}
+
+.watch-pet-sprite[data-pose="bullish"] { background-position: 50% 0; }
+.watch-pet-sprite[data-pose="bearish"] { background-position: 100% 0; }
+.watch-pet-sprite[data-pose="alert"] { background-position: 0 100%; }
+.watch-pet-sprite[data-pose="sleep"] { background-position: 50% 100%; }
+.watch-pet[data-active="true"]:not([data-motion]) .watch-pet-sprite[data-pose="idle"] {
+  animation: watch-pet-breathe 4s ease-in-out infinite;
+}
+.watch-pet[data-motion="drag"] .watch-pet-sprite { transform: translateY(-5px) rotate(-8deg); }
+.watch-pet[data-motion="land"] .watch-pet-sprite { animation: watch-pet-land 380ms ease-out; }
+.watch-pet-sprite[data-pose="alert"] { animation: watch-pet-land 380ms ease-out; }
+
+.watch-pet-target {
+  position: absolute;
+  inset: 25% 17% 8%;
+  border-radius: 45%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.watch-pet-target:active { cursor: grabbing; }
+.watch-pet-target:focus-visible, .watch-pet-notice:focus-visible { outline: 2px solid #9575dc; }
+
+.watch-pet-notice {
+  position: absolute;
+  top: 3px;
+  inset-inline: 5px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 1px solid #d9c9ec;
+  border-radius: 10px;
+  background: #f7efff;
+  color: #3b294f;
+  text-align: left;
+  line-height: 1.15;
+  box-shadow: 0 2px 6px #24153528;
+}
+
+.watch-pet-notice:hover { background: #efe2fb; }
+.watch-pet-notice-bell { color: #8c5b17; }
+.watch-pet-notice strong { display: block; font-size: 11px; }
+.watch-pet-notice small { display: block; overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+
+@keyframes watch-pet-breathe {
+  50% { transform: scale(1.015, 1.04); }
+}
+
+@keyframes watch-pet-land {
+  0% { transform: translateY(-4px) scale(.97, 1.03); }
+  35% { transform: scale(1.06, .91); }
+  70% { transform: scale(.98, 1.025); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .watch-pet .watch-pet-figure { transition: none; }
+  .watch-pet .watch-pet-sprite { animation: none !important; }
+}

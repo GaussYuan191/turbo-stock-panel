@@ -141,6 +141,26 @@ def test_each_overlay_restores_each_monitor_and_recovers_after_unplug(tmp_path, 
     assert not manager._configure_ticker(ticker, None, ticker.max_columns + 1, None)
     assert DesktopWatch(None, manager.url, path).ticker_layout == {"dock": "free", "columns": 6, "auto_scroll": True}
 
+    pet = Overlay("pet", SimpleNamespace(native=Form()), Mock(), composited=True)
+    manager._place(pet, external)
+    assert pet.window.native.Size == (240, 225)
+    assert pet.pet_edge is None
+    manager.windows.shape.assert_called_with(pet.window.native, circle=False, radius=0)
+
+    pet.window.native.Location = (-1875, 380)
+    manager._remember_position(pet)
+    assert pet.window.native.Location == (-1900, 380)
+    assert pet.pet_edge == "left"
+    assert DesktopWatch(None, manager.url, path).positions["pet"]["external"][0] == 0
+
+    assert manager._set_expanded(pet, True)
+    manager.windows.shape.assert_called_with(pet.window.native, circle=False, radius=12)
+    assert manager._set_expanded(pet, False)
+    assert pet.pet_edge == "left"
+    pet.window.native.Location = (-1100, 380)
+    manager._remember_position(pet)
+    assert pet.pet_edge is None
+
 
 def test_opacity_is_validated_and_persisted_per_surface(tmp_path, monkeypatch):
     path = tmp_path / "desktop_watch.json"

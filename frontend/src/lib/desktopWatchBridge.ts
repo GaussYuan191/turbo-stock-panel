@@ -3,8 +3,9 @@ import { useSyncExternalStore } from 'react'
 export const DESKTOP_WATCH_PATH = '/desktop-watch'
 export const DESKTOP_STOCK_EVENT = 'tsp-desktop-stock'
 export const DESKTOP_WATCH_EVENT = 'tsp-desktop-watch-changed'
-export type DesktopWatchMode = 'ticker' | 'ball'
-export type DesktopWatchSurface = DesktopWatchMode | 'panel'
+export type DesktopWatchMode = 'ticker' | 'ball' | 'pet'
+export type DesktopWatchSurface = 'ticker' | 'ball' | 'panel'
+export type DesktopPetEdge = 'left' | 'right'
 export type TickerDock = 'free' | 'top' | 'bottom' | 'bottom-full'
 
 export interface DesktopWatchPreferences {
@@ -18,6 +19,7 @@ export interface DesktopWatchPreferences {
   composited: boolean
   opacity: Record<DesktopWatchSurface, number>
   ticker_layout: { dock: TickerDock; columns: number; max_columns: number; auto_scroll: boolean }
+  pet_edge?: DesktopPetEdge | null
 }
 
 interface DesktopBridge {

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import type { WatchlistQuoteSnapshot } from '@/lib/api'
+import type { DesktopWatchPreferences } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { DesktopWatch } from './DesktopWatch'
 
@@ -72,5 +73,60 @@ it('pages by whole visible cards and recalculates the page size when the width c
     host.remove()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  }
+})
+
+it('opens the pet panel and sends the selected group alert to the native stock bridge', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const location = window.location.href
+  window.history.replaceState(null, '', '/desktop-watch?native=1&mode=pet')
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const client = new QueryClient()
+  let stream: EventTarget | undefined
+  vi.stubGlobal('EventSource', class extends EventTarget {
+    constructor() { super(); stream = this }
+    close() {}
+  })
+  const openStock = vi.fn(async () => true)
+  const expand = vi.fn(async () => true)
+  vi.stubGlobal('pywebview', { api: {
+    watch_open_stock: openStock,
+    watch_set_expanded: expand,
+    watch_state: async (): Promise<DesktopWatchPreferences> => ({
+      group_id: 'sample', visible: true, resident: false, tray: true, through: false, expanded: false,
+      composited: true, shortcut: null, pet_edge: 'left', opacity: { ball: 88, panel: 88, ticker: 92 },
+      ticker_layout: { dock: 'free', columns: 6, max_columns: 20, auto_scroll: false },
+    }),
+  } })
+  client.setQueryData(QK.watchlistQuotes('sample'), {
+    groups: [], group_id: 'sample', quotes: [{
+      symbol: '600000.SH', name: '浦发银行', asset_type: 'stock', price: 10, change_pct: 0, change_amount: 0,
+      quote_freshness: { state: 'historical', message: '', data_date: null, quote_ts: null, checked_at: Date.now(), max_age_ms: 60_000 },
+    }],
+  } satisfies WatchlistQuoteSnapshot)
+  const send = (symbol: string) => stream!.dispatchEvent(new MessageEvent('strategy_alert', {
+    data: JSON.stringify({ alerts: [{ source: 'price', symbol, name: '浦发银行' }] }),
+  }))
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><DesktopWatch /></QueryClientProvider>))
+    expect(host.querySelector('.watch-pet')?.getAttribute('data-edge')).toBe('left')
+    act(() => { send('600001.SH') })
+    expect(host.querySelector('.watch-pet-notice')).toBeNull()
+    act(() => { send('600000.SH') })
+    expect(host.querySelector('.watch-pet-sprite')?.getAttribute('data-pose')).toBe('alert')
+    await act(async () => host.querySelector<HTMLButtonElement>('.watch-pet-notice')!.click())
+    expect(openStock).toHaveBeenCalledWith('600000.SH')
+    expect(host.querySelector('.watch-pet-notice')).toBeNull()
+    await act(async () => host.querySelector<HTMLButtonElement>('.watch-pet-target')!.click())
+    expect(expand).toHaveBeenCalledWith(true)
+    expect(host.querySelector('[aria-label="桌宠自选行情"]')).not.toBeNull()
+  } finally {
+    act(() => root.unmount())
+    client.clear()
+    host.remove()
+    vi.unstubAllGlobals()
+    window.history.replaceState(null, '', location)
   }
 })

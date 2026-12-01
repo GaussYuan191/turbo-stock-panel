@@ -216,6 +216,9 @@ class WindowsWatch:
         return False
 
     def shape(self, form, circle: bool, radius: int) -> None:
+        if not circle and radius == 0:
+            self.user.SetWindowRgn(self.hwnd(form), None, True)
+            return
         if circle:
             region = self.gdi.CreateEllipticRgn(0, 0, form.Width, form.Height)
         else:

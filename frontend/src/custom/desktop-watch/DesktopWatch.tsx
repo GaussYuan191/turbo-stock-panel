@@ -10,6 +10,7 @@ import { useTheme } from '@/lib/theme'
 import { fmtAssetPrice, fmtPct, priceColorClass } from '@/lib/format'
 import { useQuoteClock } from '@/lib/useQuoteClock'
 import { advanceQuoteFreshness, quoteFreshnessLabel } from '@/lib/quote-freshness'
+import { petPose, selectPetNotice, WatchPet, type PetNotice } from './WatchPet'
 import './desktop-watch.css'
 
 const DEFAULT_PREFERENCES: DesktopWatchPreferences = {
@@ -25,10 +26,13 @@ function surfaceOpacity(value: number): CSSProperties {
   return { '--watch-alpha': value / 100 } as CSSProperties
 }
 
-function useTickerStream(enabled: boolean, refresh: () => void) {
+function useTickerStream(enabled: boolean, refresh: () => void, onAlert?: (payload: string) => void) {
   const [connected, setConnected] = useState(false)
   const latestRefresh = useRef(refresh)
   latestRefresh.current = refresh
+  const latestAlert = useRef(onAlert)
+  latestAlert.current = onAlert
+  const listensForAlerts = Boolean(onAlert)
 
   useEffect(() => {
     setConnected(false)
@@ -45,6 +49,9 @@ function useTickerStream(enabled: boolean, refresh: () => void) {
     events.onerror = () => setConnected(false)
     events.addEventListener('watchlist_updated', flush)
     events.addEventListener('data_updated', flush)
+    if (listensForAlerts) {
+      events.addEventListener('strategy_alert', (event: MessageEvent<string>) => latestAlert.current?.(event.data))
+    }
     events.addEventListener('quotes_updated', (event: MessageEvent<string>) => {
       if (revisions.accept('quote', event.data) && timer === undefined) {
         timer = window.setTimeout(flush, 1500)
@@ -54,7 +61,7 @@ function useTickerStream(enabled: boolean, refresh: () => void) {
       window.clearTimeout(timer)
       events.close()
     }
-  }, [enabled])
+  }, [enabled, listensForAlerts])
   return enabled && connected
 }
 
@@ -145,8 +152,11 @@ export function DesktopWatch() {
   const bridge = useDesktopBridge()
   const params = new URLSearchParams(window.location.search)
   const nativeWindow = params.get('native') === '1'
-  const isBall = nativeWindow && params.get('mode') === 'ball'
+  const isPet = nativeWindow && params.get('mode') === 'pet'
+  const isCompact = isPet || (nativeWindow && params.get('mode') === 'ball')
   const [prefs, setPrefs] = useState<DesktopWatchPreferences | null>(nativeWindow ? null : DEFAULT_PREFERENCES)
+  const [notice, setNotice] = useState<PetNotice>()
+  const recentNotice = useRef<{ key: string; time: number }>()
   const [actionError, setActionError] = useState('')
   const [changingGroup, setChangingGroup] = useState(false)
   const [appearance, setAppearance] = useState(false)
@@ -194,7 +204,26 @@ export function DesktopWatch() {
   const unauthorized = snapshot.error instanceof ApiError && [401, 403].includes(snapshot.error.status)
   const connected = useTickerStream(visible && Boolean(snapshot.data) && !unauthorized, () => {
     void snapshot.refetch({ cancelRefetch: false })
-  })
+  }, isPet ? payload => {
+    const symbols = group ? new Set(snapshot.data?.quotes.map(quote => quote.symbol)) : null
+    const next = selectPetNotice(payload, symbols)
+    if (!next) return
+    const time = Date.now()
+    if (recentNotice.current?.key === next.key && time - recentNotice.current.time < 10_000) return
+    recentNotice.current = { key: next.key, time }
+    setNotice(next)
+  } : undefined)
+
+  useEffect(() => {
+    setNotice(undefined)
+    recentNotice.current = undefined
+  }, [group, visible, unauthorized])
+
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(undefined), 7500)
+    return () => window.clearTimeout(timer)
+  }, [notice])
 
   const run = useCallback(async (action: () => Promise<boolean>) => {
     setActionError('')
@@ -231,26 +260,26 @@ export function DesktopWatch() {
   const panelRows = Math.min(quotes.length, 6)
   const expanded = Boolean(prefs?.expanded)
   const tickerLayout = prefs?.ticker_layout ?? DEFAULT_PREFERENCES.ticker_layout
-  const toolbarVisible = !isBall && toolbarOpen
+  const toolbarVisible = !isCompact && toolbarOpen
   const columns = Math.min(tickerLayout.columns, tickerLayout.max_columns)
   const pageSize = listWidth > 0 ? Math.max(1, Math.floor((listWidth + 1) / TICKER_QUOTE_WIDTH)) : columns
   const lastPage = Math.max(0, Math.ceil(quotes.length / pageSize) - 1)
   const page = Math.min(lastPage, Math.floor(firstQuote / pageSize))
   const overflow = lastPage > 0
-  const tickerListVisible = !isBall && !appearance && !layoutOpen && quotes.length > 0
+  const tickerListVisible = !isCompact && !appearance && !layoutOpen && quotes.length > 0
   useEffect(() => {
-    if (isBall && expanded) void bridge?.watch_fit_panel?.(panelRows, appearance).catch(() => {})
-  }, [bridge, isBall, expanded, panelRows, appearance])
+    if (isCompact && expanded) void bridge?.watch_fit_panel?.(panelRows, appearance).catch(() => {})
+  }, [bridge, isCompact, expanded, panelRows, appearance])
 
   useEffect(() => {
     const fit = bridge?.watch_fit_ticker
-    if (isBall || !fit) return
+    if (isCompact || !fit) return
     let obsolete = false
     tickerResize.current = tickerResize.current.then(async () => {
       if (!obsolete) await fit(toolbarVisible)
     }).catch(() => {})
     return () => { obsolete = true }
-  }, [bridge, isBall, toolbarVisible])
+  }, [bridge, isCompact, toolbarVisible])
 
   useEffect(() => {
     const setAnchor = bridge?.watch_recovery_anchor
@@ -266,7 +295,7 @@ export function DesktopWatch() {
     observer.observe(button)
     report()
     return () => observer.disconnect()
-  }, [bridge, isBall, expanded, prefs?.composited])
+  }, [bridge, isCompact, expanded, prefs?.composited])
 
   useLayoutEffect(() => {
     setFirstQuote(0)
@@ -350,33 +379,39 @@ export function DesktopWatch() {
     }
   }
 
-  if (isBall && !prefs?.expanded) {
+  if (isPet && !expanded) {
+    return <WatchPet pose={petPose(connected ? quotes[0] : undefined, now)} edge={prefs?.pet_edge}
+      notice={notice} active={visible} through={prefs?.through} composited={prefs?.composited ?? true}
+      onExpand={() => void expand(true)} onNotice={symbol => { setNotice(undefined); openQuote(symbol) }} />
+  }
+
+  if (isCompact && !expanded) {
     return <FloatingBall key={group ?? ''} quotes={quotes} now={now} active={visible} connected={connected}
       unauthorized={unauthorized} through={Boolean(prefs?.through)} opacity={prefs?.composited ? opacityFor('ball') : 100}
       expand={() => void expand(true)} />
   }
 
   return (
-    <main aria-label={isBall ? '悬浮球行情' : '桌面盯盘'} style={surfaceOpacity(prefs?.composited ? opacityFor(isBall ? 'panel' : 'ticker') : 100)}
+    <main aria-label={isPet ? '桌宠自选行情' : isCompact ? '悬浮球行情' : '桌面盯盘'} style={surfaceOpacity(prefs?.composited ? opacityFor(isCompact ? 'panel' : 'ticker') : 100)}
       data-toolbar-visible={toolbarVisible}
-      className={`desktop-watch-shell flex h-full flex-col overflow-hidden text-foreground ${isBall ? '' : 'desktop-watch-ticker'}`}>
-      {!isBall && !prefs?.through && <button type="button" aria-expanded={toolbarVisible} aria-controls="desktop-watch-toolbar"
+      className={`desktop-watch-shell flex h-full flex-col overflow-hidden text-foreground ${isCompact ? '' : 'desktop-watch-ticker'}`}>
+      {!isCompact && !prefs?.through && <button type="button" aria-expanded={toolbarVisible} aria-controls="desktop-watch-toolbar"
         aria-label={toolbarVisible ? '收起顶部菜单' : '展开顶部菜单'} title={toolbarVisible ? '收起顶部菜单' : '展开顶部菜单'}
         className={`desktop-watch-menu-toggle ${ICON_BUTTON}`} onClick={toggleToolbar}>
         {toolbarVisible ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
       </button>}
-      <header id={isBall ? undefined : 'desktop-watch-toolbar'}
-        className={`desktop-watch-header flex h-10 shrink-0 items-center gap-0.5 px-2 ${isBall ? 'desktop-watch-panel-header' : ''}`}>
-        <div className={`${isBall || tickerLayout.dock === 'free' ? 'pywebview-drag-region' : ''} flex h-full min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap`} title={prefs?.shortcut ? `${prefs.shortcut} 隐藏或恢复` : undefined}>
+      <header id={isCompact ? undefined : 'desktop-watch-toolbar'}
+        className={`desktop-watch-header flex h-10 shrink-0 items-center gap-0.5 px-2 ${isCompact ? 'desktop-watch-panel-header' : ''}`}>
+        <div className={`${isCompact || tickerLayout.dock === 'free' ? 'pywebview-drag-region' : ''} flex h-full min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap`} title={prefs?.shortcut ? `${prefs.shortcut} 隐藏或恢复` : undefined}>
           <GripVertical className="pointer-events-none h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
           <Logo size={17} className="pointer-events-none shrink-0 text-accent" />
-          <h1 className="pointer-events-none truncate text-xs font-semibold">{isBall ? '盯盘' : '桌面盯盘'}</h1>
+          <h1 className="pointer-events-none truncate text-xs font-semibold">{isPet ? '桌宠' : isCompact ? '盯盘' : '桌面盯盘'}</h1>
           <span role="status" className="pointer-events-none hidden items-center gap-1 text-[10px] text-muted min-[560px]:inline-flex">
             <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-accent' : 'bg-warning'}`} />{status}
           </span>
         </div>
         <select aria-label="自选分组" value={group ?? ''} onChange={event => void selectGroup(event.target.value)}
-          disabled={unauthorized || prefs === null || changingGroup} className={`${isBall ? 'max-w-[84px]' : 'max-w-[130px]'} h-7 rounded-btn border border-border/60 bg-surface/35 px-1.5 text-xs text-foreground [&>option]:bg-surface`}>
+          disabled={unauthorized || prefs === null || changingGroup} className={`${isCompact ? 'max-w-[84px]' : 'max-w-[130px]'} h-7 rounded-btn border border-border/60 bg-surface/35 px-1.5 text-xs text-foreground [&>option]:bg-surface`}>
           <option value="">全部自选</option>
           <option value="ungrouped">未分组</option>
           {group && !groupListed && <option value={group}>当前分组</option>}
@@ -399,11 +434,11 @@ export function DesktopWatch() {
             if (await run(() => bridge.watch_set_through!(next))) setPrefs(previous => previous && { ...previous, through: next })
           }}><MousePointer2 size={14} aria-hidden="true" /></button>}
         {bridge?.watch_set_through && <button ref={recoveryRef} type="button" title="取消鼠标穿透" aria-label="取消鼠标穿透" disabled={!prefs?.through}
-          className={`${ICON_BUTTON} ${isBall ? '' : '!w-16 whitespace-nowrap text-[11px]'}`}
+          className={`${ICON_BUTTON} ${isCompact ? '' : '!w-16 whitespace-nowrap text-[11px]'}`}
           onClick={() => void run(() => bridge.watch_set_through!(false))}>
-          {isBall ? <Undo2 size={14} aria-hidden="true" /> : '取消穿透'}
+          {isCompact ? <Undo2 size={14} aria-hidden="true" /> : '取消穿透'}
         </button>}
-        {!isBall && bridge?.watch_configure_ticker && <>
+        {!isCompact && bridge?.watch_configure_ticker && <>
           <button type="button" title="横幅位置和宽度" aria-label="横幅布局" aria-expanded={layoutOpen}
             className={`${ICON_BUTTON} ${layoutOpen ? '!text-accent' : ''}`}
             onClick={() => { setAppearance(false); setLayoutOpen(current => !current) }}><PanelBottom size={14} aria-hidden="true" /></button>
@@ -413,9 +448,9 @@ export function DesktopWatch() {
         </>}
         <button type="button" title="打开 TSP 主窗口" aria-label="打开 TSP 主窗口" className={ICON_BUTTON}
           onClick={() => openMain(unauthorized)}><ArrowUpRight size={15} aria-hidden="true" /></button>
-        {isBall && <button type="button" title="收起悬浮球" aria-label="收起悬浮球" className={ICON_BUTTON} onClick={() => void expand(false)}>
+        {isCompact && <button type="button" title={isPet ? '收起桌宠面板' : '收起悬浮球'} aria-label={isPet ? '收起桌宠面板' : '收起悬浮球'} className={ICON_BUTTON} onClick={() => void expand(false)}>
           <Minimize2 size={14} aria-hidden="true" /></button>}
-        {bridge?.watch_close && <button type="button" title="关闭窗口，可从托盘重新打开" aria-label={isBall ? '关闭悬浮球' : '隐藏横幅'} className={ICON_BUTTON}
+        {bridge?.watch_close && <button type="button" title="关闭窗口，可从托盘重新打开" aria-label={isPet ? '关闭桌宠' : isCompact ? '关闭悬浮球' : '隐藏横幅'} className={ICON_BUTTON}
           onClick={() => void run(() => bridge.watch_close!())}><X size={15} aria-hidden="true" /></button>}
       </header>
 
@@ -441,7 +476,7 @@ export function DesktopWatch() {
 
       {appearance && <section aria-label="背景不透明度" className="desktop-watch-appearance shrink-0 space-y-1 px-3 py-2">
         <h2 className="text-[11px] font-medium leading-4 text-muted">背景不透明度</h2>
-        {(isBall ? ['panel', 'ball'] as const : ['ticker'] as const).map(kind => (
+        {(isPet ? ['panel'] as const : isCompact ? ['panel', 'ball'] as const : ['ticker'] as const).map(kind => (
           <label key={kind} className="grid h-6 grid-cols-[52px_minmax(0,1fr)_36px] items-center gap-2 text-[11px]">
             <span>{SURFACE_LABELS[kind]}</span>
             <input type="range" min={25} max={100} step={1} value={opacityFor(kind)} className="desktop-watch-range w-full"
@@ -455,7 +490,7 @@ export function DesktopWatch() {
 
       {actionError && <div role="alert" className="absolute bottom-1 right-3 z-10 rounded-btn border border-border bg-surface px-2 py-1 text-xs text-warning">{actionError}</div>}
 
-      {!isBall && (appearance || layoutOpen) ? null : quotes.length && isBall ? (
+      {!isCompact && (appearance || layoutOpen) ? null : quotes.length && isCompact ? (
         <div ref={listRef} className="desktop-watch-list flex min-h-0 flex-1 flex-col overflow-y-auto px-1.5 py-1.5" aria-label="自选行情">
           {quotes.map(quote => <QuoteTile key={quote.symbol} quote={quote} now={now} fullWidth onOpen={() => openQuote(quote.symbol)} />)}
         </div>

@@ -20,8 +20,9 @@ _TICKER_CHROME = 70
 _MIN_COLUMNS, _MAX_COLUMNS = 3, 20
 _DOCKS = {"free", "top", "bottom", "bottom-full"}
 _TICKER_MENU_HEIGHT = 40
-_MODES = {"ticker": (6 * _QUOTE_WIDTH + _TICKER_CHROME, 74), "ball": (62, 62)}
-_LABELS = {"ticker": "行情横幅", "ball": "悬浮球"}
+_MODES = {"ticker": (6 * _QUOTE_WIDTH + _TICKER_CHROME, 74), "ball": (62, 62), "pet": (160, 150)}
+_LABELS = {"ticker": "行情横幅", "ball": "悬浮球", "pet": "桌宠"}
+_PET_SNAP_DISTANCE = 24
 _BACKGROUND_OPACITY = {"ball": 88, "panel": 88, "ticker": 92}
 
 
@@ -39,6 +40,7 @@ class Overlay:
     recovery: RecoveryButton | None = None
     recovery_anchor: tuple[int, int, int, int] | None = None
     max_columns: int = _MAX_COLUMNS
+    pet_edge: str | None = None
 
 
 class DesktopWatch:
@@ -173,7 +175,7 @@ class DesktopWatch:
     def _open_default_overlays(self) -> None:
         if self.quitting:
             return
-        for mode in _MODES:
+        for mode in ("ticker", "ball"):
             try:
                 if not self._show_overlay(mode):
                     logger.warning("启动时无法打开%s", _LABELS[mode])
@@ -301,11 +303,16 @@ class DesktopWatch:
             anchor = (0.5, 0 if self.ticker_layout["dock"] == "top" else 1)
         if anchor is None and overlay.mode == "ball":
             anchor = (0.985, 0.18)
+        if overlay.mode == "pet":
+            anchor = anchor or (0.94, 0.78)
+            overlay.pet_edge = {0: "left", 1: "right"}.get(anchor[0])
         point = area.position(size, anchor)
         form.Location = Point(*point)
         overlay.placed = (form.Left, form.Top)
         overlay.timer.Stop()
-        self.windows.shape(form, circle=overlay.mode == "ball" and not overlay.expanded, radius=12)
+        full_alpha = overlay.mode == "pet" and not overlay.expanded and overlay.composited
+        self.windows.shape(form, circle=overlay.mode == "ball" and not overlay.expanded,
+                           radius=0 if full_alpha else 12)
         self._sync_recovery(overlay)
 
     def _remember_position(self, overlay: Overlay) -> None:
@@ -319,9 +326,20 @@ class DesktopWatch:
         key = self.windows.display_identity(str(screen.DeviceName))
         self.displays[overlay.mode] = key
         if overlay.mode != "ticker" or self.ticker_layout["dock"] == "free":
-            self.positions[overlay.mode][key] = self._area(screen).anchor((form.Width, form.Height), point)
+            area = self._area(screen)
+            anchor = area.anchor((form.Width, form.Height), point)
+            if overlay.mode == "pet" and not overlay.expanded:
+                snap = round(_PET_SNAP_DISTANCE * self.windows.dpi(form) / 96)
+                left = abs(point[0] - area.left)
+                right = abs(point[0] + form.Width - (area.left + area.width))
+                if min(left, right) <= snap:
+                    anchor = (0.0 if left <= right else 1.0, anchor[1])
+            self.positions[overlay.mode][key] = anchor
         self._save()
+        previous_edge = overlay.pet_edge
         self._place(overlay, screen)
+        if overlay.pet_edge != previous_edge:
+            self._notify_page(overlay.window, "tsp-desktop-watch-changed")
 
     def _schedule_display_change(self) -> None:
         if self.display_timer is not None and not self.quitting:
@@ -335,7 +353,7 @@ class DesktopWatch:
         for overlay in self.overlays.values():
             max_columns = overlay.max_columns
             self._place(overlay)
-            if overlay.max_columns != max_columns:
+            if overlay.max_columns != max_columns or overlay.mode == "pet":
                 self._notify_page(overlay.window, "tsp-desktop-watch-changed")
 
     def _move_to_screen(self, overlay: Overlay, key: str) -> None:
@@ -470,7 +488,7 @@ class DesktopWatch:
             self._set_through(overlay, not overlay.through)
 
     def _set_expanded(self, overlay: Overlay, expanded: bool) -> bool:
-        if overlay.mode != "ball" or overlay.through or type(expanded) is not bool:
+        if overlay.mode not in ("ball", "pet") or overlay.through or type(expanded) is not bool:
             return False
         if overlay.expanded != expanded:
             self._remember_position(overlay)
@@ -479,7 +497,7 @@ class DesktopWatch:
         return True
 
     def _fit_panel(self, overlay: Overlay, rows: int, appearance: bool) -> bool:
-        if overlay.mode != "ball" or not overlay.expanded or type(rows) is not int or not 0 <= rows <= 6:
+        if overlay.mode not in ("ball", "pet") or not overlay.expanded or type(rows) is not int or not 0 <= rows <= 6:
             return False
         height = max(134, 59 + rows * 43 + (96 if appearance else 0))
         if height != overlay.panel_height:
@@ -489,7 +507,7 @@ class DesktopWatch:
         return True
 
     def _set_opacity(self, overlay: Overlay, kind: str, opacity: int) -> bool:
-        allowed = ("ball", "panel") if overlay.mode == "ball" else ("ticker",)
+        allowed = {"ball": ("ball", "panel"), "pet": ("panel",), "ticker": ("ticker",)}[overlay.mode]
         if not overlay.composited or kind not in allowed or type(opacity) is not int or not 25 <= opacity <= 100:
             return False
         if opacity != self.opacity[kind]:
@@ -499,7 +517,7 @@ class DesktopWatch:
         return True
 
     def _show_overlay(self, mode: str) -> bool:
-        from System.Windows.Forms import Timer
+        from System.Windows.Forms import Control, MouseButtons, Timer
 
         if mode not in _MODES or self.windows is None:
             return False
@@ -536,6 +554,10 @@ class DesktopWatch:
             if self.display_timer is None or not self.display_timer.Enabled:
                 self._remember_position(overlay)
 
+        def settle_position(sender, args):
+            if overlay.mode != "pet" or Control.MouseButtons != MouseButtons.Left:
+                save_position(sender, args)
+
         def moved(_sender, _args):
             self._sync_recovery(overlay)
             timer.Stop()
@@ -550,7 +572,7 @@ class DesktopWatch:
             if not self.overlays:
                 self.hidden = False
 
-        timer.Tick += save_position
+        timer.Tick += settle_position
         form.LocationChanged += moved
         form.FormClosing += save_position
         form.FormClosed += closed
@@ -646,6 +668,7 @@ class OverlayBridge:
             "visible": not ctrl.hidden, "through": overlay.through, "expanded": overlay.expanded,
             "shortcut": ctrl.windows.shortcut, "composited": overlay.composited, "opacity": ctrl.opacity.copy(),
             "ticker_layout": {**ctrl.ticker_layout, "max_columns": overlay.max_columns},
+            "pet_edge": overlay.pet_edge,
         })
 
     def watch_set_group(self, group: str | None, expected: str | None = None) -> bool:
@@ -714,6 +737,8 @@ class OverlayBridge:
             ctrl.displays[overlay.mode] = key
             ctrl._place(overlay, screen)
             ctrl._save()
+            if overlay.mode == "pet":
+                ctrl._notify_page(overlay.window, "tsp-desktop-watch-changed")
             return True
 
         return self._call(reset)

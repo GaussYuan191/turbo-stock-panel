@@ -1,4 +1,4 @@
-import { CircleDot, Monitor } from 'lucide-react'
+import { Bird, CircleDot, Monitor } from 'lucide-react'
 import { toast } from '@/components/Toast'
 import type { FrontendExtension, FrontendSlotContextMap } from '@/extensions/types'
 import { useDesktopBridge, type DesktopWatchMode } from '@/lib/desktopWatchBridge'
@@ -20,6 +20,9 @@ function OpenDesktopWatch({ selectedGroup }: FrontendSlotContextMap['watchlist.t
       </button>
       <button type="button" aria-label="打开盯盘悬浮球" title="打开盯盘悬浮球" className={`${button} border-l border-border`} onClick={() => void show('ball')}>
         <CircleDot className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+      <button type="button" aria-label="打开盯盘桌宠" title="打开盯盘桌宠" className={`${button} border-l border-border`} onClick={() => void show('pet')}>
+        <Bird className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
   )
