@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { request } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { publishDesktopPetActivity } from '@/lib/desktopPetEvents'
 
 export const EVENT_TYPES = [
   ['earnings_forecast', '业绩预告'], ['holder_increase', '重要股东增持'], ['holder_decrease', '重要股东减持'],
@@ -73,6 +74,7 @@ export function useResearchSnapshot<T>(symbol: string, section: string, enabled:
     }),
     onSuccess: (snapshot, selectedSection) => {
       client.setQueryData(QK.stockResearch(symbol, selectedSection), snapshot)
+      if (selectedSection.startsWith('events/')) publishDesktopPetActivity('research.journal_logged')
     },
   })
   return {
@@ -106,7 +108,8 @@ export function useSaveResearchEntry(symbol: string) {
       },
     ),
     onMutate: () => client.cancelQueries({ queryKey: key, exact: true }),
-    onSuccess: entry => {
+    onSuccess: (entry, { original }) => {
+      if (!original && entry.kind === 'thesis') publishDesktopPetActivity('research.journal_logged')
       client.setQueryData<JournalEntry[]>(key, old => old && (old.some(row => row.id === entry.id)
         ? old.map(row => row.id === entry.id ? entry : row) : [entry, ...old]))
       if (!client.getQueryData(key)) void client.invalidateQueries({ queryKey: key })

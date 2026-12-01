@@ -2260,6 +2260,7 @@ export interface ManagedExtensionPackage {
 }
 
 export type ImportCenterPreview =
+  | { kind: 'desktop_pet'; preview: { id: string; name: string; version: number; render_mode: string } }
   | { kind: 'chart_indicators'; preview: IndicatorImportPreview }
   | { kind: 'resources'; preview: ResourceTransferPreview }
   | { kind: 'backup'; preview: ConfigBackupInspect }

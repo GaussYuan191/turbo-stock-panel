@@ -8,6 +8,7 @@ import re
 import zipfile
 from pathlib import Path
 
+from app.custom.desktop_pets import inspect_pack as inspect_pet
 from app.data_providers.custom import packages as source_packages
 from app.extensions.packages import ExtensionPackageStore
 from app.services import chart_indicators, config_backup, resource_bundle
@@ -30,7 +31,7 @@ def inspect_uploads(uploads: list[tuple[str, bytes]], data_dir: Path) -> dict:
                     if len(archive.infolist()) > config_backup.MAX_ENTRIES:
                         raise ValueError("包内文件数量超过上限")
                     names = archive.namelist()
-                    if sum(marker in names for marker in ("extension.yaml", "plugin.yaml", MARKER)) > 1:
+                    if sum(marker in names for marker in ("extension.yaml", "plugin.yaml", "pet.json", MARKER)) > 1:
                         raise ValueError("扩展包类型不明确，不能同时包含两种安装清单")
                     if MARKER in names:
                         kind = "engine"
@@ -38,6 +39,8 @@ def inspect_uploads(uploads: list[tuple[str, bytes]], data_dir: Path) -> dict:
                         kind = "extension"
                     elif "plugin.yaml" in names:
                         kind = "source"
+                    elif "pet.json" in names:
+                        kind = "desktop_pet"
                     elif "manifest.json" in names:
                         info = archive.getinfo("manifest.json")
                         if info.file_size > 64 * 1024:
@@ -71,6 +74,8 @@ def inspect_uploads(uploads: list[tuple[str, bytes]], data_dir: Path) -> dict:
         preview = config_backup.inspect_archive(data)
     elif kind == "chart_indicators":
         preview = chart_indicators.inspect_definitions(data)
+    elif kind == "desktop_pet":
+        preview = inspect_pet(data)[0].model_dump()
     elif kind == "page":
         limit = (1 if filename.lower().endswith(".tsx") else 5) * 1024 * 1024
         if not data or len(data) > limit:

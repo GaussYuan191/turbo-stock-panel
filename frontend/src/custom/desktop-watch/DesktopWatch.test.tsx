@@ -17,7 +17,7 @@ it('pages by whole visible cards and recalculates the page size when the width c
   const root = createRoot(host)
   const client = new QueryClient()
   const names = ['甲', '乙', '丙', '丁', '戊', '己', '庚']
-  let width = 480
+  let width = 0
   let measure!: () => void
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
   vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
@@ -39,6 +39,9 @@ it('pages by whole visible cards and recalculates the page size when the width c
   const cards = () => [...host.querySelectorAll('[aria-label="自选行情"] button')].map(card => card.getAttribute('aria-label'))
   try {
     act(() => root.render(<QueryClientProvider client={client}><DesktopWatch /></QueryClientProvider>))
+    expect(cards()).toEqual(['查看 甲', '查看 乙', '查看 丙'])
+    width = 480
+    act(() => measure())
     expect(cards()).toEqual(['查看 甲', '查看 乙', '查看 丙'])
     const ticker = host.querySelector('main')!
     expect(ticker.dataset.toolbarVisible).toBe('false')
@@ -91,9 +94,11 @@ it('opens the pet panel and sends the selected group alert to the native stock b
   })
   const openStock = vi.fn(async () => true)
   const expand = vi.fn(async () => true)
+  const setPet = vi.fn(async () => true)
   vi.stubGlobal('pywebview', { api: {
     watch_open_stock: openStock,
     watch_set_expanded: expand,
+    watch_set_pet: setPet,
     watch_state: async (): Promise<DesktopWatchPreferences> => ({
       group_id: 'sample', visible: true, resident: false, tray: true, through: false, expanded: false,
       composited: true, shortcut: null, pet_edge: 'left', opacity: { ball: 88, panel: 88, ticker: 92 },
@@ -122,6 +127,11 @@ it('opens the pet panel and sends the selected group alert to the native stock b
     await act(async () => host.querySelector<HTMLButtonElement>('.watch-pet-target')!.click())
     expect(expand).toHaveBeenCalledWith(true)
     expect(host.querySelector('[aria-label="桌宠自选行情"]')).not.toBeNull()
+    expect(host.querySelector('header h1')).toBeNull()
+    const switchMode = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === '切换悬浮球')!
+    expect(switchMode.closest('header')).toBeNull()
+    await act(async () => switchMode.click())
+    expect(setPet).toHaveBeenCalledWith({ ball_style: 'ball' })
   } finally {
     act(() => root.unmount())
     client.clear()

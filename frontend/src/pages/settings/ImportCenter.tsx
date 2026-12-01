@@ -14,6 +14,7 @@ import { Modal } from '@/components/Modal'
 import { PluginMetadata } from '@/components/data/PluginMetadata'
 import { MarkdownRenderer } from '@/components/financials/MarkdownRenderer'
 import { PackageActions } from '@/custom/source-packages/extension'
+import { installPet } from '@/custom/desktop-watch/pet/petApi'
 import { PluginKeyConfig } from './DataSources'
 import { INVALIDATE_KEYS, SettingsBackupPanel } from './Backup'
 
@@ -24,7 +25,7 @@ const PRO_DYNAMIC_EXTENSION_ID = 'tivelo.pro.dynamic-adjustment'
 // 16px 用 text-[16px]: 主题色有 base, text-base 会生成 color 规则让文字变成背景色 (见 tailwind.config.ts)
 const INPUT = 'min-h-11 w-full min-w-0 rounded-input border border-border bg-base px-3 py-2 text-[16px] leading-6 text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent sm:min-h-9 sm:text-sm'
 const KIND = { strategy: '策略', factor: '因子', signal: '信号', settings: '调参', code: '辅助模块' }
-const TYPE = { chart_indicators: '图表指标', resources: '策略与定义资源', backup: '配置备份', source: '数据源插件', extension: '后端扩展', engine: '引擎扩展包', page: '页面插件', project: '项目源码页面' }
+const TYPE = { desktop_pet: '桌宠皮肤', chart_indicators: '图表指标', resources: '策略与定义资源', backup: '配置备份', source: '数据源插件', extension: '后端扩展', engine: '引擎扩展包', page: '页面插件', project: '项目源码页面' }
 type Review = ImportCenterPreview | { kind: 'project'; preview: { namespace: string } }
 type Result = { title: string; message: string; details: string[]; target?: string; path?: string }
 
@@ -174,6 +175,10 @@ export function SettingsImportCenterPanel() {
         next = { title: failed.length ? '配置恢复完成，部分条目失败' : '所选配置恢复完成', message: '成功恢复 ' + applied.categories.reduce((sum, c) => sum + c.imported, 0) + ' 项，跳过同名项 ' + applied.categories.reduce((sum, c) => sum + c.skipped_conflict, 0) + ' 项。', details: failed.length ? failed : ['只应用已勾选的类别；未选类别保持原样。', ...(categories.has('auth') ? ['访问凭证已恢复，可能需要使用备份中的密码重新登录。'] : [])] }
         await Promise.allSettled(INVALIDATE_KEYS.map(queryKey => qc.invalidateQueries({ queryKey })))
         await refreshResourceQueries(qc)
+      } else if (review.kind === 'desktop_pet') {
+        const skin = await installPet(files[0])
+        await qc.invalidateQueries({ queryKey: QK.desktopPets })
+        next = { title: '桌宠皮肤已安装', message: skin.name, details: ['可在桌宠展开后的盯盘联动配置中切换皮肤。'], path: '/desktop-pet-workshop' }
       } else if (review.kind === 'chart_indicators') {
         const applied = await api.importChartIndicators(review.preview.package, [...selected], [...overwrite].filter(id => selected.has(id)), review.preview.revision)
         qc.setQueryData(QK.chartIndicatorLibrary, applied)
@@ -212,7 +217,8 @@ export function SettingsImportCenterPanel() {
   const pendingVersion = review?.kind === 'source' || review?.kind === 'extension' ? review.preview.pending_version : null
   const name = review?.kind === 'engine' ? review.preview.manifest.id : review?.kind === 'extension' ? review.preview.manifest.display_name || review.preview.manifest.id
     : review?.kind === 'source' ? review.preview.manifest.display_name || review.preview.manifest.name
-      : review?.kind === 'project' ? review.preview.namespace : review?.kind === 'backup' ? '恢复配置备份' : review?.kind === 'resources' ? '策略、信号与因子' : '导入页面插件'
+      : review?.kind === 'desktop_pet' ? review.preview.name
+        : review?.kind === 'project' ? review.preview.namespace : review?.kind === 'backup' ? '恢复配置备份' : review?.kind === 'resources' ? '策略、信号与因子' : '导入页面插件'
   const selectedItem = params.get('selected') ?? ''
   const liveErrors = getFrontendExtensionLoadErrors()
 

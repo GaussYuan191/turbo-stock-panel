@@ -92,6 +92,7 @@ def test_each_overlay_restores_each_monitor_and_recovers_after_unplug(tmp_path, 
 
     manager._place(ticker)
     assert ticker.window.native.Location == (180, 600)
+    assert ticker.window.native.Width == 550
     manager._place(ball)
     ball.window.native.Location = (980, 222)
     manager._remember_position(ball)
@@ -117,12 +118,13 @@ def test_each_overlay_restores_each_monitor_and_recovers_after_unplug(tmp_path, 
     assert saved.legacy_position is None
     assert saved.positions == manager.positions
 
-    assert manager._configure_ticker(ticker, "top", -1, True)
-    assert ticker.window.native.Location == (365, 0)
-    assert ticker.window.native.Width == 870
-    assert manager._configure_ticker(ticker, None, 1, None)
-    assert ticker.window.native.Location == (285, 0)
-    assert ticker.window.native.Width == 1030
+    assert manager._configure_ticker(ticker, "top", 1, True)
+    assert ticker.window.native.Location == (445, 0)
+    assert ticker.window.native.Width == 710
+    assert DesktopWatch(None, manager.url, path).ticker_layout["columns"] == 4
+    assert manager._configure_ticker(ticker, None, -1, None)
+    assert ticker.window.native.Location == (525, 0)
+    assert ticker.window.native.Width == 550
     assert manager._configure_ticker(ticker, "bottom-full", None, None)
     assert ticker.window.native.Location == (0, 826)
     assert ticker.window.native.Width == 1600
@@ -139,7 +141,7 @@ def test_each_overlay_restores_each_monitor_and_recovers_after_unplug(tmp_path, 
     assert not manager._configure_ticker(ticker, "left", None, None)
     assert not manager._configure_ticker(ticker, None, 7.5, None)
     assert not manager._configure_ticker(ticker, None, ticker.max_columns + 1, None)
-    assert DesktopWatch(None, manager.url, path).ticker_layout == {"dock": "free", "columns": 6, "auto_scroll": True}
+    assert DesktopWatch(None, manager.url, path).ticker_layout == {"dock": "free", "columns": 3, "auto_scroll": True}
 
     pet = Overlay("pet", SimpleNamespace(native=Form()), Mock(), composited=True)
     manager._place(pet, external)
@@ -191,9 +193,9 @@ def test_expanded_panel_resizes_for_quote_count_and_appearance(tmp_path, monkeyp
     assert not manager._fit_panel(ball, 1, False)
     ball.expanded = True
     assert manager._fit_panel(ball, 1, False)
-    assert ball.panel_height == 134
+    assert ball.panel_height == 162
     assert manager._fit_panel(ball, 3, True)
-    assert ball.panel_height == 284
+    assert ball.panel_height == 312
     assert manager._fit_panel(ball, 3, True)
     assert not manager._fit_panel(ball, 12, False)
     assert place.call_count == 2

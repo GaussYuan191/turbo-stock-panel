@@ -52,20 +52,20 @@ export interface CalendarResult {
 }
 
 const base = '/api/custom/event-calendar'
+export const readEventCalendar = (days: CalendarDays, signal?: AbortSignal, method = 'GET') =>
+  request<CalendarResult>(`${base}?days=${days}`, { signal, method, quiet: true, timeoutMs: 150_000 })
 
 export function useEventCalendar(today: string, days: CalendarDays) {
   const client = useQueryClient()
   const key = QK.eventCalendar(today, days)
-  const load = (days: CalendarDays, signal?: AbortSignal, method = 'GET') =>
-    request<CalendarResult>(`${base}?days=${days}`, { signal, method, quiet: true, timeoutMs: 150_000 })
   const query = useQuery({
     queryKey: key,
-    queryFn: ({ signal }) => load(days, signal),
+    queryFn: ({ signal }) => readEventCalendar(days, signal),
     staleTime: 60_000,
     retry: false,
   })
   const refresh = useMutation({
-    mutationFn: (window: CalendarDays) => load(window, undefined, 'POST'),
+    mutationFn: (window: CalendarDays) => readEventCalendar(window, undefined, 'POST'),
     onMutate: window => client.cancelQueries({ queryKey: QK.eventCalendar(today, window), exact: true }),
     onSuccess: result => {
       client.setQueryData(QK.eventCalendar(result.window.from, result.window.days), result)

@@ -1,7 +1,14 @@
+import { lazy } from 'react'
+import { Link } from 'react-router-dom'
 import { Bird, CircleDot, Monitor } from 'lucide-react'
 import { toast } from '@/components/Toast'
 import type { FrontendExtension, FrontendSlotContextMap } from '@/extensions/types'
 import { useDesktopBridge, type DesktopWatchMode } from '@/lib/desktopWatchBridge'
+
+const PetWorkshop = lazy(() => import('./pet/PetWorkshop').then(module => ({ default: module.PetWorkshop })))
+function WorkshopLink() {
+  return <Link to="/desktop-pet-workshop" className="flex items-center gap-2 py-2 text-sm text-accent"><Bird size={15} />桌宠工坊</Link>
+}
 
 function OpenDesktopWatch({ selectedGroup }: FrontendSlotContextMap['watchlist.toolbar']) {
   const open = useDesktopBridge()?.desktop_open_watch
@@ -31,7 +38,10 @@ function OpenDesktopWatch({ selectedGroup }: FrontendSlotContextMap['watchlist.t
 const extension: FrontendExtension = {
   id: 'tsp.desktop.watch',
   apiVersion: 1,
-  slots: [{ name: 'watchlist.toolbar', id: 'desktop-watch', component: OpenDesktopWatch }],
+  routes: [{ id: 'desktop-pet-workshop', path: '/desktop-pet-workshop', component: PetWorkshop }],
+  navigation: [{ id: 'desktop-pet-workshop', routeId: 'desktop-pet-workshop', label: '桌宠工坊', icon: Bird }],
+  slots: [{ name: 'watchlist.toolbar', id: 'desktop-watch', component: OpenDesktopWatch },
+    { name: 'settings.system.section', id: 'desktop-pet-workshop', component: WorkshopLink }],
 }
 
 export default extension

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { request } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { publishDesktopPetActivity } from '@/lib/desktopPetEvents'
 
 export type DataSourceMode = 'real' | 'simulated'
 
@@ -171,6 +172,7 @@ export function useSaveTrainingRound() {
         },
       ),
     onSuccess: (updated) => {
+      publishDesktopPetActivity('training.round_done')
       client.setQueryData<TrainingSessionRecord[]>(QK.klineTrainingSessions, (old) =>
         old ? old.map((s) => (s.id === updated.id ? updated : s)) : [updated],
       )

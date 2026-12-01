@@ -6,6 +6,25 @@ export const DESKTOP_WATCH_EVENT = 'tsp-desktop-watch-changed'
 export type DesktopWatchMode = 'ticker' | 'ball' | 'pet'
 export type DesktopWatchSurface = 'ticker' | 'ball' | 'panel'
 export type DesktopPetEdge = 'left' | 'right'
+export type DesktopPetRoute = '/monitor' | '/abnormal' | '/regime' | '/paper' | '/event-calendar' | '/kline-training' | '/review' | '/stock-analysis' | '/watchlist'
+export interface DesktopPetSettings {
+  ball_style: 'ball' | 'pet'
+  pet_id: string
+  pet_scale: number
+  show_quote_pill: boolean
+  pet_dnd: boolean
+  scope: 'group' | 'symbol' | 'paper'
+  focus_symbol: string
+  paper_account: string
+  surge: number
+  plunge: number
+  market_alerts: boolean
+}
+
+export const DEFAULT_PET_SETTINGS: DesktopPetSettings = {
+  ball_style: 'ball', pet_id: 'owl', pet_scale: 1, show_quote_pill: true, pet_dnd: false,
+  scope: 'group', focus_symbol: '', paper_account: '', surge: 3, plunge: 3, market_alerts: false,
+}
 export type TickerDock = 'free' | 'top' | 'bottom' | 'bottom-full'
 
 export interface DesktopWatchPreferences {
@@ -20,11 +39,15 @@ export interface DesktopWatchPreferences {
   opacity: Record<DesktopWatchSurface, number>
   ticker_layout: { dock: TickerDock; columns: number; max_columns: number; auto_scroll: boolean }
   pet_edge?: DesktopPetEdge | null
+  pet?: DesktopPetSettings
+  trading_day?: boolean | null
 }
 
 interface DesktopBridge {
   desktop_open_watch?: (group: string | null, mode?: DesktopWatchMode) => Promise<boolean>
   desktop_take_stock?: () => Promise<string | null>
+  desktop_get_pet_skin?: () => Promise<string | false>
+  desktop_set_pet_skin?: (identifier: string) => Promise<boolean>
   watch_state?: () => Promise<DesktopWatchPreferences | false>
   watch_set_group?: (group: string | null, expected?: string) => Promise<boolean>
   watch_set_resident?: (enabled: boolean) => Promise<boolean>
@@ -33,8 +56,11 @@ interface DesktopBridge {
   watch_recovery_anchor?: (x: number, y: number, width: number, height: number) => Promise<boolean>
   watch_configure_ticker?: (dock: TickerDock | null, step: -1 | 1 | null, toggleScroll: boolean | null) => Promise<boolean>
   watch_set_opacity?: (surface: DesktopWatchSurface, opacity: number) => Promise<boolean>
-  watch_fit_panel?: (rows: number, appearance: boolean) => Promise<boolean>
+  watch_fit_panel?: (rows: number, appearance: boolean, petConfig?: boolean) => Promise<boolean>
   watch_fit_ticker?: (menu: boolean) => Promise<boolean>
+  watch_fit_pet?: (width: number, height: number) => Promise<boolean>
+  watch_set_pet?: (settings: Partial<DesktopPetSettings>) => Promise<boolean>
+  watch_open_route?: (path: DesktopPetRoute, query?: Record<string, string>) => Promise<boolean>
   watch_open_stock?: (symbol: string) => Promise<boolean>
   watch_open_main?: (login: boolean, watchlist: boolean) => Promise<boolean>
   watch_reset_position?: () => Promise<boolean>

@@ -8,7 +8,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from app.desktop_watch_win import RecoveryButton, WindowsWatch, WorkArea
 
@@ -18,12 +18,48 @@ _GROUP = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _QUOTE_WIDTH = 160
 _TICKER_CHROME = 70
 _MIN_COLUMNS, _MAX_COLUMNS = 3, 20
+_DEFAULT_COLUMNS = 3
 _DOCKS = {"free", "top", "bottom", "bottom-full"}
 _TICKER_MENU_HEIGHT = 40
-_MODES = {"ticker": (6 * _QUOTE_WIDTH + _TICKER_CHROME, 74), "ball": (62, 62), "pet": (160, 150)}
+_MODES = {"ticker": (_DEFAULT_COLUMNS * _QUOTE_WIDTH + _TICKER_CHROME, 74), "ball": (62, 62), "pet": (160, 150)}
 _LABELS = {"ticker": "行情横幅", "ball": "悬浮球", "pet": "桌宠"}
 _PET_SNAP_DISTANCE = 24
 _BACKGROUND_OPACITY = {"ball": 88, "panel": 88, "ticker": 92}
+_PET_ROUTES = frozenset(("/monitor", "/abnormal", "/regime", "/paper", "/event-calendar",
+                         "/kline-training", "/review", "/stock-analysis", "/watchlist"))
+_PET_DEFAULTS = {"ball_style": "ball", "pet_id": "owl", "pet_scale": 1.0,
+                 "show_quote_pill": True, "pet_dnd": False, "scope": "group",
+                 "focus_symbol": "", "paper_account": "", "surge": 3.0, "plunge": 3.0, "market_alerts": False}
+
+
+def _valid_pet_setting(key, value):
+    if key in ("show_quote_pill", "pet_dnd", "market_alerts"):
+        return type(value) is bool
+    if key in ("pet_scale", "surge", "plunge"):
+        limits = (0.75, 1.5) if key == "pet_scale" else (0.5, 30)
+        return type(value) in (int, float) and limits[0] <= value <= limits[1]
+    if not isinstance(value, str):
+        return False
+    return (
+        (key == "ball_style" and value in ("ball", "pet"))
+        or (key == "pet_id" and re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", value) is not None)
+        or (key == "scope" and value in ("group", "symbol", "paper"))
+        or (key == "focus_symbol" and (not value or _SYMBOL.fullmatch(value) is not None))
+        or (key == "paper_account" and (not value or _GROUP.fullmatch(value) is not None))
+    )
+
+
+def _pet_route(path, query):
+    if not isinstance(path, str) or path not in _PET_ROUTES:
+        return None
+    if query is None:
+        return path
+    if not isinstance(query, dict) or len(query) > 8 or not all(
+        isinstance(key, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}", key)
+        and isinstance(value, str) and len(value) <= 160 for key, value in query.items()
+    ):
+        return None
+    return path + ("?" + urlencode(query) if query else "")
 
 
 @dataclass
@@ -41,6 +77,7 @@ class Overlay:
     recovery_anchor: tuple[int, int, int, int] | None = None
     max_columns: int = _MAX_COLUMNS
     pet_edge: str | None = None
+    pet_size: tuple[int, int] | None = None
 
 
 class DesktopWatch:
@@ -66,6 +103,8 @@ class DesktopWatch:
         except (OSError, ValueError):
             saved = {}
         saved = saved if isinstance(saved, dict) else {}
+        self.pet = {key: saved[key] if _valid_pet_setting(key, saved.get(key)) else default
+                    for key, default in _PET_DEFAULTS.items()}
         group = saved.get("group_id")
         self.group = group if isinstance(group, str) and _GROUP.fullmatch(group) else None
         self.resident = saved.get("resident") is True
@@ -90,7 +129,7 @@ class DesktopWatch:
         dock, columns = ticker_layout.get("dock"), ticker_layout.get("columns")
         self.ticker_layout = {
             "dock": dock if isinstance(dock, str) and dock in _DOCKS else "free",
-            "columns": columns if type(columns) is int and _MIN_COLUMNS <= columns <= _MAX_COLUMNS else 6,
+            "columns": columns if type(columns) is int and _MIN_COLUMNS <= columns <= _MAX_COLUMNS else _DEFAULT_COLUMNS,
             "auto_scroll": ticker_layout.get("auto_scroll") is True,
         }
         for mode, positions in self.positions.items():
@@ -110,7 +149,10 @@ class DesktopWatch:
     def attach(self, window) -> None:
         self.main = window
         bridge = MainWindowBridge(self)
-        window.expose(bridge.desktop_open_watch, bridge.desktop_take_stock)
+        window.expose(
+            bridge.desktop_open_watch, bridge.desktop_take_stock,
+            bridge.desktop_get_pet_skin, bridge.desktop_set_pet_skin,
+        )
         window.events.before_show += self._install_tray
 
     def _save(self) -> None:
@@ -120,6 +162,7 @@ class DesktopWatch:
                 "group_id": self.group, "resident": self.resident, "position": self.legacy_position,
                 "displays": self.displays, "positions": self.positions, "opacity": self.opacity,
                 "ticker_layout": self.ticker_layout,
+                **self.pet,
             }), encoding="utf-8")
             temporary.replace(self.path)
         except OSError:
@@ -175,7 +218,7 @@ class DesktopWatch:
     def _open_default_overlays(self) -> None:
         if self.quitting:
             return
-        for mode in ("ticker", "ball"):
+        for mode in ("ticker", self.pet["ball_style"]):
             try:
                 if not self._show_overlay(mode):
                     logger.warning("启动时无法打开%s", _LABELS[mode])
@@ -266,6 +309,8 @@ class DesktopWatch:
     def _measure(self, overlay, area: WorkArea) -> tuple[int, int]:
         form = overlay.window.native
         width, height = (336, overlay.panel_height) if overlay.expanded else _MODES[overlay.mode]
+        if overlay.mode == "pet" and not overlay.expanded:
+            width, height = overlay.pet_size or (round(160 * self.pet["pet_scale"]), round(150 * self.pet["pet_scale"]))
         ratio = self.windows.dpi(form) / 96
         if overlay.mode == "ticker":
             if overlay.ticker_menu:
@@ -496,10 +541,10 @@ class DesktopWatch:
             self._place(overlay)
         return True
 
-    def _fit_panel(self, overlay: Overlay, rows: int, appearance: bool) -> bool:
+    def _fit_panel(self, overlay: Overlay, rows: int, appearance: bool, pet_config: bool = False) -> bool:
         if overlay.mode not in ("ball", "pet") or not overlay.expanded or type(rows) is not int or not 0 <= rows <= 6:
             return False
-        height = max(134, 59 + rows * 43 + (96 if appearance else 0))
+        height = max(134, 59 + rows * 43 + (96 if appearance else 0) + (205 if pet_config else 0)) + 28
         if height != overlay.panel_height:
             self._remember_position(overlay)
             overlay.panel_height = height
@@ -543,6 +588,7 @@ class DesktopWatch:
             bridge.watch_open_main, bridge.watch_reset_position, bridge.watch_close,
             bridge.watch_set_expanded, bridge.watch_set_through, bridge.watch_set_opacity, bridge.watch_fit_panel,
             bridge.watch_recovery_anchor, bridge.watch_configure_ticker, bridge.watch_fit_ticker,
+            bridge.watch_fit_pet, bridge.watch_open_route, bridge.watch_set_pet,
         )
         form = window.native
         self.windows.overlay_taskbar(form)
@@ -649,6 +695,33 @@ class MainWindowBridge:
 
         return ctrl._call(ctrl.main, take) or None
 
+    def desktop_get_pet_skin(self) -> str | bool:
+        ctrl = self._controller
+        return ctrl._call(ctrl.main, lambda: ctrl.pet["pet_id"])
+
+    def desktop_set_pet_skin(self, identifier: str) -> bool:
+        if not _valid_pet_setting("pet_id", identifier):
+            return False
+        ctrl = self._controller
+
+        def select():
+            if identifier != "owl":
+                from app.custom.desktop_pets import _find_skin
+
+                try:
+                    _find_skin(ctrl.path.parent / "desktop_pets", identifier)
+                except (OSError, ValueError):
+                    return False
+            if not ctrl._show_overlay("pet"):
+                return False
+            ctrl.pet.update(pet_id=identifier, ball_style="pet")
+            ctrl._save()
+            ctrl._close_overlay("ball")
+            ctrl._notify_overlays()
+            return True
+
+        return ctrl._call(ctrl.main, select)
+
 
 class OverlayBridge:
     def __init__(self, controller: DesktopWatch, overlay: Overlay) -> None:
@@ -663,13 +736,88 @@ class OverlayBridge:
 
     def watch_state(self):
         ctrl, overlay = self._controller, self._overlay
+
+        def trading_day():
+            if overlay.mode != "pet":
+                return None
+            from app.market_time import cn_today
+            from app.services.daily_bootstrap import _sessions
+
+            today = cn_today()
+            days = _sessions("XSHG", today.year)
+            return today in days if days is not None else False if today.weekday() >= 5 else None
+
         return self._call(lambda: {
             "group_id": ctrl.group, "resident": ctrl.resident, "tray": ctrl.tray is not None,
             "visible": not ctrl.hidden, "through": overlay.through, "expanded": overlay.expanded,
             "shortcut": ctrl.windows.shortcut, "composited": overlay.composited, "opacity": ctrl.opacity.copy(),
             "ticker_layout": {**ctrl.ticker_layout, "max_columns": overlay.max_columns},
             "pet_edge": overlay.pet_edge,
+            "pet": ctrl.pet.copy(),
+            "trading_day": trading_day(),
         })
+
+    def watch_fit_pet(self, width: int, height: int) -> bool:
+        if not (type(width) is int and type(height) is int and 100 <= width <= 320 and 100 <= height <= 360):
+            return False
+
+        def fit():
+            overlay = self._overlay
+            if overlay.mode != "pet" or overlay.expanded:
+                return False
+            if overlay.pet_size != (width, height):
+                overlay.pet_size = (width, height)
+                self._controller._place(overlay)
+            return True
+
+        return self._call(fit)
+
+    def watch_open_route(self, path: str, query=None) -> bool:
+        route = _pet_route(path, query)
+        if route is None:
+            return False
+        ctrl = self._controller
+
+        def navigate():
+            ctrl._restore_main()
+            ctrl.main.load_url(ctrl.url + route)
+            return True
+
+        return self._call(navigate)
+
+    def watch_set_pet(self, settings: dict) -> bool:
+        if not isinstance(settings, dict) or not settings or not all(
+            _valid_pet_setting(key, value) for key, value in settings.items()
+        ):
+            return False
+        ctrl, overlay = self._controller, self._overlay
+
+        def update():
+            mode = settings.get("ball_style")
+            if mode and mode != overlay.mode and not ctrl._show_overlay(mode):
+                return False
+            ctrl.pet.update(settings)
+            ctrl._save()
+            ctrl._notify_overlays()
+            if "pet_id" in settings:
+                ctrl._notify_page(ctrl.main, "tsp-desktop-watch-changed")
+            if mode and mode != overlay.mode and overlay.mode in ("ball", "pet"):
+                # Wait until the bridge response has left the current WebView.
+                from System.Windows.Forms import Timer
+
+                timer = Timer()
+                timer.Interval = 120
+
+                def close(_sender, _args):
+                    timer.Stop()
+                    timer.Dispose()
+                    ctrl._close_overlay(overlay.mode)
+
+                timer.Tick += close
+                timer.Start()
+            return True
+
+        return self._call(update)
 
     def watch_set_group(self, group: str | None, expected: str | None = None) -> bool:
         ctrl = self._controller
@@ -706,8 +854,8 @@ class OverlayBridge:
     def watch_set_opacity(self, kind: str, opacity: int) -> bool:
         return self._call(lambda: self._controller._set_opacity(self._overlay, kind, opacity))
 
-    def watch_fit_panel(self, rows: int, appearance: bool = False) -> bool:
-        return self._call(lambda: self._controller._fit_panel(self._overlay, rows, appearance is True))
+    def watch_fit_panel(self, rows: int, appearance: bool = False, pet_config: bool = False) -> bool:
+        return self._call(lambda: self._controller._fit_panel(self._overlay, rows, appearance is True, pet_config is True))
 
     def watch_fit_ticker(self, menu: bool) -> bool:
         return self._call(lambda: self._controller._fit_ticker(self._overlay, menu))

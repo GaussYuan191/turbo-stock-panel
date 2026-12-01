@@ -1,22 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Minimize2, Minus, MousePointer2, PanelBottom, Pin, Plus, Repeat2, SlidersHorizontal, Undo2, X } from 'lucide-react'
+import { Activity, ArrowLeftRight, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Minimize2, Minus, MousePointer2, PanelBottom, Pin, Plus, Repeat2, SlidersHorizontal, Undo2, X } from 'lucide-react'
 import { Logo } from '@/components/Logo'
 import { QUOTE_STREAM_PATH, ApiError, api, type WatchlistGroup, type WatchlistQuote } from '@/lib/api'
-import { DESKTOP_WATCH_EVENT, useDesktopBridge, type DesktopWatchPreferences, type DesktopWatchSurface, type TickerDock } from '@/lib/desktopWatchBridge'
+import { DEFAULT_PET_SETTINGS, DESKTOP_WATCH_EVENT, useDesktopBridge, type DesktopPetSettings, type DesktopWatchPreferences, type DesktopWatchSurface, type TickerDock } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { createRevisionTracker, useDocumentVisible } from '@/lib/refreshPolicy'
 import { useTheme } from '@/lib/theme'
 import { fmtAssetPrice, fmtPct, priceColorClass } from '@/lib/format'
 import { useQuoteClock } from '@/lib/useQuoteClock'
+import { cnToday } from '@/lib/kline'
+import { subscribeDesktopPetActivity } from '@/lib/desktopPetEvents'
 import { advanceQuoteFreshness, quoteFreshnessLabel } from '@/lib/quote-freshness'
-import { petPose, selectPetNotice, WatchPet, type PetNotice } from './WatchPet'
+import { WatchPet } from './WatchPet'
+import { alertSignals, petSignal, quoteSignal, reviewSignal } from './pet/signalHub'
+import { IDLE, PetStateMachine } from './pet/petStateMachine'
+import type { PetDecision, PetSignal } from './pet/contracts'
+import { petAsset, petSkinsQuery } from './pet/petApi'
+import { usePetSignals } from './pet/usePetSignals'
 import './desktop-watch.css'
 
 const DEFAULT_PREFERENCES: DesktopWatchPreferences = {
   group_id: null, resident: false, tray: false, visible: true, through: false, expanded: false, shortcut: null,
   composited: false, opacity: { ball: 88, panel: 88, ticker: 92 },
-  ticker_layout: { dock: 'free', columns: 6, max_columns: 20, auto_scroll: false },
+  ticker_layout: { dock: 'free', columns: 3, max_columns: 20, auto_scroll: false },
 }
 const ICON_BUTTON = 'inline-grid h-7 w-7 shrink-0 place-items-center rounded-btn text-muted hover:bg-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent disabled:opacity-35'
 const SURFACE_LABELS = { ball: '悬浮球', panel: '展开面板', ticker: '行情横幅' } satisfies Record<DesktopWatchSurface, string>
@@ -26,13 +33,13 @@ function surfaceOpacity(value: number): CSSProperties {
   return { '--watch-alpha': value / 100 } as CSSProperties
 }
 
-function useTickerStream(enabled: boolean, refresh: () => void, onAlert?: (payload: string) => void) {
+function useTickerStream(enabled: boolean, refresh: () => void, onSignal?: (type: 'alert' | 'review', payload: string) => void) {
   const [connected, setConnected] = useState(false)
   const latestRefresh = useRef(refresh)
   latestRefresh.current = refresh
-  const latestAlert = useRef(onAlert)
-  latestAlert.current = onAlert
-  const listensForAlerts = Boolean(onAlert)
+  const latestAlert = useRef(onSignal)
+  latestAlert.current = onSignal
+  const listensForAlerts = Boolean(onSignal)
 
   useEffect(() => {
     setConnected(false)
@@ -50,7 +57,8 @@ function useTickerStream(enabled: boolean, refresh: () => void, onAlert?: (paylo
     events.addEventListener('watchlist_updated', flush)
     events.addEventListener('data_updated', flush)
     if (listensForAlerts) {
-      events.addEventListener('strategy_alert', (event: MessageEvent<string>) => latestAlert.current?.(event.data))
+      events.addEventListener('strategy_alert', (event: MessageEvent<string>) => latestAlert.current?.('alert', event.data))
+      events.addEventListener('review_progress', (event: MessageEvent<string>) => latestAlert.current?.('review', event.data))
     }
     events.addEventListener('quotes_updated', (event: MessageEvent<string>) => {
       if (revisions.accept('quote', event.data) && timer === undefined) {
@@ -155,8 +163,23 @@ export function DesktopWatch() {
   const isPet = nativeWindow && params.get('mode') === 'pet'
   const isCompact = isPet || (nativeWindow && params.get('mode') === 'ball')
   const [prefs, setPrefs] = useState<DesktopWatchPreferences | null>(nativeWindow ? null : DEFAULT_PREFERENCES)
-  const [notice, setNotice] = useState<PetNotice>()
-  const recentNotice = useRef<{ key: string; time: number }>()
+  const [petRevision, setPetRevision] = useState(0)
+  const petExpiry = useRef(0)
+  const [petConfigOpen, setPetConfigOpen] = useState(false)
+  const [pill, setPill] = useState(0)
+  const machine = useRef(new PetStateMachine())
+  const previousMood = useRef<PetDecision['slot']>('idle')
+  const petSettings = prefs?.pet ?? DEFAULT_PET_SETTINGS
+  const skinList = useQuery({ ...petSkinsQuery, enabled: isPet && Boolean(prefs?.pet) && (petConfigOpen || petSettings.pet_id !== 'owl') })
+  const selectedSkin = skinList.data?.items.find(item => item.id === petSettings.pet_id)
+  const paperAccounts = useQuery({ queryKey: QK.paperAccounts, queryFn: api.paperAccounts,
+    enabled: isPet && petConfigOpen && petSettings.scope === 'paper', staleTime: 60_000, retry: false })
+  const pushPet = useCallback((signal: PetSignal) => {
+    if (machine.current.push(signal, Date.now())) {
+      petExpiry.current = signal.ts + (signal.decision.bubble?.ttlMs ?? 3500)
+      setPetRevision(revision => revision + 1)
+    }
+  }, [])
   const [actionError, setActionError] = useState('')
   const [changingGroup, setChangingGroup] = useState(false)
   const [appearance, setAppearance] = useState(false)
@@ -175,6 +198,7 @@ export function DesktopWatch() {
   const prefsRequest = useRef(0)
   const group = prefs?.group_id ?? null
   const now = useQuoteClock()
+  const sessionDate = isPet ? cnToday(new Date(now)) : ''
 
   const loadPrefs = useCallback(async () => {
     if (!bridge?.watch_state) return
@@ -194,36 +218,52 @@ export function DesktopWatch() {
       prefsRequest.current++
       window.removeEventListener(DESKTOP_WATCH_EVENT, changed)
     }
-  }, [loadPrefs])
+  }, [loadPrefs, sessionDate])
 
   const snapshot = useQuery({
     queryKey: QK.watchlistQuotes(group), queryFn: () => api.watchlistQuotes(group),
     enabled: visible && prefs !== null, retry: false, staleTime: 1500,
-    refetchInterval: visible && prefs !== null ? (query) => query.state.error ? 5000 : 15_000 : false,
+    refetchInterval: visible && prefs !== null ? (query) => query.state.error ? 5000 : isPet ? 60_000 : 15_000 : false,
   })
   const unauthorized = snapshot.error instanceof ApiError && [401, 403].includes(snapshot.error.status)
   const connected = useTickerStream(visible && Boolean(snapshot.data) && !unauthorized, () => {
     void snapshot.refetch({ cancelRefetch: false })
-  }, isPet ? payload => {
-    const symbols = group ? new Set(snapshot.data?.quotes.map(quote => quote.symbol)) : null
-    const next = selectPetNotice(payload, symbols)
-    if (!next) return
-    const time = Date.now()
-    if (recentNotice.current?.key === next.key && time - recentNotice.current.time < 10_000) return
-    recentNotice.current = { key: next.key, time }
-    setNotice(next)
+  }, isPet ? (type, payload) => {
+    if (type === 'review') {
+      const next = reviewSignal(payload, Date.now())
+      if (next) pushPet(next)
+      return
+    }
+    const symbols = petSettings.market_alerts ? null : new Set(
+      petSettings.scope === 'symbol' ? [petSettings.focus_symbol] : snapshot.data?.quotes.map(quote => quote.symbol))
+    const [next] = alertSignals(payload, symbols, Date.now())
+    if (next) pushPet(next)
   } : undefined)
 
   useEffect(() => {
-    setNotice(undefined)
-    recentNotice.current = undefined
-  }, [group, visible, unauthorized])
+    machine.current = new PetStateMachine()
+    petExpiry.current = 0
+    previousMood.current = 'idle'
+    setPetRevision(revision => revision + 1)
+  }, [group, visible, unauthorized, petSettings.scope, petSettings.focus_symbol])
 
   useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(() => setNotice(undefined), 7500)
+    const remaining = petExpiry.current - Date.now()
+    if (!isPet || !visible || remaining <= 0) return
+    const timer = window.setTimeout(() => setPetRevision(revision => revision + 1), remaining + 5)
     return () => window.clearTimeout(timer)
-  }, [notice])
+  }, [isPet, visible, petRevision])
+  useEffect(() => {
+    if (!isPet || !visible || unauthorized) return
+    return subscribeDesktopPetActivity(kind => {
+      const training = kind === 'training.round_done'
+      pushPet(petSignal('training', kind, Date.now(), 45, training ? 'cheer' : 'study',
+        training ? 'gold' : 'calm', training ? 'none' : 'book',
+        training ? '训练完成' : '研究记录已保存',
+        training ? '已保存本轮 K 线训练' : '点击查看研究台账',
+        { kind: 'page', path: training ? '/kline-training' : '/stock-analysis' }))
+    })
+  }, [isPet, visible, unauthorized, pushPet])
 
   const run = useCallback(async (action: () => Promise<boolean>) => {
     setActionError('')
@@ -257,8 +297,30 @@ export function DesktopWatch() {
   const groups = groupsRef.current
   const groupListed = group === 'ungrouped' || groups.some(item => item.id === group)
   const quotes = unauthorized ? [] : snapshot.data?.quotes ?? []
+  usePetSignals(isPet && visible && Boolean(prefs?.pet) && !unauthorized, now, petSettings, quotes, pushPet)
   const panelRows = Math.min(quotes.length, 6)
   const expanded = Boolean(prefs?.expanded)
+  const petQuoteState = isPet ? quoteSignal(quotes, petSettings, now, previousMood.current, connected, prefs?.trading_day) : { baseline: IDLE }
+  const petDecision = machine.current.current(Date.now(), petQuoteState.baseline, petSettings.pet_dnd)
+  const petExtreme = petQuoteState.event
+  useEffect(() => {
+    previousMood.current = petQuoteState.baseline.slot
+  }, [petQuoteState.baseline.slot])
+  useEffect(() => {
+    if (isPet && visible && petExtreme) pushPet(petExtreme)
+  }, [isPet, visible, petExtreme, pushPet])
+  useEffect(() => {
+    if (!isPet || !visible || !petSettings.show_quote_pill || quotes.length < 2) return
+    const timer = window.setInterval(() => setPill(index => (index + 1) % quotes.length), 15_000)
+    return () => window.clearInterval(timer)
+  }, [isPet, visible, petSettings.show_quote_pill, quotes.length])
+  const displayedQuote = petSettings.show_quote_pill ? quotes[pill % quotes.length] : undefined
+  useEffect(() => {
+    if (!isPet || expanded || !prefs || !bridge?.watch_fit_pet) return
+    const scale = petSettings.pet_scale
+    void bridge.watch_fit_pet(Math.round(160 * scale),
+      Math.round(150 * scale) + (displayedQuote ? 19 : 0) + (petDecision.bubble ? 40 : 0)).catch(() => {})
+  }, [isPet, expanded, Boolean(prefs), bridge, petSettings.pet_scale, Boolean(displayedQuote), Boolean(petDecision.bubble)])
   const tickerLayout = prefs?.ticker_layout ?? DEFAULT_PREFERENCES.ticker_layout
   const toolbarVisible = !isCompact && toolbarOpen
   const columns = Math.min(tickerLayout.columns, tickerLayout.max_columns)
@@ -268,8 +330,8 @@ export function DesktopWatch() {
   const overflow = lastPage > 0
   const tickerListVisible = !isCompact && !appearance && !layoutOpen && quotes.length > 0
   useEffect(() => {
-    if (isCompact && expanded) void bridge?.watch_fit_panel?.(panelRows, appearance).catch(() => {})
-  }, [bridge, isCompact, expanded, panelRows, appearance])
+    if (isCompact && expanded) void bridge?.watch_fit_panel?.(panelRows, appearance, petConfigOpen).catch(() => {})
+  }, [bridge, isCompact, expanded, panelRows, appearance, petConfigOpen])
 
   useEffect(() => {
     const fit = bridge?.watch_fit_ticker
@@ -367,7 +429,7 @@ export function DesktopWatch() {
     if (!bridge?.watch_set_expanded) return
     if (await run(() => bridge.watch_set_expanded!(enabled))) {
       setPrefs(previous => previous && { ...previous, expanded: enabled })
-      if (!enabled) setAppearance(false)
+      if (!enabled) { setAppearance(false); setPetConfigOpen(false) }
     }
   }
 
@@ -379,10 +441,31 @@ export function DesktopWatch() {
     }
   }
 
+  async function savePet(settings: Partial<DesktopPetSettings>) {
+    if (!bridge?.watch_set_pet || !await run(() => bridge.watch_set_pet!(settings))) return
+    setPrefs(previous => previous && { ...previous, pet: { ...petSettings, ...settings } })
+  }
+
   if (isPet && !expanded) {
-    return <WatchPet pose={petPose(connected ? quotes[0] : undefined, now)} edge={prefs?.pet_edge}
-      notice={notice} active={visible} through={prefs?.through} composited={prefs?.composited ?? true}
-      onExpand={() => void expand(true)} onNotice={symbol => { setNotice(undefined); openQuote(symbol) }} />
+    return <WatchPet decision={petDecision} edge={prefs?.pet_edge} quote={displayedQuote} scale={petSettings.pet_scale}
+      manifest={selectedSkin} asset={selectedSkin ? filename => petAsset(selectedSkin.id, filename) : undefined}
+      active={visible} through={prefs?.through} composited={prefs?.composited ?? true}
+      onPoke={() => {
+        const stamp = Date.now()
+        const phrases = ['先定规则，再做决定。', '耐心也是一种纪律。', '记得留点时间复盘。']
+        const poke = petSignal('ui', 'ui.poke', stamp, 25, 'poke', 'gold', 'none',
+          '猫头鹰摸头回应', phrases[Math.floor(Math.random() * phrases.length)], undefined, 3500)
+        if (poke.decision.bubble) poke.decision.bubble.ttlMs = 2500
+        pushPet(poke)
+      }}
+      onExpand={() => void expand(true)} onNotice={target => {
+        machine.current.dismiss()
+        setPetRevision(revision => revision + 1)
+        if (target?.kind === 'stock') openQuote(target.symbol)
+        else if (target?.kind === 'page') {
+          if (bridge?.watch_open_route) void run(() => bridge.watch_open_route!(target.path, target.query))
+        } else void expand(true)
+      }} />
   }
 
   if (isCompact && !expanded) {
@@ -405,7 +488,7 @@ export function DesktopWatch() {
         <div className={`${isCompact || tickerLayout.dock === 'free' ? 'pywebview-drag-region' : ''} flex h-full min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap`} title={prefs?.shortcut ? `${prefs.shortcut} 隐藏或恢复` : undefined}>
           <GripVertical className="pointer-events-none h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
           <Logo size={17} className="pointer-events-none shrink-0 text-accent" />
-          <h1 className="pointer-events-none truncate text-xs font-semibold">{isPet ? '桌宠' : isCompact ? '盯盘' : '桌面盯盘'}</h1>
+          {!isPet && <h1 className="pointer-events-none truncate text-xs font-semibold">{isCompact ? '盯盘' : '桌面盯盘'}</h1>}
           <span role="status" className="pointer-events-none hidden items-center gap-1 text-[10px] text-muted min-[560px]:inline-flex">
             <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-accent' : 'bg-warning'}`} />{status}
           </span>
@@ -453,6 +536,45 @@ export function DesktopWatch() {
         {bridge?.watch_close && <button type="button" title="关闭窗口，可从托盘重新打开" aria-label={isPet ? '关闭桌宠' : isCompact ? '关闭悬浮球' : '隐藏横幅'} className={ICON_BUTTON}
           onClick={() => void run(() => bridge.watch_close!())}><X size={15} aria-hidden="true" /></button>}
       </header>
+      {isCompact && bridge?.watch_set_pet && <div className="shrink-0 border-b border-border/40 px-2">
+        <div className="flex min-h-7 items-center justify-between gap-2">
+          {isPet && <button type="button" aria-expanded={petConfigOpen} onClick={() => { setAppearance(false); setPetConfigOpen(value => !value) }}
+            className="text-xs text-muted hover:text-foreground">盯盘联动配置</button>}
+          <button type="button" onClick={() => void savePet({ ball_style: isPet ? 'ball' : 'pet' })}
+            className="ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-btn px-1.5 text-xs text-muted hover:bg-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent">
+            <ArrowLeftRight size={13} aria-hidden="true" />
+            {isPet ? '切换悬浮球' : '切换桌宠'}
+          </button>
+        </div>
+        {isPet && petConfigOpen && <div className="grid grid-cols-2 gap-2 py-2 text-xs [&_input]:max-w-20">
+          <label>口径 <select className="bg-surface" value={petSettings.scope} onChange={e => void savePet({ scope: e.target.value as DesktopPetSettings['scope'] })}>
+            <option value="group">自选组均值</option><option value="symbol">重点个股</option><option value="paper">模拟盘账户</option>
+          </select></label>
+          {petSettings.scope === 'symbol' && <label>标的 <select className="max-w-[115px] bg-surface" value={petSettings.focus_symbol}
+            onChange={e => void savePet({ focus_symbol: e.target.value })}>
+            <option value="">请选择</option>{quotes.map(q => <option key={q.symbol} value={q.symbol}>{q.name || q.symbol}</option>)}
+          </select></label>}
+          {petSettings.scope === 'paper' && <label>账户 <select className="max-w-[115px] bg-surface" value={petSettings.paper_account}
+            onChange={e => void savePet({ paper_account: e.target.value })}>
+            <option value="">默认账户</option>
+            {paperAccounts.data?.accounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
+          </select></label>}
+          <label>角色大小 <select className="bg-surface" value={petSettings.pet_scale} onChange={e => void savePet({ pet_scale: Number(e.target.value) })}>
+            <option value={0.75}>小</option><option value={1}>中</option><option value={1.25}>大</option><option value={1.5}>特大</option>
+          </select></label>
+          <label>皮肤 <select className="max-w-[110px] bg-surface" value={selectedSkin?.id ?? 'owl'}
+            onChange={e => void savePet({ pet_id: e.target.value })}>
+            <option value="owl">盯盘猫头鹰</option>
+            {skinList.data?.items.map(skin => <option key={skin.id} value={skin.id}>{skin.name}</option>)}
+          </select></label>
+          {(['surge', 'plunge'] as const).map(key => <label key={key}>{key === 'surge' ? '上涨' : '下跌'} %
+            <input type="number" min={0.5} max={30} step={0.5} className="ml-1 w-12 rounded border border-border bg-surface"
+              key={petSettings[key]} defaultValue={petSettings[key]} onBlur={e => { if (e.target.checkValidity() && e.target.value) void savePet({ [key]: e.target.valueAsNumber }) }} /></label>)}
+          <label><input type="checkbox" checked={petSettings.pet_dnd} onChange={e => void savePet({ pet_dnd: e.target.checked })} /> 专注静默</label>
+          <label><input type="checkbox" checked={petSettings.show_quote_pill} onChange={e => void savePet({ show_quote_pill: e.target.checked })} /> 行情胶囊</label>
+          <label><input type="checkbox" checked={petSettings.market_alerts} onChange={e => void savePet({ market_alerts: e.target.checked })} /> 全市场异动</label>
+        </div>}
+      </div>}
 
       {layoutOpen && <section aria-label="横幅布局" className="desktop-watch-appearance flex min-h-0 flex-1 items-center gap-3 px-3 text-xs">
         <label className="flex items-center gap-2">
