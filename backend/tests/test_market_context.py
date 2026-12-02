@@ -5,7 +5,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.custom.market_context import router, service
+from app.custom.market_context import router, service, sources
 from app.market_time import CN_TZ
 from app.services.shared_work import SharedWork
 
@@ -21,6 +21,32 @@ def candles(days, closes, amounts):
         "volume": [100] * len(days),
         "amount": amounts,
     })
+
+
+def test_industry_fallback_preserves_sina_metric_and_units(monkeypatch):
+    monkeypatch.setattr(service, "_WORK", SharedWork("test-industry"))
+
+    def unavailable():
+        raise ValueError("unavailable")
+
+    class Response:
+        @staticmethod
+        def json():
+            return [
+                {"category": "new_ysjs", "name": "有色金属", "netamount": "2239239083.11", "avg_changeratio": "0.005"},
+                {"category": "new_fdc", "name": "房地产", "netamount": "-100000000", "avg_changeratio": "-0.01"},
+            ]
+
+    monkeypatch.setattr(sources, "industry", unavailable)
+    monkeypatch.setattr(sources, "_get", lambda *args, **kwargs: Response())
+
+    report = service.industry()
+
+    assert report["industry_source"] == "sina"
+    assert report["industry_in"][0]["net"] == pytest.approx(2239239083.11)
+    assert report["industry_in"][0]["change"] == pytest.approx(0.5)
+    assert report["industry_out"][0]["code"] == "new_fdc"
+    assert "date" not in report["industry_in"][0]
 
 
 def test_index_returns_use_business_bars_and_previous_year_close():

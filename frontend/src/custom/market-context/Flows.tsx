@@ -24,19 +24,28 @@ function FlowList({ rows, outgoing, openStock }: {
 export function Flows({ asOf, turnover, openStock }: DashboardWidgetContext) {
   const query = useMarketReport('flows', asOf)
   const report = query.data
-  const industryDate = [...(report?.industry_in ?? []), ...(report?.industry_out ?? [])]
+  const industry = useMarketReport('industry', undefined, undefined, undefined, !asOf)
+  const sectors = industry.data
+  const industryDate = [...(sectors?.industry_in ?? []), ...(sectors?.industry_out ?? [])]
     .map(row => row.date ?? '').sort().at(-1)
+  const industryHint = !asOf && sectors?.industry_source === 'sina'
+    ? '新浪行业净流入 · 最新快照'
+    : `东方财富主力净额${!asOf && industryDate ? ` · ${industryDate}` : ''}`
+  const turnoverDate = turnover[0]?.snapshot_date
   return <Widget title="资金去了哪" icon={Coins} hint="行业资金 · 成交额榜 · 龙虎榜" scroll={false}
-    busy={query.isFetching} refresh={() => { void query.refetch() }}>
-    <Section title="行业资金" hint={industryDate ? `东方财富主力净额 · ${industryDate}` : '东方财富主力净额'}>
+    busy={query.isFetching || industry.isFetching} refresh={() => {
+      void query.refetch()
+      if (!asOf) void industry.refetch()
+    }}>
+    <Section title="行业资金" hint={industryHint}>
       {asOf ? <Empty>行业资金提供最新快照。切回看板的最新日期可查看。</Empty> :
-        report?.industry_in || report?.industry_out ? <div className="grid grid-cols-2 gap-3">
-          {report.industry_in ? <FlowList rows={report.industry_in} /> : <Empty>行业净流入暂不可用。</Empty>}
-          {report.industry_out ? <FlowList rows={report.industry_out} outgoing /> : <Empty>行业净流出暂不可用。</Empty>}
-        </div> : <Empty>{query.isPending ? '正在读取行业资金…' : '行业资金暂不可用。'}</Empty>}
+        sectors?.industry_in || sectors?.industry_out ? <div className="grid grid-cols-2 gap-3">
+          {sectors.industry_in ? <FlowList rows={sectors.industry_in} /> : <Empty>行业净流入暂不可用。</Empty>}
+          {sectors.industry_out ? <FlowList rows={sectors.industry_out} outgoing /> : <Empty>行业净流出暂不可用。</Empty>}
+        </div> : <Empty>{industry.isPending ? '正在读取行业资金…' : '行业资金暂不可用。'}</Empty>}
     </Section>
     <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-    <Section title="A 股成交额居前" hint="看板行情 · 亿元">
+    <Section title="A 股成交额居前" hint={turnoverDate ? `新浪行情 · ${turnoverDate} · 亿元` : '看板行情 · 亿元'}>
       {turnover.length ? <ul className="divide-y divide-border/60 text-xs">
         {turnover.map(row => <li key={row.symbol} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 py-1.5">
           <button type="button" className="truncate text-left hover:text-accent hover:underline"

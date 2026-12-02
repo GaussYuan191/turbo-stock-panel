@@ -41,8 +41,8 @@ def number(value) -> float | None:
     return result if math.isfinite(result) else None
 
 
-def _get(url, *, params=None, referer=None):
-    response = _CLIENT.get(url, params=params, headers={"Referer": referer} if referer else None)
+def _get(url, *, params=None, referer=None, timeout=7):
+    response = _CLIENT.get(url, params=params, headers={"Referer": referer} if referer else None, timeout=timeout)
     return response.raise_for_status()
 
 
@@ -86,21 +86,48 @@ def dragon(end: date, direction: int) -> list[dict]:
     return list(result.values())[:8]
 
 
-def industry(direction: int) -> list[dict]:
+def industry() -> list[dict]:
     payload = _get("https://push2.eastmoney.com/api/qt/clist/get",
-                   referer="https://quote.eastmoney.com/", params={
-        "pn": 1, "pz": 8, "po": int(direction > 0), "np": 1, "fltt": 2,
+                   referer="https://quote.eastmoney.com/", timeout=2.5, params={
+        "pn": 1, "pz": 100, "po": 1, "np": 1, "fltt": 2,
         "invt": 2, "fid": "f62", "fs": "m:90+t:2", "fields": "f12,f14,f3,f62,f124",
     }).json()
-    if payload.get("rc") != 0 or not isinstance(payload.get("data"), dict):
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or payload.get("rc") != 0:
         raise ValueError("东方财富行业资金响应无效")
+    rows = data.get("diff")
+    if not isinstance(rows, list) or not rows or len(rows) != data.get("total"):
+        raise ValueError("东方财富行业资金返回不完整")
     result = []
-    for row in payload["data"]["diff"]:
-        net, stamp = number(row["f62"]), number(row.get("f124"))
-        if net is not None and net * direction > 0:
-            result.append({"code": row["f12"], "name": row["f14"], "change": number(row["f3"]),
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        net, stamp = number(row.get("f62")), number(row.get("f124"))
+        if net is not None and row.get("f12") and row.get("f14"):
+            result.append({"code": row["f12"], "name": row["f14"], "change": number(row.get("f3")),
                            "net": net, "date": datetime.fromtimestamp(stamp, _CHINA).date() if stamp else None})
     return result
+
+
+def sina_industry() -> list[dict]:
+    # 新浪行业主动买卖净额（元）与东方财富的主力净额是不同指标。
+    payload = _get(
+        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_bk",
+        params={"page": 1, "num": 100, "sort": "netamount", "asc": 0, "fenlei": "0"},
+        referer="https://vip.stock.finance.sina.com.cn/moneyflow/", timeout=2.5,
+    ).json()
+    if not isinstance(payload, list):
+        raise ValueError("新浪行业资金响应无效")
+    rows = []
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        net = number(row.get("netamount"))
+        change = number(row.get("avg_changeratio"))
+        if net is not None and row.get("category") and row.get("name"):
+            rows.append({"code": row["category"], "name": row["name"], "net": net,
+                         "change": change * 100 if change is not None else None})
+    return rows
 
 
 def csi_valuation(end: date) -> list[dict]:

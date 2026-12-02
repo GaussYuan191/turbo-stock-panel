@@ -7,6 +7,7 @@ from datetime import date, datetime, time, timedelta
 from statistics import mean
 from time import monotonic, sleep
 
+import httpx
 import polars as pl
 
 from app.data_providers import custom
@@ -312,7 +313,32 @@ def trends(as_of: date | None) -> dict:
     return _WORK.run(("trends", end), fetch, ttl_s=300)
 
 
-def flows(as_of: date | None) -> dict:
+def industry() -> dict:
+    def fetch():
+        source = "eastmoney"
+        try:
+            rows = sources.industry()
+        except (httpx.HTTPError, ValueError):
+            rows = []
+        if not rows:
+            source = "sina"
+            try:
+                rows = sources.sina_industry()
+            except (httpx.HTTPError, ValueError):
+                rows = []
+        if not rows:
+            return {"errors": ["industry_in", "industry_out"]}
+        return {
+            "industry_in": sorted((r for r in rows if r["net"] > 0), key=lambda r: -r["net"])[:8],
+            "industry_out": sorted((r for r in rows if r["net"] < 0), key=lambda r: r["net"])[:8],
+            "industry_source": source,
+            "errors": [],
+        }
+
+    return _WORK.run(("industry", cn_now().date()), fetch, ttl_s=120)
+
+
+def flows(as_of: date | None, include_industry: bool = True) -> dict:
     end = _end(as_of)
 
     def fetch():
@@ -323,12 +349,14 @@ def flows(as_of: date | None) -> dict:
         if business_day is not None:
             tasks.update(dragon_in=lambda: sources.dragon(business_day, -1),
                          dragon_out=lambda: sources.dragon(business_day, 1))
-        if as_of is None:
-            tasks.update(industry_in=lambda: sources.industry(1), industry_out=lambda: sources.industry(-1))
         values, errors = _collect(tasks)
         return {"date": business_day, "errors": index_errors + errors, **values}
 
-    return _WORK.run(("flows", end, as_of is None), fetch, ttl_s=120)
+    report = _WORK.run(("flows", end), fetch, ttl_s=120)
+    if as_of is not None or not include_industry:
+        return report
+    sectors = industry()
+    return {**report, **sectors, "errors": report["errors"] + sectors["errors"]}
 
 
 def technical(symbol: str, period: str, as_of: date | None) -> dict:

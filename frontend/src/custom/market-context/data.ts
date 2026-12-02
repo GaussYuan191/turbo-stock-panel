@@ -61,10 +61,15 @@ export interface FlowRow {
   reason?: string
 }
 
-interface FlowData {
-  date: string | null
+interface IndustryData {
   industry_in?: FlowRow[]
   industry_out?: FlowRow[]
+  industry_source?: 'eastmoney' | 'sina'
+  errors: string[]
+}
+
+interface FlowData {
+  date: string | null
   dragon_in?: FlowRow[]
   dragon_out?: FlowRow[]
   errors: string[]
@@ -73,12 +78,13 @@ interface FlowData {
 export type Period = 'day' | 'week' | 'month' | 'year'
 type TechnicalData = { rows: (OHLC & { amount?: number | null })[]; source?: string }
 
-type Reports = { indices: IndexData; trends: TrendsData; flows: FlowData; technical: TechnicalData }
+type Reports = { indices: IndexData; trends: TrendsData; flows: FlowData; industry: IndustryData; technical: TechnicalData }
 
 export function useMarketReport<K extends keyof Reports>(report: K, asOf?: string, symbol?: string, period?: Period, enabled = true) {
   const refreshTarget = useRef<string | null>(null)
   const dateKey = asOf ?? ''
   const latest = !asOf || (report === 'indices' && asOf === cnToday())
+  const shortLived = report === 'indices' || report === 'flows' || report === 'industry'
   const query = useQuery({
     queryKey: QK.marketContext(report, asOf, symbol, period),
     queryFn: () => {
@@ -86,14 +92,15 @@ export function useMarketReport<K extends keyof Reports>(report: K, asOf?: strin
       if (asOf) params.set('as_of', asOf)
       if (symbol) params.set('symbol', symbol)
       if (period) params.set('period', period)
+      if (report === 'flows') params.set('include_industry', 'false')
       if (report === 'indices' && refreshTarget.current === dateKey) params.set('refresh', 'true')
       return request<Reports[K]>(`/api/custom/market-context/${report}?${params}`, {
         quiet: true, cache: report === 'indices' ? 'no-store' : undefined,
       })
     },
     enabled,
-    staleTime: report === 'indices' || report === 'flows' ? 90_000 : 300_000,
-    refetchInterval: latest && (report === 'indices' || report === 'flows') ? 120_000 : false,
+    staleTime: shortLived ? 90_000 : 300_000,
+    refetchInterval: enabled && latest && shortLived ? 120_000 : false,
   })
   const refresh = () => {
     refreshTarget.current = dateKey

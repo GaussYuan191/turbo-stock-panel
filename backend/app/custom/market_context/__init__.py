@@ -35,8 +35,13 @@ def trends(as_of: date | None = None):
 
 
 @router.get("/flows")
-def flows(as_of: date | None = None):
-    return service.flows(as_of)
+def flows(as_of: date | None = None, include_industry: bool = True):
+    return service.flows(as_of, include_industry=include_industry)
+
+
+@router.get("/industry")
+def industry():
+    return service.industry()
 
 
 @router.get("/technical")
