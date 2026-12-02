@@ -68,6 +68,20 @@ describe('nav layout', () => {
     expect(saved.items[1]).toEqual(training)
     expect(saved.items[2]).toEqual(group)
   })
+  it('adds national team holdings after market regime in the default and saved layouts', () => {
+    const regime = { type: 'page' as const, id: '/regime' }
+    const nationalTeam = { type: 'page' as const, id: '/national-team' }
+    const routes = [...entries, nationalTeam, { id: '/abnormal' }, regime]
+    const root = resolveNavLayout(null, routes).items.map(item => item.id)
+    expect(root.slice(root.indexOf('/regime'), root.indexOf('/regime') + 3))
+      .toEqual(['/regime', '/national-team', '/abnormal'])
+
+    const group = { type: 'group' as const, id: 'group:market', label: '市场', children: [regime] }
+    expect(resolveNavLayout({ v: 1, items: [group] }, routes).items[1])
+      .toEqual({ ...group, children: [regime, nationalTeam] })
+    expect(resolveNavLayout({ v: 1, items: [nationalTeam, group] }, routes).items.slice(1, 3))
+      .toEqual([nationalTeam, group])
+  })
   it('hides groups whose pages are hidden/unavailable, respects legacy hidden IDs, and keeps home visible', () => {
     expect(visibleNavLayout(layout, entries, ['auction', '/']).items.map(x => x.id))
       .toEqual(['/', '/watchlist', '/screener'])

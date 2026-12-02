@@ -12,9 +12,9 @@ import {
 // 这是老用户升级兼容的锚点数据: 改动任何一个位置都意味着某类未保存
 // 排序用户的侧栏顺序在升级时发生变化, 需要明确决策而不是顺手调整。
 describe('navOrder: 迁移前默认排序基准', () => {
-  it('覆盖原有 19 个路径和事件日历且无重复', () => {
-    expect(DEFAULT_NAV_PATHS).toHaveLength(20)
-    expect(new Set(DEFAULT_NAV_PATHS).size).toBe(20)
+  it('覆盖原有 19 个路径、事件日历和国家队持仓且无重复', () => {
+    expect(DEFAULT_NAV_PATHS).toHaveLength(21)
+    expect(new Set(DEFAULT_NAV_PATHS).size).toBe(21)
   })
 
   it('关键位置与迁移前核心导航数组一致', () => {
@@ -23,12 +23,13 @@ describe('navOrder: 迁移前默认排序基准', () => {
     expect(DEFAULT_NAV_PATHS[6]).toBe('/event-calendar')
     expect(DEFAULT_NAV_PATHS[11]).toBe('/monitor')
     expect(DEFAULT_NAV_PATHS[12]).toBe('/regime')
-    expect(DEFAULT_NAV_PATHS[17]).toBe('/review')
-    expect(DEFAULT_NAV_PATHS[19]).toBe('/data')
+    expect(DEFAULT_NAV_PATHS[13]).toBe('/national-team')
+    expect(DEFAULT_NAV_PATHS[18]).toBe('/review')
+    expect(DEFAULT_NAV_PATHS[20]).toBe('/data')
   })
 
   it('未知道径返回 Infinity, 排在已知路径之后', () => {
-    expect(defaultNavIndex('/data')).toBe(19)
+    expect(defaultNavIndex('/data')).toBe(20)
     expect(defaultNavIndex('/company/risk')).toBe(Number.POSITIVE_INFINITY)
     expect(defaultNavIndex('/analysis/custom1')).toBe(Number.POSITIVE_INFINITY)
   })

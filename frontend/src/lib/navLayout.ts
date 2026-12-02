@@ -11,6 +11,7 @@ export const navPageIds = (node: NavNode) => node.type === 'group' ? node.childr
 const ANCHORED_AFTER: Record<string, string> = {
   '/event-calendar': '/stock-analysis',
   '/kline-training': '/research/engines',
+  '/national-team': '/regime',
 }
 
 /** 保留离线插件引用，运行时显隐另行过滤；新页面补在顶层。 */

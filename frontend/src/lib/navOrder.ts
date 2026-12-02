@@ -13,7 +13,7 @@
 export const DEFAULT_NAV_PATHS = [
   '/', '/watchlist', '/screener', '/factors', '/backtest',
   '/stock-analysis', '/event-calendar', '/limit-ladder', '/concept-analysis', '/industry-analysis', '/financials',
-  '/monitor', '/regime', '/abnormal', '/lots', '/paper', '/signals', '/review',
+  '/monitor', '/regime', '/national-team', '/abnormal', '/lots', '/paper', '/signals', '/review',
   '/indices', '/data',
 ] as const
 

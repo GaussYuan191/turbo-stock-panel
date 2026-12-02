@@ -82,6 +82,16 @@ it('市场环境以官方扩展注册并使用原有路径', async () => {
   expect(registry.getFrontendExtensionRoutes().map(route => route.path)).toEqual(['/regime'])
 })
 
+it('国家队持仓注册为独立页面，并使用页面路径作为菜单 ID', async () => {
+  const registry = await import('./registry')
+  await registry.loadFrontendExtensions({ nationalTeam: () => import('../custom/national-team/extension') })
+  registry.finalizeFrontendExtensions(new Set(['/']))
+  const { getNavigationEntries } = await import('@/lib/navigation')
+  expect(getNavigationEntries().find(entry => entry.id === '/national-team')).toMatchObject({
+    label: '国家队持仓', type: 'extension', to: '/national-team',
+  })
+})
+
 it('个股详情标签标题为空或 ID 冲突时只拒绝对应扩展', async () => {
   const registry = await import('./registry')
   const tab = { name: 'stock-preview.tabs' as const, id: 'research', label: '研究', component: () => null }

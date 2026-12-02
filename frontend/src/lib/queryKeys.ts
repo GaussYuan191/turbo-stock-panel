@@ -64,6 +64,8 @@ export const QK = {
   overviewPublicRankings: ['overview-public-rankings'] as const,
   marketContext: (report: string, asOf?: string, symbol?: string, period?: string) =>
     ['market-context', report, asOf, symbol, period] as const,
+  nationalTeam: (report: 'daily' | 'holdings', start: string, end: string) =>
+    ['national-team', report, start, end] as const,
   indexQuotes:    ['index-quotes'] as const,
   indexQuotesFor: (symbols: string[]) => ['index-quotes', symbols] as const,
   indexCatalog:   ['index-catalog'] as const,
