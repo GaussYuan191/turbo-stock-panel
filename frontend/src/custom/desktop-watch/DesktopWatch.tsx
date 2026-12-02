@@ -533,7 +533,7 @@ export function DesktopWatch() {
           onClick={() => openMain(unauthorized)}><ArrowUpRight size={15} aria-hidden="true" /></button>
         {isCompact && <button type="button" title={isPet ? '收起桌宠面板' : '收起悬浮球'} aria-label={isPet ? '收起桌宠面板' : '收起悬浮球'} className={ICON_BUTTON} onClick={() => void expand(false)}>
           <Minimize2 size={14} aria-hidden="true" /></button>}
-        {bridge?.watch_close && <button type="button" title="关闭窗口，可从托盘重新打开" aria-label={isPet ? '关闭桌宠' : isCompact ? '关闭悬浮球' : '隐藏横幅'} className={ICON_BUTTON}
+        {bridge?.watch_close && <button type="button" title={prefs?.tray ? '关闭窗口，可从托盘重新打开' : '关闭窗口，可从自选页重新打开'} aria-label={isPet ? '关闭桌宠' : isCompact ? '关闭悬浮球' : '隐藏横幅'} className={ICON_BUTTON}
           onClick={() => void run(() => bridge.watch_close!())}><X size={15} aria-hidden="true" /></button>}
       </header>
       {isCompact && bridge?.watch_set_pet && <div className="shrink-0 border-b border-border/40 px-2">

@@ -183,10 +183,10 @@ export function PetWorkshop() {
   }
 
   return <main className="mx-auto max-w-5xl space-y-5 p-4 text-foreground sm:p-6">
-    <header><h1 className="text-xl font-semibold">桌宠工坊</h1><p className="mt-1 text-sm text-secondary">制作、试穿并安装 Windows 盯盘桌宠皮肤。</p></header>
+    <header><h1 className="text-xl font-semibold">桌宠工坊</h1><p className="mt-1 text-sm text-secondary">制作、试穿并安装盯盘桌宠皮肤。</p></header>
     <section className="space-y-3 rounded-card border border-border bg-surface p-4" aria-labelledby="desktop-pet-selection">
       <h2 id="desktop-pet-selection" className="font-semibold">切换桌宠</h2>
-      {!bridge?.desktop_set_pet_skin && <p className="text-sm text-secondary">可在这里试穿。在 Windows 客户端中可以切换桌面角色。</p>}
+      {!bridge?.desktop_set_pet_skin && <p className="text-sm text-secondary">可在这里试穿。在 Windows 或 macOS 客户端中可以切换桌面角色。</p>}
       {installed.isPending && <p className="text-sm text-secondary">正在加载桌宠…</p>}
       {installed.isError && <p className="text-sm text-danger">皮肤列表加载失败 <button className={BUTTON} onClick={() => void installed.refetch()}>重试</button></p>}
       <ul className="grid gap-2 sm:grid-cols-2">{skins.map(skin => {

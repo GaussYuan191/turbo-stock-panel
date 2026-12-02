@@ -298,7 +298,25 @@ def _fake_window(show=lambda: None):
         def __iadd__(self, handler):
             return self
 
-    return SimpleNamespace(show=show, expose=lambda *functions: None, events=SimpleNamespace(before_show=Event()))
+    return SimpleNamespace(
+        show=show, expose=lambda *functions: None,
+        events=SimpleNamespace(before_show=Event(), shown=Event(), closed=Event()),
+    )
+
+
+def test_macos_opens_main_window_with_desktop_pet_bridge(data_dir, monkeypatch):
+    window = _fake_window()
+    exposed = []
+    window.expose = lambda *functions: exposed.extend(function.__name__ for function in functions)
+    monkeypatch.setitem(sys.modules, "webview", SimpleNamespace(
+        settings={}, create_window=lambda *args, **kwargs: window,
+        start=lambda *args, **kwargs: None,
+    ))
+    monkeypatch.setattr(desktop.sys, "platform", "darwin")
+
+    desktop._open_window("http://127.0.0.1:3018")
+
+    assert {"desktop_open_watch", "desktop_get_pet_skin", "desktop_set_pet_skin"} <= set(exposed)
 
 def test_open_window_enables_downloads_before_start(data_dir, monkeypatch):
     """pywebview 5.0+ 默认取消所有文件下载 (Edge WebView2 / WKWebView 一致) —

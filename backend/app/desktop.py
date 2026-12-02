@@ -380,6 +380,10 @@ def _open_window(url: str) -> None:
         from app.desktop_watch import DesktopWatch
 
         controller = DesktopWatch(webview, url, settings.data_dir / "desktop_watch.json")
+    elif sys.platform == "darwin":
+        from app.desktop_watch_mac import MacDesktopWatch
+
+        controller = MacDesktopWatch(webview, url, settings.data_dir / "desktop_watch.json")
     window = webview.create_window(
         _APP_NAME,
         url,
