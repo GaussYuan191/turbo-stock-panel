@@ -63,20 +63,26 @@ def test_import_install_serve_and_uninstall(tmp_path):
         assert image.content == _image()
         assert client.get(f"{base}/demo-owl/pet.json").status_code == 404
         assert client.delete(f"{base}/demo-owl").json() == {"ok": True}
-        assert [item["id"] for item in client.get(base).json()["items"]] == ["tsp-bronze-yak", "tsp-zhenpan-tiger"]
+        assert [item["id"] for item in client.get(base).json()["items"]] == [
+            "tsp-bronze-yak", "tsp-zhenpan-tiger", "tsp-garden-panda", "tsp-bow-panda",
+        ]
 
 
-def test_zhenpan_builtin_serves_all_six_transparent_poses(tmp_path):
+@pytest.mark.parametrize(("identifier", "name"), [
+    ("tsp-zhenpan-tiger", "盯盘虎「镇盘」"),
+    ("tsp-garden-panda", "花园熊猫"),
+    ("tsp-bow-panda", "蝴蝶结熊猫"),
+])
+def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
     app = FastAPI()
     app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
     app.dependency_overrides[require_management] = lambda: None
     app.include_router(router)
     with TestClient(app) as client:
         base = "/api/custom/desktop-pets"
-        identifier = "tsp-zhenpan-tiger"
         items = {item["id"]: item for item in client.get(base).json()["items"]}
         skin = items[identifier]
-        assert skin["name"] == "盯盘虎「镇盘」"
+        assert skin["name"] == name
         assert skin["builtin"] is True
         assert skin["sheets"] == {"sprite.png": {"rows": 2, "cols": 3}}
         assert {slot: action["start"] for slot, action in skin["actions"].items()} == {
@@ -144,12 +150,12 @@ def test_workshop_switches_builtin_skins_and_keeps_watchlist_group(tmp_path, mon
     assert bridge.desktop_get_pet_skin() == "owl"
     assert not bridge.desktop_set_pet_skin("missing-skin")
     assert opened == []
-    for identifier in ("tsp-zhenpan-tiger", "tsp-bronze-yak", "owl"):
+    for identifier in ("tsp-zhenpan-tiger", "tsp-bronze-yak", "tsp-garden-panda", "tsp-bow-panda", "owl"):
         assert bridge.desktop_set_pet_skin(identifier)
         assert bridge.desktop_get_pet_skin() == identifier
         restored = DesktopWatch(None, watch.url, path)
         assert restored.pet["pet_id"] == identifier
         assert restored.pet["ball_style"] == "pet"
         assert restored.group == "my-watchlist"
-    assert opened == ["pet"] * 3
-    assert closed == ["ball"] * 3
+    assert opened == ["pet"] * 5
+    assert closed == ["ball"] * 5

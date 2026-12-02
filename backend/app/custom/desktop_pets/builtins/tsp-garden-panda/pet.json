@@ -1,0 +1,19 @@
+{
+  "format": "tick-desktop-pet",
+  "version": 1,
+  "id": "tsp-garden-panda",
+  "name": "花园熊猫",
+  "render_mode": "sticker_rig",
+  "sheets": {
+    "sprite.png": { "rows": 2, "cols": 3 }
+  },
+  "actions": {
+    "idle": { "sheet": "sprite.png", "start": 0, "frames": 1, "fps": 1, "loop": true },
+    "bullish": { "sheet": "sprite.png", "start": 1, "frames": 1, "fps": 1, "loop": true },
+    "bearish": { "sheet": "sprite.png", "start": 2, "frames": 1, "fps": 1, "loop": true },
+    "alert": { "sheet": "sprite.png", "start": 3, "frames": 1, "fps": 1, "loop": true },
+    "sleep": { "sheet": "sprite.png", "start": 4, "frames": 1, "fps": 1, "loop": true },
+    "poke": { "sheet": "sprite.png", "start": 5, "frames": 1, "fps": 1, "loop": true }
+  },
+  "fallback": {}
+}
