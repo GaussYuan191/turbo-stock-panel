@@ -483,6 +483,7 @@ git status --short --branch
 ## 8. 版本与升级约定
 
 - 二开分支应记录开始开发时的上游 Git Tag 或 commit，不能只写“基于 v0.x”。
+- Windows 本地打包或调试 `TSP.exe` 时，随本地包生成 `start-with-web-data.cmd`，通过 `DATA_DIR` 复用网页开发后端的 `data/`。[脚本模板与验证步骤](deployment.md#windows-本地打包和调试复用网页端数据)
 - 正式发布使用不可变 Tag；二开升级优先合并 Tag，而不是持续变化的开发分支头。
 - 公共插槽和后端扩展接口使用独立的 `api_version`，不要直接等同应用版本。
 - 同一 `api_version` 内只做向后兼容的字段新增；删除、改名或改变语义必须提升主版本。

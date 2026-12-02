@@ -91,6 +91,36 @@ uv run uvicorn app.main:app --reload --port 3018
 cd frontend && pnpm install && pnpm dev   # http://localhost:3011
 ```
 
+### Windows 本地打包和调试复用网页端数据
+
+每次本地打包或解压用于调试的 Windows 便携版，都在 `TSP.exe` 同级生成 `start-with-web-data.cmd`，用它启动。网页开发后端默认使用仓库根目录的 `data/`。启动脚本通过 `DATA_DIR` 指向同一份目录，换包后可以复用已有行情、自选和配置，并在原数据基础上继续同步。
+
+当 EXE 位于仓库的 `dist/<包名>/TSP.exe` 时，将下列内容保存为 `start-with-web-data.cmd`。
+
+```bat
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+for %%I in ("%~dp0..\..\data") do set "DATA_DIR=%%~fI"
+if not exist "%DATA_DIR%\." (
+    echo [TSP] Data directory not found: "%DATA_DIR%" 1>&2
+    exit /b 1
+)
+if not exist "%~dp0TSP.exe" (
+    echo [TSP] TSP.exe not found next to this script. 1>&2
+    exit /b 1
+)
+echo [TSP] DATA_DIR="%DATA_DIR%"
+pushd "%~dp0." || exit /b 1
+".\TSP.exe" %*
+set "tsp_exit=%ERRORLEVEL%"
+popd
+exit /b %tsp_exit%
+```
+
+如果使用 PyInstaller 默认的 `backend/dist/TSP/TSP.exe`，将脚本中的 `..\..\data` 改成 `..\..\..\data`。如果网页后端配置了自定义数据目录，或把便携包解压到了仓库之外，将脚本中的 `for` 行替换为 `set "DATA_DIR=网页后端实际数据目录的绝对路径"`。
+
+在网页源码版和 EXE 之间切换时，先停止当前后端，避免两个进程同时写同一份数据。启动后，在「设置 → 数据源」页眉核对路径，再在「数据」页确认已有行情可读。脚本随本地调试产物生成，发布包继续排除运行时 `data/`。
+
 ---
 
 ## 老 CPU 兼容(avx2/fma 缺失)
