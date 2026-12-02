@@ -25,6 +25,10 @@ _PAGE_SIZE = 100
 _NON_INDUSTRIES = {"new_stock"}
 
 
+class _OverlappingPagesError(ProviderRequestError):
+    pass
+
+
 def _catalog(get, kind: str) -> list[tuple[str, str]]:
     url, params, prefix = _CATALOGS[kind]
     text = get(url, _REFERER, params).content.decode("gb18030")
@@ -45,7 +49,7 @@ def _catalog(get, kind: str) -> list[tuple[str, str]]:
     return boards
 
 
-def _members(get, code: str) -> dict[str, str]:
+def _members(get, code: str, *, ascending: bool = True) -> dict[str, str]:
     members = {}
     for page in range(1, 51):
         response = get(
@@ -56,7 +60,7 @@ def _members(get, code: str) -> dict[str, str]:
                 "page": page,
                 "num": _PAGE_SIZE,
                 "sort": "symbol",
-                "asc": 1,
+                "asc": int(ascending),
             },
         )
         try:
@@ -72,7 +76,7 @@ def _members(get, code: str) -> dict[str, str]:
                 market, digits = ticker.groups()
                 symbol = f"{digits}.{market.upper()}"
                 if symbol in members:
-                    raise ValueError("duplicate across member pages")
+                    raise _OverlappingPagesError(f"新浪板块 {code} 成分页重复")
                 members[symbol] = item.get("name") or ""
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise ProviderRequestError(f"新浪板块 {code} 成分格式异常") from exc
@@ -86,8 +90,17 @@ def get_memberships(get, kind: str) -> list[dict]:
     boards = _catalog(get, kind)
     names = {}
     memberships = defaultdict(set)
+
+    def load_board(board: tuple[str, str]) -> dict[str, str]:
+        code, _ = board
+        try:
+            return _members(get, code)
+        except _OverlappingPagesError:
+            # 分页重叠可能同时漏标的，反向重新取该板块，而不是对缺损结果去重。
+            return _members(get, code, ascending=False)
+
     with ThreadPoolExecutor(max_workers=3) as pool:
-        results = pool.map(lambda board: _members(get, board[0]), boards)
+        results = pool.map(load_board, boards)
         for (_, label), members in zip(boards, results, strict=True):
             for symbol, name in members.items():
                 memberships[symbol].add(label)

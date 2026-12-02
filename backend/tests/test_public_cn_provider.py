@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
@@ -96,6 +96,83 @@ def test_sector_memberships_merge_labels_with_exchange_suffix(make_provider):
     ]
 
 
+@pytest.mark.parametrize("reverse_succeeds", [True, False])
+def test_sector_memberships_retry_only_the_board_with_overlapping_pages(make_provider, monkeypatch, reverse_succeeds):
+    from app.plugins.public_cn import sectors
+
+    monkeypatch.setattr(sectors, "_PAGE_SIZE", 2)
+    calls = []
+
+    def handler(request):
+        if request.url.path.endswith("newFLJK.php"):
+            return httpx.Response(200, content=(
+                '{"gn_a":"gn_a,人工智能,3","gn_b":"gn_b,云计算,1"}'.encode("gb18030")
+            ))
+        node, page, ascending = (request.url.params[key] for key in ("node", "page", "asc"))
+        calls.append((node, page, ascending))
+        symbols = {
+            ("gn_a", "1", "1"): ["sz000001", "sz000002"],
+            ("gn_a", "2", "1"): ["sz000002"],
+            ("gn_a", "1", "0"): ["sz000003", "sz000002"],
+            ("gn_a", "2", "0"): ["sz000001" if reverse_succeeds else "sz000002"],
+            ("gn_b", "1", "1"): ["sz000002"],
+        }
+        return httpx.Response(200, json=[{"symbol": symbol} for symbol in symbols[node, page, ascending]])
+
+    provider = make_provider(handler)
+    if reverse_succeeds:
+        rows = provider.get_sector_memberships("concept")
+        assert [(row["symbol"], row["memberships"]) for row in rows] == [
+            ("000001.SZ", ["人工智能"]),
+            ("000002.SZ", ["云计算", "人工智能"]),
+            ("000003.SZ", ["人工智能"]),
+        ]
+        assert len(calls) == 5
+    else:
+        with pytest.raises(ProviderRequestError, match="成分页重复"):
+            provider.get_sector_memberships("concept")
+    assert [(page, asc) for node, page, asc in calls if node == "gn_a"] == [
+        ("1", "1"), ("2", "1"), ("1", "0"), ("2", "0"),
+    ]
+    assert ("gn_b", "1", "0") not in calls
+
+
+@pytest.mark.parametrize("eastmoney", ["available", "error", "empty"])
+def test_beijing_50_uses_sources_with_closed_daily_history(make_provider, eastmoney):
+    end = datetime.now(module._SHANGHAI).date() - timedelta(days=1)
+    start = end - timedelta(days=1)
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        if request.url.host == "ifzq.gtimg.cn":
+            today = (end + timedelta(days=1)).isoformat()
+            return httpx.Response(200, json={"data": {"bj899050": {"day": [[today, 100, 101, 102, 99, 30]]}}})
+        if request.url.host == "push2his.eastmoney.com":
+            assert request.url.params["secid"] == "0.899050"
+            if eastmoney == "error":
+                return httpx.Response(503)
+            if eastmoney == "empty":
+                return httpx.Response(200, json={"rc": 0, "data": None})
+            return httpx.Response(200, json={"rc": 0, "data": {
+                "code": "899050", "market": 0,
+                "klines": [f"{day},100,{close},104,99,30,3000" for day, close in ((start, 101), (end, 103))],
+            }})
+        assert request.url.params["symbol"] == "bj899050"
+        return httpx.Response(200, json=[
+            {"day": day.isoformat(), "open": 100, "close": close, "high": 104, "low": 99, "volume": 3000}
+            for day, close in ((start, 101), (end, 103))
+        ])
+
+    rows = make_provider(handler).get_daily(["899050.BJ"], start, end, asset_type="index")
+
+    assert rows.select("symbol", "date", "close", "volume").rows() == [
+        ("899050.BJ", start, 101.0, 30.0), ("899050.BJ", end, 103.0, 30.0),
+    ]
+    assert calls == (["push2his.eastmoney.com"] if eastmoney == "available"
+                     else ["push2his.eastmoney.com", "money.finance.sina.com.cn"])
+
+
 def test_public_index_catalog_ignores_eight_digit_variants(make_provider):
     provider = make_provider(
         lambda _: httpx.Response(
@@ -143,6 +220,60 @@ def test_stock_factors_convert_cumulative_values_before_filtering(make_provider)
     ]
 
 
+def test_bulk_stock_factors_retry_only_incomplete_requests(make_provider):
+    requests = []
+    available = False
+
+    def handler(request):
+        ticker = request.url.path.split("/")[-2]
+        requests.append(ticker)
+        if ticker == "sz000001" and not available:
+            raise httpx.ReadTimeout("intermittent timeout", request=request)
+        return httpx.Response(200, text=(
+            f'var {ticker}hfq={{"data":[{{"d":"2026-06-18","f":"1.2"}},'
+            '{"d":"1900-01-01","f":"1"}]};'
+        ))
+
+    provider = make_provider(handler)
+    symbols = ["000001.SZ", "600519.SH"]
+    with pytest.raises(ProviderRequestError, match="intermittent timeout"):
+        provider.get_adj_factors(symbols, date(2026, 7, 1), None)
+    assert requests.count("sz000001") == 2
+    assert requests.count("sh600519") == 1
+
+    available = True
+    progress = []
+    frame = provider.get_adj_factors(
+        symbols, date(2026, 1, 1), None,
+        on_chunk_done=lambda current, total: progress.append((current, total)),
+    )
+    assert requests.count("sz000001") == 3
+    assert requests.count("sh600519") == 1
+    assert frame.sort("symbol").to_dicts() == [
+        {"symbol": symbol, "trade_date": date(2026, 6, 18), "ex_factor": 1.2}
+        for symbol in symbols
+    ]
+    assert progress[-1] == (2, 2)
+
+
+def test_tencent_daily_requests_only_bars_needed_to_reach_window(make_provider):
+    today = datetime.now(module._SHANGHAI).date()
+    start = today - timedelta(days=6)
+    end = today - timedelta(days=1)
+    fetched = []
+
+    def handler(request):
+        fetched.append(request.url.params["param"])
+        data = [[day.isoformat(), "10", "11", "12", "9", "100"] for day in (start, end, today)]
+        return httpx.Response(200, json={"code": 0, "data": {"sh600519": {"day": data}}})
+
+    provider = make_provider(handler)
+    frame = provider.get_daily(["600519.SH"], start, end)
+
+    assert fetched == ["sh600519,day,,,7"]
+    assert frame["date"].to_list() == [start, end]
+
+
 def test_stock_factor_batch_retains_available_data_when_one_beijing_ticker_is_missing(
     make_provider, caplog
 ):
@@ -178,6 +309,8 @@ def test_etf_factors_use_ex_reference_and_no_event_skips_daily_fetch(make_provid
                 'var sh510300hfq={"data":[{"d":"2026-01-19","s":"1","u":"0.880"},'
                 '{"d":"2025-06-18","s":"1","u":"0.757"},{"d":"1900-01-01","s":"1","u":"0"}]}'
             ))
+        if request.url.host != "push2his.eastmoney.com":
+            return httpx.Response(503)
         assert request.url.params["secid"] == "1.510300"
         lines = ["2026-01-16,4.905,4.859,4.919,4.838,100,485900",
                  "2026-01-19,4.737,4.738,4.769,4.718,100,473800"]
@@ -192,6 +325,8 @@ def test_etf_factors_use_ex_reference_and_no_event_skips_daily_fetch(make_provid
 
 def test_raw_bars_keep_datetime_window_and_do_not_invent_amount(make_provider):
     def handler(request):
+        if request.url.host != "push2his.eastmoney.com":
+            return httpx.Response(503)
         query = request.url.params
         assert query["fqt"] == "0"
         assert query["secid"] == "1.000001"
@@ -308,7 +443,7 @@ def test_plugin_manifest_loads_without_key_and_routes_only_supplied_datasets(mon
             custom.get_provider("public_cn").config.datasets
         )
         assert not manifest.get("api_key_env")
-        assert not custom.provider_has_dataset("public_cn", "full_minute")
+        assert not custom.provider_has_dataset("public_cn", "margin")
         matrix = build_capability_matrix(
             {"realtime_data_provider": "public_cn"}, tickflow_tier="none"
         )

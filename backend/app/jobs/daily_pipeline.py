@@ -405,7 +405,7 @@ def run_now(
     # Step 1.5: 同步除权因子 — 范围与日K拉取方式对齐
     #   日K范围拉取(补缺口/首次) → 除权用日K范围 [daily_range_start, now]
     #     首次会覆盖整个日K区间内的历史除权事件; 补缺口天然只增量(起点=latest_daily≈昨天)
-    #   日K实时增量/跳过(分支2/分支1) → 除权兜底拉最近 30 天, 补可能遗漏的新除权
+    #   日K实时增量/跳过(分支2/分支1) → 除权兜底拉最近 15 天, 补可能遗漏的新除权
     #     (这两类分支不拉历史日K, 除权不能用日K范围, 只能兜底最近几日)
     written_adj = 0
     affected_symbols: list[str] = []
@@ -420,6 +420,13 @@ def run_now(
             # 日K实时增量/跳过时, 除权兜底拉最近 N 天, 覆盖周末/长假/停机期间的新除权事件。
             # 15 天: 覆盖春节/国庆最长约10天长假 + 故障恢复缓冲; sync_adj_factor 内部 merge+unique 幂等, 多拉无副作用。
             adj_start = adj_end - timedelta(days=15)
+        if universe and override_start_date is None and not (
+            repo.store.data_dir / "adj_factor" / "all.parquet"
+        ).is_file():
+            # 日K可能已入库而首次除权同步中断，下次仍需覆盖已存日K的全部历史。
+            first_daily = repo.earliest_daily_date()
+            if first_daily is not None:
+                adj_start = min(adj_start, datetime.combine(first_daily, datetime.min.time()))
         adj_start_str = adj_start.strftime("%Y-%m-%d")
         adj_end_str = adj_end.strftime("%Y-%m-%d")
         emit("sync_adj", 50, f"获取除权因子 [{adj_start_str} ~ {adj_end_str}]…")

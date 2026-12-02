@@ -82,6 +82,8 @@ def test_sync_writes_one_staged_file_per_month_and_one_published_file_per_day(mo
 
 
 def test_sync_persists_streamed_fuyao_chunks_only_after_fetch(monkeypatch, repo):
+    # 首次同步时 DuckDB 已启动，但还没有可注册的日K文件。
+    assert repo.latest_daily_date() is None
     provider = _StreamingProvider([
         _daily("000001.SZ", date(2020, 1, 2)),
         _daily("000002.SZ", date(2020, 1, 2)),
@@ -95,6 +97,8 @@ def test_sync_persists_streamed_fuyao_chunks_only_after_fetch(monkeypatch, repo)
 
     assert written == 2
     assert provider.get_daily_called is False
+    assert repo.latest_daily_date() == date(2020, 1, 2)
+    assert repo.execute_one("SELECT count(*) FROM kline_daily") == (2,)
     parts = sorted((repo.store.data_dir / "kline_daily" / "date=2020-01-02").glob("*.parquet"))
     stored = pl.concat([pl.read_parquet(part) for part in parts])
     assert set(stored["symbol"].to_list()) == {"000001.SZ", "000002.SZ"}

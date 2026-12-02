@@ -52,3 +52,40 @@ def test_pipeline_daily_window_ends_on_beijing_today(monkeypatch, tmp_path) -> N
 
     assert captured, "应发起日K范围拉取"
     assert captured[0] == BJ, f"窗口右端必须是北京日期 {BJ}, 实际 {captured[0]} (服务器本地 {date.today()})"
+
+
+def test_public_factor_sync_recovers_history_after_daily_was_already_published(monkeypatch, tmp_path) -> None:
+    from app.services import data_integrity, integrity_check
+
+    first_day = date(2025, 3, 3)
+    windows = {}
+
+    def fake_daily(*args, start_date, **kwargs):
+        windows["daily"] = start_date.date()
+        return 1
+
+    def fake_factors(*args, start_time, **kwargs):
+        windows["factors"] = start_time.date()
+        raise _StopError()
+
+    monkeypatch.setattr(daily_pipeline, "cn_today", lambda: BJ)
+    monkeypatch.setattr(daily_pipeline._prefs, "get_pipeline_pull_a_share", lambda: True)
+    monkeypatch.setattr(daily_pipeline._prefs, "get_adj_factor_provider", lambda: "public_cn")
+    monkeypatch.setattr(instrument_sync, "sync_instruments", lambda *_: 0)
+    monkeypatch.setattr(daily_pipeline, "_resolve_universe", lambda *_: ["600000.SH"])
+    monkeypatch.setattr(daily_pipeline, "_invalidate", lambda *_: None)
+    monkeypatch.setattr(data_integrity, "scan_recent_integrity", lambda *_, **__: [])
+    monkeypatch.setattr(integrity_check, "repair_known_data", lambda *_, **__: None)
+    monkeypatch.setattr(kline_sync, "sync_and_persist_daily_batch", fake_daily)
+    monkeypatch.setattr(kline_sync, "sync_adj_factor", fake_factors)
+
+    repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        latest_daily_date=lambda: BJ,
+        earliest_daily_date=lambda: first_day,
+        symbols_lagging=lambda *_, **__: [],
+    )
+    with pytest.raises(_StopError):
+        daily_pipeline.run_now(repo, SimpleNamespace(has=lambda _: False))
+
+    assert windows == {"daily": BJ, "factors": first_day}

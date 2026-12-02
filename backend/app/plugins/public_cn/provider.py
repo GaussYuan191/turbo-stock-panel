@@ -39,6 +39,9 @@ _INSTRUMENT_FILTERS = {
     "index": "m:1+t:1,m:0+t:5",
 }
 _FRAME_BATCH = 20
+_STOCK_FACTOR_WORKERS = 6
+_STOCK_FACTOR_RETRY_SECONDS = 30 * 60
+_TENCENT_DAILY_LIMIT = 640
 # 免费公开源没有全市场分时批量端点: full_minute 一轮 = 标的数 个单只请求。
 # 8 并发下全市场一轮约 1.5~2 分钟, 由服务层按「仅修复轮」把节奏降到 60s+。
 _FULL_MINUTE_WORKERS = 8
@@ -199,8 +202,10 @@ def _factor_events(
 ) -> list[dict]:
     cumulative: dict[date, float] = {}
     for row in rows:
-        event = _iso_date(row["d"])
-        factor = _number(row["f"])
+        if not isinstance(row, dict):
+            raise ProviderRequestError(f"新浪 {symbol} 累积复权因子格式异常")
+        event = _iso_date(row.get("d"))
+        factor = _number(row.get("f"))
         if event is None or factor is None or factor <= 0 or event in cumulative:
             raise ProviderRequestError(f"新浪 {symbol} 累积复权因子格式异常")
         cumulative[event] = factor
@@ -240,6 +245,7 @@ class PublicChinaProvider:
         self.config = SimpleNamespace(datasets=dict.fromkeys(_DATASETS), path=None)
         self._client = httpx.Client(timeout=8, headers={"User-Agent": "Mozilla/5.0"})
         self._market: tuple[float, list[dict]] = (0, [])
+        self._stock_factor_retry: tuple[date | None, float, dict[str, list[dict]]] = (None, 0, {})
         # 东财连接级失败后的冷却截止时间 (monotonic 秒); 0 = 正常。
         self._em_down_until = 0.0
 
@@ -734,21 +740,32 @@ class PublicChinaProvider:
         互相独立 (腾讯 ifzq / 新浪 money.finance), 单家限流不影响可用性。
         每家都按自身覆盖窗口判断, 长历史不会静默返回残缺数据。
         """
-        sources = [("腾讯", self._tencent_bars, self._tencent_covers)]
-        if period in (101, 5, 15, 30, 60):
-            sources.append(("新浪", self._sina_bars, self._sina_covers))
-        sources.append(("东方财富", self._eastmoney_bars, None))
+        beijing_50_daily = symbol == "899050.BJ" and period == 101
+        if beijing_50_daily:
+            # 腾讯的北证 50 日线只给当天快照，历史看板需要已收盘的行情。
+            sources = [("东方财富", self._eastmoney_bars, None), ("新浪", self._sina_bars, self._sina_covers)]
+        else:
+            sources = [("腾讯", self._tencent_bars, self._tencent_covers)]
+            if period in (101, 5, 15, 30, 60):
+                sources.append(("新浪", self._sina_bars, self._sina_covers))
+            sources.append(("东方财富", self._eastmoney_bars, None))
 
         errors: list[ProviderRequestError] = []
+        empty = False
         for name, fetch, covers in sources:
             if covers is not None and not covers(period, start):
                 continue
             try:
-                return fetch(symbol, period, start, end)
+                rows = fetch(symbol, period, start, end)
+                if rows or not beijing_50_daily:
+                    return rows
+                empty = True
             except ProviderRequestError as exc:
                 errors.append(exc)
                 if name != "东方财富":
                     logger.warning("%s K线不可用 (%s), 尝试下一个源: %s", name, symbol, exc)
+        if empty:
+            return []
         if errors:
             raise errors[-1]
         raise ProviderRequestError(f"{symbol} 无覆盖该窗口的免费 K 线源")
@@ -830,7 +847,7 @@ class PublicChinaProvider:
         if start is None:
             return True
         span_days = (datetime.now(_SHANGHAI).date() - start.date()).days
-        return span_days <= 640 if period == 101 else span_days <= 5
+        return span_days <= _TENCENT_DAILY_LIMIT if period == 101 else span_days <= 5
 
     def _tencent_bars(
         self, symbol: str, period: int, start: datetime | None, end: datetime | None
@@ -843,8 +860,13 @@ class PublicChinaProvider:
         star = symbol.startswith(("688", "689"))
         daily = period == 101
         if daily:
+            count = _TENCENT_DAILY_LIMIT
+            if start is not None:
+                # 此接口从最新一根往回取。每天最多一根，用日历跨度作为请求条数上界。
+                span = (datetime.now(_SHANGHAI).date() - start.date()).days + 1
+                count = max(1, min(count, span))
             response = self._get(
-                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,,,640"}
+                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,,,{count}"}
             )
             key = "day"
         else:
@@ -1006,50 +1028,96 @@ class PublicChinaProvider:
         dates = [_wall_clock(value) for value in (start_time, end_time)]
         start, end = (value.date() if value else None for value in dates)
         targets = _symbols(symbols)
+        if asset_type == "stock" and len(targets) > 1:
+            return self._bulk_stock_factors(targets, start, end, on_chunk_done)
         rows = []
-        uncovered: list[tuple[str, ProviderRequestError]] = []
         for index, symbol in enumerate(targets, 1):
-            ticker = _ticker(symbol)
-            try:
-                response = self._get(
-                    f"https://finance.sina.com.cn/realstock/company/{ticker}/hfq.js",
-                    "https://finance.sina.com.cn/",
-                )
-            except ProviderRequestError as exc:
-                cause = exc.__cause__
-                if not (
-                    len(targets) > 1
-                    and symbol.endswith(".BJ")
-                    and isinstance(cause, httpx.HTTPStatusError)
-                    and cause.response.status_code == 404
-                ):
-                    raise
-                uncovered.append((symbol, exc))
-                if on_chunk_done:
-                    on_chunk_done(index, len(targets))
-                continue
-            try:
-                prefix = f"var {ticker}hfq="
-                if not response.text.lstrip().startswith(prefix):
-                    raise ValueError("missing factor response header")
-                data, _ = json.JSONDecoder().raw_decode(
-                    response.text.lstrip()[len(prefix) :].lstrip()
-                )
-                if asset_type == "etf":
-                    rows.extend(self._etf_factors(symbol, data["data"], start, end))
-                else:
-                    rows.extend(_factor_events(symbol, data["data"], start, end))
-            except (ValueError, KeyError, TypeError) as exc:
-                raise ProviderRequestError(f"新浪 {symbol} 除权因子结构异常") from exc
+            events = self._fetch_factor_data(symbol)
+            if asset_type == "etf":
+                try:
+                    rows.extend(self._etf_factors(symbol, events, start, end))
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise ProviderRequestError(f"新浪 {symbol} 除权因子结构异常") from exc
+            else:
+                rows.extend(_factor_events(symbol, events, start, end))
             if on_chunk_done:
                 on_chunk_done(index, len(targets))
+        return pl.DataFrame(rows)
+
+    def _fetch_factor_data(self, symbol: str) -> list[dict]:
+        ticker = _ticker(symbol)
+        response = self._get(
+            f"https://finance.sina.com.cn/realstock/company/{ticker}/hfq.js",
+            "https://finance.sina.com.cn/",
+        )
+        try:
+            prefix = f"var {ticker}hfq="
+            body = response.text.lstrip()
+            if not body.startswith(prefix):
+                raise ValueError("missing factor response header")
+            data, _ = json.JSONDecoder().raw_decode(body[len(prefix) :].lstrip())
+            events = data["data"]
+            if not isinstance(events, list):
+                raise ValueError("invalid factor event list")
+            return events
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ProviderRequestError(f"新浪 {symbol} 除权因子结构异常") from exc
+
+    def _stock_factor_history(self, symbol: str) -> list[dict] | ProviderRequestError:
+        try:
+            try:
+                events = self._fetch_factor_data(symbol)
+            except ProviderRequestError as exc:
+                if not isinstance(exc.__cause__, httpx.TransportError):
+                    raise
+                events = self._fetch_factor_data(symbol)
+            return _factor_events(symbol, events, None, None)
+        except ProviderRequestError as exc:
+            return exc
+
+    def _bulk_stock_factors(self, targets, start, end, on_chunk_done) -> pl.DataFrame:
+        today = datetime.now(_SHANGHAI).date()
+        now = time.monotonic()
+        day, expires, previous = self._stock_factor_retry
+        if day != today or expires <= now:
+            expires, previous = now + _STOCK_FACTOR_RETRY_SECONDS, {}
+        histories = {symbol: previous[symbol] for symbol in targets if symbol in previous}
+        pending = [symbol for symbol in targets if symbol not in histories]
+        completed = len(histories)
+        uncovered: list[tuple[str, ProviderRequestError]] = []
+        with ThreadPoolExecutor(max_workers=_STOCK_FACTOR_WORKERS) as pool:
+            for offset in range(0, len(pending), _FRAME_BATCH):
+                batch = pending[offset : offset + _FRAME_BATCH]
+                error = None
+                for symbol, result in zip(batch, pool.map(self._stock_factor_history, batch), strict=True):
+                    if isinstance(result, ProviderRequestError):
+                        cause = result.__cause__
+                        if (symbol.endswith(".BJ") and isinstance(cause, httpx.HTTPStatusError)
+                                and cause.response.status_code == 404):
+                            uncovered.append((symbol, result))
+                        elif error is None:
+                            error = result
+                    else:
+                        histories[symbol] = result
+                    completed += 1
+                    if on_chunk_done:
+                        on_chunk_done(completed, len(targets))
+                if error is not None:
+                    # 保留短期、完整验证过的单股历史，重试时仅拉未完成的标的。
+                    self._stock_factor_retry = (today, expires, histories)
+                    raise error
+        self._stock_factor_retry = (None, 0, {})
         if uncovered:
-            if len(uncovered) == len(targets):
+            if not histories:
                 raise uncovered[0][1]
             logger.warning(
                 "新浪未提供 %d/%d 只北交所标的的除权因子 (404)，沿用本地记录。样例：%s",
                 len(uncovered), len(targets), [symbol for symbol, _ in uncovered[:10]],
             )
+        rows = [
+            row for symbol in targets for row in histories.get(symbol, [])
+            if (start is None or row["trade_date"] >= start) and (end is None or row["trade_date"] <= end)
+        ]
         return pl.DataFrame(rows)
 
     def _etf_factors(self, symbol: str, events: list[dict], start: date | None, end: date | None) -> list[dict]:

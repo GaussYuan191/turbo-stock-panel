@@ -351,10 +351,10 @@ export function HotRankCard({ title, rank, configUrl, onStockClick, onDimensionC
         </div>
       ) : (
         <div className="py-4 text-center">
-          <p className="text-[11px] text-muted">{configUrl ? '未配置扩展数据源' : '暂无数据'}</p>
+          <p className="text-[11px] text-muted">暂无板块数据</p>
           {configUrl && (
             <Link to={configUrl} className="mt-1.5 inline-block text-[11px] text-accent hover:underline">
-              前往配置
+              查看板块数据
             </Link>
           )}
         </div>
