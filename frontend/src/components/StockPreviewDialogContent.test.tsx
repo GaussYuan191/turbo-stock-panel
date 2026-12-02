@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { QK } from '@/lib/queryKeys'
+import { klineDateRange } from '@/lib/kline'
 import type { Preferences } from '@/lib/api'
 import type { KlinePeriod } from '@/lib/kline-periods'
 import type { ColumnConfig } from '@/lib/stock-info-fields'
@@ -138,7 +139,7 @@ it('消息按钮切换到消息区域并支持返回图表', async () => {
   expect(panel().className).toContain('overflow-hidden')
   expect(panel().textContent).toContain('个股消息数据源不可用')
   click('日 K')
-  expect(panel().textContent).toContain('2018-01-01')
+  expect(panel().textContent).toContain(klineDateRange().start)
   click('周 K')
   expect(dialog.style.minHeight).toContain('740px')
   expect(dialog.style.height).toBe('')
@@ -151,7 +152,7 @@ it('K 线周期切换和刷新保留，顶部没有分时周期', async () => {
   expect(button('日 K').getAttribute('aria-selected')).toBe('true')
   expect(host.textContent).not.toContain('半年')
   expect(host.textContent).not.toContain('1年')
-  expect(panel().textContent).toContain('2018-01-01')
+  expect(panel().textContent).toContain(klineDateRange().start)
   const daily = panel().textContent
   expect(daily).toContain('日线 600000.SH')
   click('刷新')
@@ -162,20 +163,34 @@ it('K 线周期切换和刷新保留，顶部没有分时周期', async () => {
     expect(panel().querySelector('[data-period]')?.getAttribute('data-period')).toBe(period)
   }
   click('刷新')
-  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kline-period', first.symbol, '5m', expect.any(String), '2018-01-01'] })
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kline-period', first.symbol, '5m', klineDateRange().end, klineDateRange().start] })
   expect(tabs()).not.toContain('分时')
   expect(host.querySelector('[aria-label="分时周期"]')).toBeNull()
   click('日 K')
   expect(panel().textContent).toBe(daily)
 })
 
-it('个股详情从 2018 年加载日 K，切股保留范围', async () => {
+it('个股详情默认近一年，应用有效日期后切股保留范围', async () => {
   const render = await setup()
-  expect(panel().textContent).toContain('2018-01-01')
+  const setDate = (label: string, value: string) => {
+    const field = host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  expect(panel().textContent).toContain(klineDateRange().start)
   expect(panel().querySelector('[data-visible-bars]')?.getAttribute('data-visible-bars')).toBe('60')
+  setDate('K 线结束日期', '2021-12-31')
+  expect(button('应用').disabled).toBe(true)
+  setDate('K 线开始日期', '2021-01-01')
+  expect(panel().textContent).toContain(klineDateRange().start)
+  click('应用')
   await render(second)
-  expect(panel().textContent).toContain('2018-01-01')
+  expect(panel().textContent).toContain('2021-01-01')
   expect(panel().textContent).toContain(second.symbol)
+  click('近一年')
+  expect(panel().textContent).toContain(klineDateRange().start)
 })
 
 it('在默认配置中保存首屏根数，失败保留草稿且加载区间不变', async () => {

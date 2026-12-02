@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -28,6 +28,21 @@ class _Resp:
 
     def json(self):
         return self._payload
+
+
+def test_tencent_daily_sends_requested_bounds_to_upstream(monkeypatch):
+    provider = PublicChinaProvider()
+
+    def get(url, referer, params):
+        ticker, period, start, end, _ = params["param"].split(",")
+        assert (ticker, period, start, end) == ("sz002242", "day", "2025-12-01", "2026-12-01")
+        return _Resp({"code": 0, "data": {"sz002242": {
+            "day": [["2025-12-01", "10", "10", "11", "9", "30"]],
+        }}})
+
+    monkeypatch.setattr(provider, "_get", get)
+    rows = provider._tencent_bars("002242.SZ", 101, datetime(2025, 12, 1), datetime(2026, 12, 1))
+    assert rows[0]["date"] == date(2025, 12, 1)
 
 
 def _provider(monkeypatch, payload) -> PublicChinaProvider:

@@ -270,7 +270,7 @@ def test_tencent_daily_requests_only_bars_needed_to_reach_window(make_provider):
     provider = make_provider(handler)
     frame = provider.get_daily(["600519.SH"], start, end)
 
-    assert fetched == ["sh600519,day,,,7"]
+    assert fetched == [f"sh600519,day,{start.isoformat()},{end.isoformat()},7"]
     assert frame["date"].to_list() == [start, end]
 
 

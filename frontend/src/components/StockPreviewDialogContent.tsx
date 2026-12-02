@@ -24,7 +24,7 @@ import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 import { storage } from '@/lib/storage'
 import { navItemKey, type NavItem } from '@/lib/listNav'
 import { useListNav } from '@/lib/useListNav'
-import { cnToday } from '@/lib/kline'
+import { cnToday, klineDateRange } from '@/lib/kline'
 import { KLINE_PERIODS, type KlinePeriod } from '@/lib/kline-periods'
 import { useQuoteClock } from '@/lib/useQuoteClock'
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
@@ -54,6 +54,7 @@ export interface Props {
 // ===== 板块标识（与 Screener 列表一致）=====
 
 const DEFAULT_DAILY_VISIBLE_BARS = 60
+const DATE_INPUT = 'rounded-btn border border-border bg-base px-2 py-1 font-mono text-secondary focus:border-accent focus:outline-none'
 
 const CHART_TABS = [
   ...KLINE_PERIODS.map(([key, label]) => ({ key, label, icon: key === 'daily' ? LineChart : null })),
@@ -103,7 +104,13 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
   const TabContent = selectedTab?.component
   const clock = useQuoteClock()
   const today = cnToday(new Date(clock))
-  const dateRange = useMemo(() => ({ start: '2018-01-01', end: today }), [today])
+  const defaultRange = useMemo(() => klineDateRange(undefined, today), [today])
+  const [customRange, setCustomRange] = useState<typeof defaultRange>()
+  const [draftRange, setDraftRange] = useState<typeof defaultRange>()
+  const dateRange = customRange ?? defaultRange
+  const draft = draftRange ?? dateRange
+  const canApplyRange = Boolean(draft.start && draft.end && draft.start <= draft.end && draft.end <= today
+    && (draft.start !== dateRange.start || draft.end !== dateRange.end))
   const [showMonitorEditor, setShowMonitorEditor] = useState(false)
   const [settingsDialog, setSettingsDialog] = useState<'defaults' | 'info-bar' | null>(null)
   const customNames = useCustomSignalNames()
@@ -216,7 +223,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
     wrapHints: { head: '已到榜首', tail: '已到末尾' },
   })
 
-  // 邻近预取目标: 当前股左右相邻两只 (首↔尾循环), 交由 StockPanel 提前拉取日K/财务/分时缓存
+  // 邻股只预取默认日 K 窗口，避免翻看长历史时同时补多只。
   const prefetchSymbols = useMemo(() => nav.neighbors.map(n => n.symbol), [nav.neighbors])
 
   // ESC 关闭 (左右键切股由 useListNav 接管)
@@ -426,6 +433,27 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
               </div>
 
               </div>
+              {isChartView && (
+                <form aria-label="K 线日期范围"
+                  className="flex flex-wrap items-center gap-2 border-t border-border/50 px-4 py-2 text-xs sm:px-5"
+                  onSubmit={event => {
+                    event.preventDefault()
+                    if (!canApplyRange) return
+                    setCustomRange(draft)
+                    setDraftRange(undefined)
+                  }}>
+                  <span className="text-muted">K 线日期</span>
+                  <input type="date" required aria-label="K 线开始日期" max={draft.end || today} value={draft.start}
+                    className={DATE_INPUT} onChange={event => setDraftRange({ ...draft, start: event.target.value })} />
+                  <span className="text-muted">至</span>
+                  <input type="date" required aria-label="K 线结束日期" min={draft.start || undefined} max={today} value={draft.end}
+                    className={DATE_INPUT} onChange={event => setDraftRange({ ...draft, end: event.target.value })} />
+                  <button type="submit" disabled={!canApplyRange}
+                    className="rounded-btn border border-accent/30 px-2 py-1 text-accent disabled:opacity-40">应用</button>
+                  <button type="button" className="rounded-btn px-2 py-1 text-muted hover:bg-elevated hover:text-foreground"
+                    onClick={() => { setCustomRange(undefined); setDraftRange(undefined) }}>近一年</button>
+                </form>
+              )}
             </div>
 
             {/* 触发信息条 (来自监控触发记录) */}
@@ -515,6 +543,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
             <div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${view}`} className={cn('min-h-0 flex-1 p-3 sm:px-4 sm:py-3', view === 'messages' ? 'flex flex-col overflow-hidden' : 'overflow-auto')}>
               {candlePeriod ? (
                 <StockPanel
+                  key={`${dateRange.start}/${dateRange.end}`}
                   showAdvice
                   onAssetType={handleAssetType}
                   symbol={symbol}
@@ -533,7 +562,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
                   priceLines={monitorPriceLines}
                   onPriceDoubleClick={openPriceAlert}
                   refetchIntervalMs={intradayRefetchMs}
-                  prefetchSymbols={prefetchSymbols}
+                  prefetchSymbols={!customRange && view === 'daily' ? prefetchSymbols : undefined}
                   addedDate={addedDate}
                 />
               ) : view === 'messages' ? <StockMessages symbol={symbol} name={name} /> : selectedTab && TabContent && (

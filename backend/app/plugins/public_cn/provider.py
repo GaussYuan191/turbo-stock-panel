@@ -862,11 +862,13 @@ class PublicChinaProvider:
         if daily:
             count = _TENCENT_DAILY_LIMIT
             if start is not None:
-                # 此接口从最新一根往回取。每天最多一根，用日历跨度作为请求条数上界。
+                # 用距最新交易日的日历跨度限制条数，返回后仍按请求区间过滤。
                 span = (datetime.now(_SHANGHAI).date() - start.date()).days + 1
                 count = max(1, min(count, span))
+            first = start.date().isoformat() if start else ""
+            last = end.date().isoformat() if end else ""
             response = self._get(
-                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,,,{count}"}
+                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,{first},{last},{count}"}
             )
             key = "day"
         else:

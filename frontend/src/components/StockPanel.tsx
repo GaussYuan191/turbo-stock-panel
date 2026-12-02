@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { type KlineRow, type FinancialMetricRecord } from '@/lib/api'
-import { klineDailyQueryOptions, klineMinuteQueryOptions, klineMinuteRangeQueryOptions, DEFAULT_INTRADAY_DAYS, cnToday } from '@/lib/kline'
+import { klineDailyQueryOptions, cnToday } from '@/lib/kline'
 import { useQuoteSubscription } from '@/lib/useQuoteSubscription'
 import { StockInfoBar } from '@/components/StockInfoBar'
 import { StockAdvice } from '@/components/StockAdvice'
@@ -12,7 +12,7 @@ import { KlinePeriodControls } from '@/components/charts/KlinePeriodControls'
 import { PeriodicKlineChart } from '@/components/charts/PeriodicKlineChart'
 import type { KlinePeriod } from '@/lib/kline-periods'
 import { StockIntradayChart } from '@/components/StockIntradayChart'
-import { financialMetricsQueryOptions, useFinancialMetrics } from '@/lib/useFinancials'
+import { useFinancialMetrics } from '@/lib/useFinancials'
 import { useCapabilities } from '@/lib/useSharedQueries'
 import { scheduleNeighborPrefetch } from '@/lib/neighborPrefetch'
 import type { ChartMarker, ChartPriceLine, ChartRange, ChartRenderer } from '@/lib/chart-types'
@@ -62,10 +62,8 @@ interface Props {
   refetchIntervalMs?: number
   /** 只渲染信息条, 隐藏图表 (用于分时 tab 共享信息条) */
   infoBarOnly?: boolean
-  /** 邻近预取目标 (切股导航的左右邻股): 提前拉取其日K/财务/分时缓存, 切换瞬间免 loading */
+  /** 邻近预取目标 (切股导航的左右邻股): 提前拉取日 K。 */
   prefetchSymbols?: string[]
-  /** 多日分时周期 (分时 tab 使用): 预取邻股 klineMinuteRange 时用同一 days, 保证 queryKey 命中 */
-  intradayDays?: number
   /** 日K/分时并排时日K图占宽 (默认 1:1; 弹窗内图表信息栏较宽需更多空间时传 flex-[1.4] 之类) */
   dailyKlineFlex?: string
   /** 初始可见蜡烛根数 (默认 60); 'all' = 初始适配显示全部数据 (用于全区间回放) */
@@ -108,7 +106,6 @@ export function StockPanel({
   refetchIntervalMs,
   infoBarOnly = false,
   prefetchSymbols,
-  intradayDays = DEFAULT_INTRADAY_DAYS,
   dailyKlineFlex = 'flex-1',
   visibleBars,
   addedDate,
@@ -163,8 +160,6 @@ export function StockPanel({
   }, [onSelectDate])
 
   // 当前日K就绪后, 等可见查询空闲再串行预取邻股, 避免首屏争抢公网带宽。
-  // 日K/分时预取 staleTime 30s 防来回切换重复请求; 成为当前股后 useQuery(staleTime=0) 立即后台刷新,
-  // SSE 也只按焦点股精准失效, 实时性不受影响。财务指标与正式查询同 staleTime, 5min 内不重复拉取。
   // prefetchKey 按内容 join: 自选页 navList 随行情 tick 重建但邻股集合通常不变, 避免 effect 每次 tick 重跑。
   const qc = useQueryClient()
   const prefetchKey = prefetchSymbols?.join(',') ?? ''
@@ -173,24 +168,10 @@ export function StockPanel({
     const tasks: Array<() => Promise<unknown>> = []
     for (const s of new Set(prefetchKey.split(',').filter(Boolean))) {
       if (s === symbol) continue
-      let lastDate: string | undefined
-      tasks.push(async () => {
-        const res = await qc.fetchQuery({ ...klineDailyQueryOptions(s, dateRange, extColumns), staleTime: 30_000 })
-        const date = res?.rows?.at(-1)?.date
-        lastDate = date ? String(date).slice(0, 10) : undefined
-      })
-      // 独立排队, 切股/关闭后的日K响应不会继续级联分钟请求。
-      tasks.push(async () => {
-        if (lastDate) await qc.prefetchQuery({ ...klineMinuteQueryOptions(s, lastDate, true), staleTime: 30_000 })
-      })
-      if (hasFinanceField && hasFinancialCap) {
-        tasks.push(() => qc.prefetchQuery(financialMetricsQueryOptions(s)))
-      }
-      tasks.push(() => qc.prefetchQuery({ ...klineMinuteRangeQueryOptions(s, intradayDays), staleTime: 30_000 }))
-      tasks.push(() => qc.prefetchQuery({ ...klineMinuteQueryOptions(s, undefined, true), staleTime: 30_000 }))
+      tasks.push(() => qc.prefetchQuery({ ...klineDailyQueryOptions(s, dateRange, extColumns), staleTime: 30_000 }))
     }
     return scheduleNeighborPrefetch(qc, symbol, tasks)
-  }, [prefetchKey, symbol, dateRange, extColumns, hasFinanceField, hasFinancialCap, intradayDays, qc, kline.isSuccess, kline.isPlaceholderData])
+  }, [prefetchKey, symbol, dateRange, extColumns, qc, kline.isSuccess, kline.isPlaceholderData])
 
   // symbol 变化时重置分时相关状态，避免切股后残留旧日期。
   // 日K信息直接读 query data (切股到已预取邻股首帧即有), 无需清空或门控。
