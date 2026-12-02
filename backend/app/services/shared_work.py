@@ -47,10 +47,12 @@ class SharedWork:
         if entry is not None:
             self._bytes -= entry[2]
 
-    def run(self, key: Hashable, fn: Callable, *, ttl_s: float = 0) -> Any:
-        return self.run_many([key], lambda keys: {key: fn()}, ttl_s=ttl_s)[key]
+    def run(self, key: Hashable, fn: Callable, *, ttl_s: float = 0, refresh: bool = False) -> Any:
+        return self.run_many([key], lambda keys: {key: fn()}, ttl_s=ttl_s, refresh=refresh)[key]
 
-    def run_many(self, keys: Iterable[Hashable], fn: Callable, *, ttl_s: float = 0) -> dict:
+    def run_many(
+        self, keys: Iterable[Hashable], fn: Callable, *, ttl_s: float = 0, refresh: bool = False,
+    ) -> dict:
         keys = list(dict.fromkeys(keys))
         ready, futures, owned = {}, {}, []
         now = time.monotonic()
@@ -63,9 +65,9 @@ class SharedWork:
                 if expires <= now:
                     del self._failures[key]
             for key in keys:
-                if ttl_s > 0 and key in self._failures:
+                if ttl_s > 0 and not refresh and key in self._failures:
                     raise WorkBusyError("上次计算暂时失败，请稍后重试")
-                cached = self._cache.get(key) if ttl_s > 0 else None
+                cached = self._cache.get(key) if ttl_s > 0 and not refresh else None
                 if cached is not None:
                     ready[key] = cached[1]
                     self._cache.move_to_end(key)
@@ -79,7 +81,9 @@ class SharedWork:
                 workload.record(self.group, "rejected")
                 raise WorkBusyError("计算请求过多，请稍后重试")
             for key in owned:
-                self._drop(key)
+                # Readers can keep using the previous value until a refresh succeeds.
+                if not refresh or ttl_s <= 0:
+                    self._drop(key)
                 self._pending[key] = futures[key] = Future()
         if owned:
             started = time.perf_counter()
@@ -95,7 +99,7 @@ class SharedWork:
                 with self._lock:
                     for key in owned:
                         self._pending.pop(key, None)
-                        if ttl_s > 0 and epoch == self._epoch:
+                        if ttl_s > 0 and epoch == self._epoch and key not in self._cache:
                             # Keep only a timestamp, never an exception traceback holding
                             # a large market frame. One failure must not trigger a herd.
                             self._failures[key] = time.monotonic() + 1
@@ -108,6 +112,8 @@ class SharedWork:
                 workload.record(self.group, "completed", elapsed_s=time.perf_counter() - started)
                 with self._lock:
                     for key in owned:
+                        if refresh and epoch == self._epoch:
+                            self._failures.pop(key, None)
                         if ttl_s > 0 and epoch == self._epoch and sizes[key] <= self._max_bytes:
                             self._drop(key)
                             self._cache[key] = (time.monotonic() + ttl_s, values[key], sizes[key])

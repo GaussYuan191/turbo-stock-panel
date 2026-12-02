@@ -3,15 +3,16 @@
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from statistics import mean
 from time import monotonic, sleep
 
 import polars as pl
 
 from app.data_providers import custom
+from app.data_providers.base import ProviderRequestError
 from app.indicators.pipeline import compute_indicators
-from app.market_time import cn_now
+from app.market_time import CN_TZ, cn_now
 from app.services.index_const import MAJOR_INDEX_NAMES as MAJOR
 from app.services.periodic_klines import CHART_FIELDS, calendar_bars
 from app.services.shared_work import SharedWork
@@ -27,13 +28,13 @@ INSTRUMENTS = {
     "399303.SZ": "国证2000", "000985.SH": "中证全指", "399106.SZ": "深证综指",
     "399975.SZ": "证券公司", "513180.SH": "恒生科技ETF",
 }
-def _end(as_of: date | None) -> date:
-    now = cn_now()
+def _end(as_of: date | None, now: datetime | None = None) -> date:
+    now = now or cn_now()
     completed = now.date() if now.time() >= time(15, 10) else now.date() - timedelta(days=1)
     return min(completed, as_of) if as_of else completed
 
 
-def _daily(symbol: str, end: date, long: bool = False) -> pl.DataFrame:
+def _daily(symbol: str, end: date, long: bool = False, *, refresh: bool = False) -> pl.DataFrame:
     def fetch():
         start = None if long else end - timedelta(days=430)
         provider = custom.get_provider("public_cn")
@@ -42,7 +43,7 @@ def _daily(symbol: str, end: date, long: bool = False) -> pl.DataFrame:
             return frame
         return frame.filter(pl.col("date") <= end).sort("date")
 
-    return _WORK.run(("daily", symbol, end, long), fetch, ttl_s=300)
+    return _WORK.run(("daily", symbol, end, long), fetch, ttl_s=300, refresh=refresh)
 
 
 def _collect(tasks: dict) -> tuple[dict, list[str]]:
@@ -65,19 +66,26 @@ def _average(values: list[float], n: int) -> float | None:
     return mean(values[-n:]) if len(values) >= n else None
 
 
-def _index_row(code: str, name: str, frame: pl.DataFrame) -> dict:
+def _index_row(code: str, name: str, frame: pl.DataFrame, quote: dict | None = None) -> dict:
     row = {"code": code, "name": name}
-    if frame.is_empty():
+    days = frame["date"].to_list() if not frame.is_empty() else []
+    closes = frame["close"].to_list() if days else []
+    if quote and (not days or days[-1] < quote["time"].date()):
+        days.append(quote["time"].date())
+        closes.append(quote["last_price"])
+        row["quote_time"] = quote["time"]
+    if not days:
         return row
-    days = frame["date"].to_list()
-    closes = frame["close"].to_list()
     last = closes[-1]
     year_begin = date(days[-1].year, 1, 1)
     last_year = next((value for day, value in zip(reversed(days), reversed(closes), strict=True)
                       if day < year_begin), None)
+    returns = {n: _relative(last, closes[-n - 1]) if len(closes) > n else None for n in (1, 5, 20, 60, 250)}
+    if "quote_time" in row:
+        returns[1] = _relative(last, quote["prev_close"])
     return {
         **row, "date": days[-1], "value": last,
-        "returns": {n: _relative(last, closes[-n - 1]) if len(closes) > n else None for n in (1, 5, 20, 60, 250)},
+        "returns": returns,
         "ytd": _relative(last, last_year),
         "from_high": _relative(last, max(closes[-250:])) if len(closes) >= 250 else None,
         "ma": {n: (last > avg) - (last < avg) if (avg := _average(closes, n)) is not None else None
@@ -85,19 +93,48 @@ def _index_row(code: str, name: str, frame: pl.DataFrame) -> dict:
     }
 
 
-def indices(as_of: date | None) -> dict:
-    end = _end(as_of)
+def _index_quotes(day: date) -> dict:
+    quotes = custom.get_provider("public_cn").get_realtime_indices(list(MAJOR))
+    if quotes is None:
+        raise ProviderRequestError("公开指数快照暂不可用")
+    current = {}
+    for quote in quotes:
+        stamp = quote.get("timestamp")
+        price = sources.number(quote.get("last_price"))
+        if not stamp or price is None or price <= 0:
+            continue
+        observed = datetime.fromtimestamp(stamp / 1000, tz=CN_TZ)
+        if observed.date() == day and observed.time() >= time(9, 30):
+            current[quote["symbol"]] = {
+                "time": observed, "last_price": price, "prev_close": sources.number(quote.get("prev_close")),
+            }
+    return current
+
+
+def indices(as_of: date | None, *, refresh: bool = False) -> dict:
+    now = cn_now()
+    today = now.date()
+    latest = as_of is None or as_of == today
+    with_snapshots = latest and today.weekday() < 5 and now.time() >= time(9, 30)
+    end = _end(as_of, now)
 
     def fetch():
-        tasks = {code: (lambda code=code: _daily(code, end)) for code in MAJOR}
-        if as_of is None:
+        tasks = {code: (lambda code=code: _daily(code, end, refresh=refresh)) for code in MAJOR}
+        if with_snapshots:
+            tasks["quotes"] = lambda: _index_quotes(today)
+        if latest:
             tasks |= {"tencent": lambda: sources.global_quotes(True), "sina": lambda: sources.global_quotes(False)}
         values, errors = _collect(tasks)
-        rows = [_index_row(code, name, values.get(code, pl.DataFrame())) for code, name in MAJOR.items()]
-        return {"indices": rows, "global": values.get("tencent", []) + values.get("sina", []),
+        quotes = values.get("quotes", {})
+        rows = [_index_row(code, name, values.get(code, pl.DataFrame()), quotes.get(code))
+                for code, name in MAJOR.items()]
+        global_rows = values.get("tencent", []) + values.get("sina", [])
+        if errors and not any("value" in row for row in rows) and not any(row["value"] for row in global_rows):
+            raise ProviderRequestError("公开行情暂不可用")
+        return {"indices": rows, "global": global_rows, "latest": latest,
                 "fetched_at": cn_now().isoformat(), "errors": errors}
 
-    return _WORK.run(("indices", end, as_of is None), fetch, ttl_s=90)
+    return _WORK.run(("indices", as_of or today, end, latest, with_snapshots), fetch, ttl_s=90, refresh=refresh)
 
 
 def _local_turnover(limit: int = 60) -> list[dict]:
@@ -307,6 +344,6 @@ def technical(symbol: str, period: str, as_of: date | None) -> dict:
             pl.when(pl.col(name).is_finite()).then(pl.col(name)).otherwise(None).alias(name)
             for name in bars.columns if name != "date"
         )
-        return {"rows": bars.to_dicts(), "source": "东方财富公开 K 线"}
+        return {"rows": bars.to_dicts(), "source": "公开 K 线"}
 
     return _WORK.run(("technical", symbol, period, end), fetch, ttl_s=300)

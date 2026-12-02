@@ -1,12 +1,16 @@
+import { useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { request } from '@/lib/api'
 import type { OHLC } from '@/lib/chart-types'
+import { cnToday } from '@/lib/kline'
+import { QK } from '@/lib/queryKeys'
 
 export interface IndexReading {
   code: string
   name: string
   date?: string
   value?: number
+  quote_time?: string
   returns?: Partial<Record<1 | 5 | 20 | 60 | 250, number | null>>
   ytd?: number | null
   from_high?: number | null
@@ -31,6 +35,7 @@ export interface DatedValue {
 interface IndexData {
   indices: IndexReading[]
   global: GlobalReading[]
+  latest?: boolean
   fetched_at: string
   errors: string[]
 }
@@ -71,15 +76,30 @@ type TechnicalData = { rows: (OHLC & { amount?: number | null })[]; source?: str
 type Reports = { indices: IndexData; trends: TrendsData; flows: FlowData; technical: TechnicalData }
 
 export function useMarketReport<K extends keyof Reports>(report: K, asOf?: string, symbol?: string, period?: Period, enabled = true) {
-  const params = new URLSearchParams()
-  if (asOf) params.set('as_of', asOf)
-  if (symbol) params.set('symbol', symbol)
-  if (period) params.set('period', period)
-  return useQuery({
-    queryKey: ['market-context', report, asOf, symbol, period],
-    queryFn: () => request<Reports[K]>(`/api/custom/market-context/${report}?${params}`, { quiet: true }),
+  const refreshTarget = useRef<string | null>(null)
+  const dateKey = asOf ?? ''
+  const latest = !asOf || (report === 'indices' && asOf === cnToday())
+  const query = useQuery({
+    queryKey: QK.marketContext(report, asOf, symbol, period),
+    queryFn: () => {
+      const params = new URLSearchParams()
+      if (asOf) params.set('as_of', asOf)
+      if (symbol) params.set('symbol', symbol)
+      if (period) params.set('period', period)
+      if (report === 'indices' && refreshTarget.current === dateKey) params.set('refresh', 'true')
+      return request<Reports[K]>(`/api/custom/market-context/${report}?${params}`, {
+        quiet: true, cache: report === 'indices' ? 'no-store' : undefined,
+      })
+    },
     enabled,
     staleTime: report === 'indices' || report === 'flows' ? 90_000 : 300_000,
-    refetchInterval: !asOf && (report === 'indices' || report === 'flows') ? 120_000 : false,
+    refetchInterval: latest && (report === 'indices' || report === 'flows') ? 120_000 : false,
   })
+  const refresh = () => {
+    refreshTarget.current = dateKey
+    void query.refetch().finally(() => {
+      if (refreshTarget.current === dateKey) refreshTarget.current = null
+    })
+  }
+  return { ...query, refresh }
 }

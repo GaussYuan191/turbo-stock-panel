@@ -54,6 +54,21 @@ def test_manual_rerun_bypasses_completed_cache_but_keeps_identity():
     assert run() == 2  # manual computation evicts the previous cached value
 
 
+def test_refresh_replaces_cached_value_only_after_success():
+    work = SharedWork("strategy.single")
+    assert work.run("k", lambda: "old", ttl_s=5) == "old"
+
+    def refresh():
+        assert work.run("k", lambda: "unexpected", ttl_s=5) == "old"
+        raise ValueError("upstream unavailable")
+
+    with pytest.raises(ValueError, match="upstream unavailable"):
+        work.run("k", refresh, ttl_s=5, refresh=True)
+    assert work.run("k", lambda: "new", ttl_s=5) == "old"
+    assert work.run("k", lambda: "new", ttl_s=5, refresh=True) == "new"
+    assert work.run("k", lambda: "unexpected", ttl_s=5) == "new"
+
+
 def test_failure_releases_followers_and_can_retry():
     work = SharedWork("minute.pull")
     entered, release = threading.Event(), threading.Event()

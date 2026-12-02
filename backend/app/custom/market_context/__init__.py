@@ -22,8 +22,11 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
 
 
 @router.get("/indices")
-def indices(as_of: date | None = None):
-    return service.indices(as_of)
+def indices(as_of: date | None = None, refresh: bool = False):
+    try:
+        return service.indices(as_of, refresh=refresh)
+    except (ProviderRequestError, WorkBusyError) as exc:
+        raise HTTPException(503, "公开行情暂不可用") from exc
 
 
 @router.get("/trends")
