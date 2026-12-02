@@ -61,6 +61,7 @@ export const QK = {
   quoteStatus:    ['quote-status'] as const,
   quoteInterval:  ['quote-interval'] as const,
   overviewMarket: (asOf?: string) => ['overview-market', asOf ?? 'latest'] as const,
+  overviewPublicRankings: ['overview-public-rankings'] as const,
   marketContext: (report: string, asOf?: string, symbol?: string, period?: string) =>
     ['market-context', report, asOf, symbol, period] as const,
   indexQuotes:    ['index-quotes'] as const,

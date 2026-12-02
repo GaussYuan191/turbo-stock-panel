@@ -80,9 +80,24 @@ export function Dashboard() {
     queryKey: QK.overviewMarket(selectedDate),
     queryFn: () => api.overviewMarket(selectedDate),
     staleTime: 5_000,
-    placeholderData: (prev) => prev,
   })
-  const data = overview.data
+  const snapshot = overview.data
+  const needsPublicRankings = !selectedDate && !!snapshot &&
+    (!snapshot.turnover_leaders.length || !snapshot.active_leaders.length)
+  const publicRankings = useQuery({
+    queryKey: QK.overviewPublicRankings,
+    queryFn: api.overviewPublicRankings,
+    enabled: needsPublicRankings,
+    staleTime: 45_000,
+    refetchInterval: needsPublicRankings ? 60_000 : false,
+    retry: false,
+  })
+  const fallback = needsPublicRankings ? publicRankings.data : undefined
+  const data = snapshot && fallback ? {
+    ...snapshot,
+    turnover_leaders: snapshot.turnover_leaders.length ? snapshot.turnover_leaders : fallback.turnover_leaders,
+    active_leaders: snapshot.active_leaders.length ? snapshot.active_leaders : fallback.active_leaders,
+  } : snapshot
   const caps = useCapabilities()
   const settings = useSettings()
   const hasDepth = !!caps.data?.capabilities?.['depth5.batch']
@@ -167,6 +182,7 @@ export function Dashboard() {
   // 手动刷新: 先重建后端 Polars 缓存(解决跨天残留), 再重新拉看板数据
   const handleRefresh = () => {
     setManualFetching(true)
+    if (needsPublicRankings) void publicRankings.refetch()
     api.refreshCache()
       .then(() => qc.invalidateQueries({ queryKey: ['overview-market'] }))
       .finally(() => {

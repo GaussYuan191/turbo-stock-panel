@@ -5,11 +5,12 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Dashboard } from './Dashboard'
-import { api, type DataStatus } from '@/lib/api'
+import { api, type DataStatus, type OverviewMarket } from '@/lib/api'
 
 vi.mock('@/lib/api', () => ({ api: {
   dataStatus: vi.fn(),
-  overviewMarket: vi.fn(async () => ({ emotion: { score: 50, label: '中性' } })),
+  overviewMarket: vi.fn(async () => ({ emotion: { score: 50, label: '中性' }, turnover_leaders: [], active_leaders: [] })),
+  overviewPublicRankings: vi.fn(async () => ({ turnover_leaders: [], active_leaders: [] })),
   dataSources: vi.fn(async () => ({})),
   settings: vi.fn(async () => ({ onboarding_completed: true })),
   preferences: vi.fn(async () => ({})),
@@ -21,7 +22,17 @@ vi.mock('@/lib/api', () => ({ api: {
 vi.mock('@/components/dashboard/useDashboardLayout', () => ({
   useDashboardLayout: () => ({ items: [], setItems: () => {} }),
 }))
-vi.mock('@/components/dashboard/DashboardGrid', () => ({ DashboardGrid: () => null }))
+vi.mock('@/components/dashboard/DashboardGrid', () => ({
+  DashboardGrid: ({ ctx }: { ctx: { data: OverviewMarket } }) => <>
+    <output aria-label="成交额榜">{ctx.data.turnover_leaders[0]?.symbol}</output>
+    <output aria-label="活跃换手">{ctx.data.active_leaders[0]?.symbol}</output>
+  </>,
+}))
+vi.mock('@/components/DatePicker', () => ({
+  DatePicker: ({ onChange }: { onChange: (date: string) => void }) => (
+    <button onClick={() => onChange('2026-11-30')}>切换历史日期</button>
+  ),
+}))
 vi.mock('@/extensions/registry', () => ({ getFrontendExtensionRoutes: () => [] }))
 vi.mock('@/components/StockPreviewDialog', () => ({ StockPreviewDialog: () => null }))
 vi.mock('@/components/DimensionMembersDialog', () => ({ DimensionMembersDialog: () => null }))
@@ -90,4 +101,28 @@ it('等统计可用后才为真正无数据的新用户弹出引导', async () =
   expect(host.textContent).toContain('立即获取数据')
   expect(host.textContent).toContain('欢迎首次使用')
   expect(sessionStorage.getItem('tf_welcome_shown')).toBe('1')
+})
+
+it('新浪快照只补最新看板的空榜，已有榜单和历史榜保持本地数据', async () => {
+  const latest = {
+    as_of: '2026-12-01', emotion: { score: 50, label: '中性' },
+    turnover_leaders: [{ symbol: '600000.SH' }], active_leaders: [],
+  } as unknown as OverviewMarket
+  vi.mocked(api.overviewMarket).mockImplementation(async asOf => asOf
+    ? { ...latest, as_of: asOf, turnover_leaders: [] } : latest)
+  vi.mocked(api.overviewPublicRankings).mockResolvedValue({
+    turnover_leaders: [{ symbol: '300308.SZ' }], active_leaders: [{ symbol: '688827.SH' }],
+  })
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+
+  await render()
+  await tick(10)
+  expect(host.querySelector('[aria-label="成交额榜"]')?.textContent).toBe('600000.SH')
+  expect(host.querySelector('[aria-label="活跃换手"]')?.textContent).toBe('688827.SH')
+  await act(async () => [...host.querySelectorAll('button')]
+    .find(el => el.textContent === '切换历史日期')!.click())
+  await tick(10)
+  expect(api.overviewMarket).toHaveBeenLastCalledWith('2026-11-30')
+  expect(host.querySelector('[aria-label="活跃换手"]')?.textContent).toBe('')
+  expect(api.overviewPublicRankings).toHaveBeenCalledTimes(1)
 })

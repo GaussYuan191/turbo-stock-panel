@@ -481,6 +481,47 @@ class PublicChinaProvider:
     def _market_symbols(self) -> list[str]:
         return [item["symbol"] for item in self.get_instruments()]
 
+    def get_market_ranking(self, metric: str) -> list[dict]:
+        """Read ranked stock quotes with the realtime dataset's amount/ratio units."""
+        sort = {"amount": "amount", "turnover_rate": "turnoverratio"}[metric]
+        try:
+            payload = self._get(_SINA_LIST_URL, "https://vip.stock.finance.sina.com.cn/", {
+                "page": 1, "num": 24, "sort": sort, "asc": 0, "node": _SINA_LIST_NODES["stock"],
+            }).json()
+        except ValueError as exc:
+            raise ProviderRequestError("新浪行情榜返回了无效 JSON") from exc
+        if not isinstance(payload, list):
+            raise ProviderRequestError("新浪行情榜响应格式异常")
+        candidates = {}
+        for item in payload:
+            ticker = str(item.get("symbol") or "").lower() if isinstance(item, dict) else ""
+            symbol = f"{ticker[2:]}.{ticker[:2].upper()}"
+            if _SYMBOL.fullmatch(symbol):
+                candidates.setdefault(symbol, item)
+        if not candidates:
+            return []
+
+        # 行情榜没有交易日期。用新浪同标的报价核对成交额后，才使用其交易日期。
+        rows = []
+        for quote in self._sina_realtime_rows(list(candidates)):
+            item = candidates[quote["symbol"]]
+            amount, quoted_amount = _number(item.get("amount")), quote.get("amount")
+            stamp = quote.get("timestamp")
+            if not stamp or amount is None or quoted_amount is None or amount <= 0 or abs(amount - quoted_amount) > 1:
+                continue
+            turnover = _number(item.get("turnoverratio"))
+            change = _number(item.get("changepercent"))
+            rows.append({
+                **quote, "amount": amount,
+                "turnover_rate": turnover / 100 if turnover is not None else None,
+                "change_pct": change / 100 if change is not None else quote.get("change_pct"),
+                "snapshot_date": datetime.fromtimestamp(stamp / 1000, _SHANGHAI).date(),
+            })
+        if not rows:
+            return []
+        latest = max(row["snapshot_date"] for row in rows)
+        return [row for row in rows if row["snapshot_date"] == latest and (row.get(metric) or 0) > 0]
+
     def _quotes(self, symbols: list[str]) -> Iterator[tuple[str, list[str]]]:
         requested = {_ticker(symbol): symbol for symbol in _symbols(symbols)}
         tickers = list(requested)

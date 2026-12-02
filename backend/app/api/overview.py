@@ -399,3 +399,10 @@ def market_overview(request: Request, as_of: date | None = None):
         _inflight.pop(flight_key, None)
     flight.set_result(data)
     return data
+
+
+@router.get("/market-rankings")
+def market_rankings():
+    from app.services.market_overview_builder import public_market_rankings
+
+    return public_market_rankings()

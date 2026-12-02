@@ -199,6 +199,7 @@ export function StockList({ title, rows, mode, onStockClick, activeSymbol }: {
         <h3 className="text-xs font-semibold text-foreground">{title}</h3>
         <span className="text-[9px] text-muted">TOP {Math.min(rows.length, 8)}</span>
       </div>
+      {rows[0]?.snapshot_date && <div className="mb-1 shrink-0 text-[10px] text-muted">新浪行情 · {rows[0].snapshot_date}</div>}
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
         {rows.slice(0, 8).map((r, idx) => {
           const name = r.name?.trim() || undefined

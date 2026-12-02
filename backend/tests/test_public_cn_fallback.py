@@ -30,6 +30,28 @@ class _Resp:
         return self._payload
 
 
+def test_sina_rankings_require_a_matching_dated_quote(monkeypatch):
+    market = [
+        {"symbol": "sh600000", "amount": 5000, "turnoverratio": 5.25, "changepercent": -2.5},
+        {"symbol": "sz000001", "amount": 4000, "turnoverratio": 4},
+        {"symbol": "sz000002", "amount": 3500, "turnoverratio": 3},
+    ]
+    provider = _provider(monkeypatch, market)
+    stamp = int(datetime(2026, 12, 1, 15, 35, tzinfo=_SHANGHAI).timestamp() * 1000)
+    monkeypatch.setattr(provider, "_sina_realtime_rows", lambda symbols: [
+        {"symbol": "600000.SH", "amount": 4999.8, "last_price": 10, "timestamp": stamp},
+        {"symbol": "000001.SZ", "amount": 4000, "last_price": 11, "timestamp": stamp - 86_400_000},
+        {"symbol": "000002.SZ", "amount": 3900, "last_price": 12, "timestamp": stamp},
+    ])
+
+    rows = provider.get_market_ranking("turnover_rate")
+
+    assert [row["symbol"] for row in rows] == ["600000.SH"]
+    assert rows[0]["snapshot_date"].isoformat() == "2026-12-01"
+    assert rows[0]["turnover_rate"] == pytest.approx(0.0525)
+    assert rows[0]["change_pct"] == pytest.approx(-0.025)
+
+
 def test_tencent_daily_sends_requested_bounds_to_upstream(monkeypatch):
     provider = PublicChinaProvider()
 

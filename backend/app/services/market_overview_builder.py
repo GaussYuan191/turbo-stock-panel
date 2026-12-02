@@ -16,20 +16,26 @@ import json
 import math
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
 import polars as pl
 
+from app.data_providers import custom
+from app.data_providers.base import ProviderRequestError
+from app.market_time import cn_today
 from app.services.ext_data import ExtConfig, ExtConfigStore
 from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
 from app.services.screener import ScreenerService
+from app.services.shared_work import SharedWork, WorkBusyError
 
 # ================================================================
 # 常量(核心指数清单单一权威: app.services.index_const)
 # ================================================================
 
 _DIMENSION_SEP = re.compile(r"[、,，;；|/\s]+")
+_ranking_work = SharedWork("overview.public_rankings", max_entries=8)
 
 
 # ================================================================
@@ -358,6 +364,45 @@ def _top_rows(rows: list[dict], key: str, descending: bool, limit: int = 8) -> l
         }
         for r in filtered[:limit]
     ]
+
+
+def public_market_rankings() -> dict:
+    """Supplement live display only. Do not write a public snapshot to history."""
+    sources = {"turnover_leaders": "amount", "active_leaders": "turnover_rate"}
+    empty = {name: [] for name in sources}
+    if not custom.provider_has_dataset("public_cn", "realtime"):
+        return empty
+
+    def fetch() -> dict:
+        rank = getattr(custom.get_provider("public_cn"), "get_market_ranking", None)
+        if rank is None:
+            return empty
+
+        def load(metric: str) -> list[dict]:
+            try:
+                rows = rank(metric)
+            except ProviderRequestError:
+                return []
+            if not rows:
+                return []
+            # The realtime contract uses a ratio. Overview rows use percentage points.
+            ranked = [
+                {**row, "close": row["last_price"],
+                 "turnover_rate": row["turnover_rate"] * 100 if row["turnover_rate"] is not None else None}
+                for row in rows
+            ]
+            return [
+                {**row, "snapshot_date": rows[0]["snapshot_date"]}
+                for row in _top_rows(ranked, metric, True)
+            ]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return dict(zip(sources, pool.map(load, sources.values()), strict=True))
+
+    try:
+        return _ranking_work.run(cn_today(), fetch, ttl_s=45)
+    except (ValueError, WorkBusyError):
+        return empty
 
 
 def _pct_band_rows(values: list[float]) -> list[dict]:
