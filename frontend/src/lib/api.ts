@@ -430,6 +430,52 @@ export interface WatchlistQuoteSnapshot {
   quotes: WatchlistQuote[]
 }
 
+export type ObservationTrendState = 'strengthening' | 'strong' | 'stable' | 'weakening' | 'broken' | 'insufficient' | 'unsupported'
+
+export interface ObservationTrend {
+  state: ObservationTrendState
+  score: number | null
+  score_date: string | null
+  bars: number
+  coverage_pct: number
+  delta_5d: number | null
+}
+
+export interface TrendWorkbenchItem extends ObservationTrend {
+  symbol: string
+  name: string | null
+  held: boolean
+  observed: boolean
+  delta_20d: number | null
+  excess_20d: number | null
+  history: Array<{ date: string; score: number | null }>
+}
+
+export interface TrendEvent {
+  id: string
+  symbol: string
+  date: string
+  rule: 'below_ma60' | 'above_high20' | 'down_5pct'
+  trigger_price: number
+  threshold: number
+  change_since: number | null
+  state: 'active' | 'recovered' | 'unknown'
+  comparison_date: string | null
+  name?: string | null
+  held?: boolean
+}
+
+export interface ObservationLabel {
+  category: string
+  track: string
+}
+
+export interface TrendWorkbenchSnapshot {
+  as_of: string | null
+  items: TrendWorkbenchItem[]
+  events: TrendEvent[]
+}
+
 export interface IndexInstrument {
   symbol: string
   name?: string | null
@@ -2290,6 +2336,8 @@ export interface PluginDataSourceItem {
   homepage?: string        // 插件官网/申请地址 (manifest 可选声明)
   homepage_label?: string  // 官网入口文案，缺省使用「显示名 官网」
   api_key_env?: string     // 声明后设置页提供 Key 输入框 (先探后存)
+  api_key_label?: string
+  credential_only?: boolean // 只管理凭据，不参与行情能力路由
   api_key_masked?: string  // 当前生效 Key 的脱敏串 (secrets.json 优先, .env 兜底; 与 TickFlow Key 同一展示契约)
   billing?: string         // 计费标识 (可选): "points" → 能力芯片/适配行标注「积分」
   billing_note?: string    // 计费提示 (可选): 积分消耗与频率/范围的关系, 按警示样式展示
@@ -3175,12 +3223,11 @@ export const api = {
       `/api/settings/plugins/${encodeURIComponent(name)}/install`,
       { method: 'DELETE' },
     ),
-  savePluginKey: (plugin: string, apiKey: string) => {
-    // 先探后存: 后端用候选 Key 实探一次。HTTP 型源秒级; 子进程实探型源(如 TdxQuant
-    // 冷启动 DLL + 预热 + 实探)实测 ~35s, 超时给到 75s 兼顾最坏情况, 报错可读。
+  savePluginKey: (plugin: string, apiKey: string, verify = true) => {
+    // 行情插件的探测可能包含依赖预热。独立凭据只在本地保存。
     return request<PluginKeyResult>('/api/settings/plugin-key', {
       method: 'POST',
-      body: JSON.stringify({ plugin, api_key: apiKey }),
+      body: JSON.stringify({ plugin, api_key: apiKey, verify }),
       timeoutMs: 75_000,
     })
   },
@@ -3849,6 +3896,22 @@ export const api = {
     `/api/watchlist/quotes${groupId ? `?group_id=${encodeURIComponent(groupId)}` : ''}`,
     { quiet: true, timeoutMs: 8_000 },
   ),
+  researchObservationTrends: () =>
+    request<{ items: Record<string, ObservationTrend> }>('/api/custom/research-flow/observation-trends'),
+  researchPortfolioQuotes: () =>
+    request<{ quotes: WatchlistQuote[] }>('/api/custom/research-flow/portfolio-quotes', { quiet: true }),
+  researchTrendWorkbench: () =>
+    request<TrendWorkbenchSnapshot>('/api/custom/research-flow/trend-workbench'),
+  researchObservationLabels: () =>
+    request<{ items: Record<string, ObservationLabel> }>('/api/custom/research-flow/observation-labels'),
+  saveResearchObservationLabel: (symbol: string, label: ObservationLabel) =>
+    request<{ items: Record<string, ObservationLabel> }>(`/api/custom/research-flow/observation-labels/${encodeURIComponent(symbol)}`, {
+      method: 'PUT', body: JSON.stringify(label),
+    }),
+  researchTrendArchive: () =>
+    request<{ events: TrendEvent[] }>('/api/custom/research-flow/trend-event-archive'),
+  archiveResearchTrendEvents: () =>
+    request<{ added: number }>('/api/custom/research-flow/trend-event-archive', { method: 'POST' }),
   watchlistEnriched: (extColumns?: string) =>
     request<{
       rows: any[]

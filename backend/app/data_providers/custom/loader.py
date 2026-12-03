@@ -149,6 +149,8 @@ def probe_plugin_key(name: str, api_key: str) -> tuple[bool, str]:
     manifest = plugin_manifest(name)
     if manifest is None:
         return False, f"插件 '{name}' 不存在"
+    if manifest.get("credential_only"):
+        return False, "该插件只保存本地凭据"
     if not manifest.get("api_key_env"):
         return False, f"插件 '{name}' 不支持在界面配置 Key"
     entry = str(manifest.get("entry") or "")
@@ -645,7 +647,9 @@ def _manifest_status(manifest, available, reason, origin="builtin"):
         "homepage": manifest.get("homepage", ""),
         "homepage_label": manifest.get("homepage_label", ""),
         "api_key_env": manifest.get("api_key_env", ""),
+        "api_key_label": manifest.get("api_key_label", ""),
         "api_key_masked": _plugin_key_masked(name, manifest.get("api_key_env", "")),
+        "credential_only": origin == "builtin" and bool(manifest.get("credential_only")),
         # 计费标识 (可选): 如 "points" → 设置页能力芯片/适配行标注「积分」
         "billing": manifest.get("billing", ""),
         # 计费提示 (可选): 积分消耗与轮询频率/拉取范围的关系, 设置页按警示样式展示
@@ -673,11 +677,11 @@ def _register_one_plugin(manifest: dict) -> None:
     # 委托检测: 调用插件自己的 check 函数 (node 型/python 型各自实现)
     available, reason = _call_check(manifest.get("check"))
     _PLUGIN_STATUS[name] = _manifest_status(manifest, available, reason)
-    if not available:
+    if not available or _PLUGIN_STATUS[name]["credential_only"]:
         old = _PROVIDERS.pop(name, None)
         if old is not None:
             old.close()
-        return  # 不就绪时撤下旧实例，避免旧凭据继续生效
+        return
     # 可用 → 动态加载 provider 类并实例化
     try:
         provider_cls = _load_entry(manifest["entry"])

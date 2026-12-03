@@ -1,0 +1,61 @@
+"""Store research labels and immutable event evidence in the workspace data directory."""
+
+import json
+from pathlib import Path
+from threading import Lock
+
+from app.services.fs_utils import atomic_write_text
+
+_LOCK = Lock()
+
+
+def _read(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("趋势工作台存档格式异常")
+    return data
+
+
+def _write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2), mode=0o600)
+
+
+def read_labels(data_dir: Path) -> dict:
+    return _read(data_dir / "user_data" / "research_flow_labels.json")
+
+
+def save_label(data_dir: Path, symbol: str, category: str, track: str) -> dict:
+    path = data_dir / "user_data" / "research_flow_labels.json"
+    with _LOCK:
+        labels = _read(path)
+        if category or track:
+            labels[symbol] = {"category": category, "track": track}
+        else:
+            labels.pop(symbol, None)
+        _write(path, labels)
+    return labels
+
+
+def _archive_path(data_dir: Path) -> Path:
+    return data_dir / "user_data" / "research_flow_event_archive.json"
+
+
+def read_archive(data_dir: Path) -> list[dict]:
+    return sorted(_read(_archive_path(data_dir)).values(), key=lambda event: (event["date"], event["id"]), reverse=True)
+
+
+def archive_events(data_dir: Path, events: list[dict]) -> int:
+    path = _archive_path(data_dir)
+    with _LOCK:
+        archive = _read(path)
+        initial = len(archive)
+        for event in events:
+            archive.setdefault(event["id"], event)
+        added = len(archive) - initial
+        if added:
+            _write(path, archive)
+    return added

@@ -12,6 +12,7 @@ export const DAILY_DATA_QUERY_PREFIXES = new Set([
   'screener-cached', 'screener-kline-batch', 'market-snapshot', 'overview-market',
   'index-quotes', 'index-daily', 'watchlist-enriched', 'kline-batch', 'kline', 'kline-latest', 'stock-levels',
   'regime-history', 'regime-latest', 'regime-states', 'regime-coverage', 'regime-phases', 'regime-mainline',
+  'research-observation-trends', 'research-trend-workbench', 'limit-ladder',
 ])
 
 /** 分钟落盘补拉后的体检与直接消费查询, 不影响日K/财务或独立的指数分钟数据。 */
@@ -75,6 +76,11 @@ export const QK = {
   watchlistGroups:      ['watchlist-groups'] as const,
   watchlistPrepare:     (symbols: string[]) => ['watchlist-prepare', symbols] as const,
   watchlistQuotes:      (groupId: string | null = null) => ['watchlist-quotes', groupId] as const,
+  observationTrends:    (symbols: string[]) => ['research-observation-trends', symbols] as const,
+  trendWorkbench:       ['research-trend-workbench'] as const,
+  observationLabels:    ['research-observation-labels'] as const,
+  trendEventArchive:    ['research-trend-event-archive'] as const,
+  portfolioQuotes:      (symbols: string[]) => ['research-portfolio-quotes', symbols] as const,
   watchlistEnriched:    (ext?: string) => ['watchlist-enriched', ext ?? ''] as const,
   // 异动边缘总览 (开启监控时才查询, 参数为 min_closeness/limit)
   abnormalOverview:     (minCloseness: number, limit: number) => ['abnormal-overview', minCloseness, limit] as const,

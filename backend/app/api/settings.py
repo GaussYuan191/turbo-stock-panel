@@ -568,6 +568,7 @@ class DataProvidersIn(BaseModel):
 class PluginKeyIn(BaseModel):
     plugin: str
     api_key: str
+    verify: bool = True
 
 
 class DataSourceJobTimeoutPrefs(BaseModel):
@@ -731,7 +732,7 @@ def get_preferences() -> dict:
 def list_data_sources() -> dict:
     """列出已加载的数据源 (内置 / 插件 / 用户自定义)。
 
-    本发行版只启用 A 股公开源: 白名单之外的源不返回, 前端因此只展示 public_cn。
+    行情源遵守发行版白名单。随应用提供的独立凭据也可配置。
     """
     from app.data_providers import custom as custom_sources
     from app.data_providers.capabilities import enabled_sources
@@ -745,7 +746,7 @@ def list_data_sources() -> dict:
         "builtin": [src for src in builtin_sources if src["name"] in allowed],
         "plugins": [
             plugin for plugin in custom_sources.list_plugins()
-            if plugin.get("name") in allowed
+            if plugin.get("name") in allowed or plugin.get("credential_only")
         ],
         "custom": [
             source for source in custom_sources.list_sources()
@@ -790,11 +791,7 @@ def get_capability_matrix() -> dict:
 
 @router.post("/plugin-key")
 def save_plugin_key(req: PluginKeyIn) -> dict:
-    """保存插件 API Key(先探后存, 对齐 /tickflow-key 语义)。
-
-    流程: probe_plugin_key 用候选 Key 实探 → 有效才写 secrets.json
-    ({plugin}_api_key, 优先级高于 .env) → 定向刷新当前插件。
-    """
+    """行情插件先验证后保存，独立凭据直接存入本地。"""
     from app.data_providers import custom as custom_sources
 
     name = req.plugin.strip().lower()
@@ -805,12 +802,20 @@ def save_plugin_key(req: PluginKeyIn) -> dict:
 
     from app.data_providers.custom import packages
     external = packages.read_state(name) is not None
+    credential_only = not external and any(
+        plugin["name"] == name and plugin.get("credential_only")
+        for plugin in custom_sources.list_plugins()
+    )
+    if not req.verify and not credential_only:
+        raise HTTPException(400, "该数据源需要先验证凭据")
+    field = f"{name}_api_key"
     with packages.mutation() if external else nullcontext():
-        ok, message = custom_sources.probe_plugin_key(name, key)
-        if not ok:
-            return {"ok": False, "reason": "invalid", "error": message}
-        previous = secrets_store.load().get(f"{name}_api_key") if external else None
-        secrets_store.save({f"{name}_api_key": key})
+        if not credential_only:
+            ok, message = custom_sources.probe_plugin_key(name, key)
+            if not ok:
+                return {"ok": False, "reason": "invalid", "error": message}
+        previous = secrets_store.load().get(field) if external else None
+        secrets_store.save({field: key})
         try:
             if external:
                 custom_sources.refresh_plugin(name, strict=True)
@@ -818,9 +823,9 @@ def save_plugin_key(req: PluginKeyIn) -> dict:
                 custom_sources.refresh_plugin(name)
         except ValueError:
             if previous is None:
-                secrets_store.clear(f"{name}_api_key")
+                secrets_store.clear(field)
             else:
-                secrets_store.save({f"{name}_api_key": previous})
+                secrets_store.save({field: previous})
             return {"ok": False, "error": "插件初始化失败，已保留原配置"}
     status = next((p for p in custom_sources.list_plugins() if p["name"] == name), None)
     return {
@@ -841,7 +846,9 @@ def clear_plugin_key(name: str) -> dict:
         raise HTTPException(status_code=404, detail=f"插件 '{name}' 不存在")
     if not manifest.get("api_key_env"):
         raise HTTPException(status_code=400, detail=f"插件 '{name}' 不支持在界面配置 Key")
-    secrets_store.clear(f"{name.lower()}_api_key")
+    field = f"{name.lower()}_api_key"
+    fields = (field, f"{field}_verified") if manifest.get("credential_only") else (field,)
+    secrets_store.clear(*fields)
     custom_sources.refresh_plugin(name)
     status = next((p for p in custom_sources.list_plugins() if p["name"] == name), None)
     return {

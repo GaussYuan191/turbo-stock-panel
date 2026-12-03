@@ -88,6 +88,7 @@ datas += [
     (str(ROOT / "backend" / "app" / "plugins" / "fuyao" / "plugin.yaml"), "app/plugins/fuyao"),
     (str(ROOT / "backend" / "app" / "plugins" / "public_cn" / "plugin.yaml"), "app/plugins/public_cn"),
     (str(ROOT / "backend" / "app" / "plugins" / "tdxquant" / "plugin.yaml"), "app/plugins/tdxquant"),
+    (str(ROOT / "backend" / "app" / "plugins" / "tushare" / "plugin.yaml"), "app/plugins/tushare"),
 ]
 hiddenimports += [
     "app.plugins.fuyao.provider",
@@ -97,6 +98,7 @@ hiddenimports += [
     "app.plugins.tdxquant.provider",
     "app.plugins.tdxquant.client",
     "app.plugins.tdxquant.probe",
+    "app.plugins.tushare.credentials",
 ]
 
 # ── 后端源码扩展 (app/custom/*) ──────────────────────────────────────

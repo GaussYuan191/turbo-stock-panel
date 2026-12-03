@@ -38,9 +38,13 @@ def _prices(frame: pl.DataFrame, symbols: list[str], *, raw_index: bool = False)
 
 def read_watchlist_quotes(repo, quote_service, group_id: str | None, freshness: QuoteFreshness) -> dict:
     groups, selected, symbols = watchlist.read_quote_selection(group_id)
-    result = {"groups": groups, "group_id": selected, "quotes": []}
+    return {"groups": groups, "group_id": selected, "quotes": read_symbol_quotes(repo, quote_service, symbols, freshness)}
+
+
+def read_symbol_quotes(repo, quote_service, symbols: list[str], freshness: QuoteFreshness) -> list[dict]:
+    """Get unadjusted quotes for an ordered pool, including symbols outside the watchlist."""
     if not symbols:
-        return result
+        return []
 
     indices = repo.get_index_symbol_set()
     etfs = repo.get_etf_symbol_set()
@@ -83,5 +87,4 @@ def read_watchlist_quotes(repo, quote_service, group_id: str | None, freshness: 
                 "price": price, "change_pct": ratio, "change_amount": change_amount,
                 "quote_freshness": state,
             }
-    result["quotes"] = [rows[symbol] for symbol in symbols]
-    return result
+    return [rows[symbol] for symbol in symbols]

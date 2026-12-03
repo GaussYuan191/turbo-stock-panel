@@ -372,10 +372,10 @@ function CapabilityRoutingSection() {
   )
 }
 
-/** 插件 API Key 配置区块 (嵌入插件详情卡, 不再独立成卡)。
- *  先探后存: 后端用候选 Key 实探一次, 无效不落盘; secrets.json 优先于 .env。 */
+/** 插件凭据配置，secrets.json 优先于环境变量。 */
 export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
   const qc = useQueryClient()
+  const keyLabel = plugin.api_key_label || 'API Key'
   const [keyInput, setKeyInput] = useState('')
   const [revealing, setRevealing] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -388,11 +388,12 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
   }
 
   const save = useMutation({
-    mutationFn: () => api.savePluginKey(plugin.name, keyInput.trim()),
+    mutationFn: () => api.savePluginKey(plugin.name, keyInput.trim(), !plugin.credential_only),
     onSuccess: (data) => {
       invalidate()
       if (data.ok) {
         setKeyInput('')
+        setRevealing(false)
         setSaved(true)
         setTimeout(() => setSaved(false), 2000)
       }
@@ -420,13 +421,14 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
     <div>
       <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
         <KeyRound className="h-3.5 w-3.5 text-secondary" />
-        <h4 className="text-xs font-medium text-foreground">API Key</h4>
+        <h4 className="text-xs font-medium text-foreground">{keyLabel}</h4>
         <span className="break-all font-mono text-[11px] text-secondary">{plugin.api_key_env}</span>
       </div>
 
       <p className="text-xs text-secondary leading-relaxed mb-4">
-        向该数据源官方申请 API Key。
-        Key 保存在本地，验证和取数时发送给该数据源用于认证。环境变量可作为后备配置。
+        {plugin.credential_only
+          ? 'Token 保存在本机。环境变量可作为后备配置。'
+          : `向该数据源官方申请 ${keyLabel}。凭据保存在本地，验证和取数时用于数据源认证。环境变量可作为后备配置。`}
       </p>
 
       {/* 积分计费警示框 (manifest billing/billing_note 声明) */}
@@ -468,7 +470,7 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
         {plugin.available && (
           <button
             onClick={() => clear.mutate()}
-            disabled={clear.isPending}
+            disabled={clear.isPending || save.isPending}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-btn bg-elevated text-secondary hover:text-danger text-xs transition-colors duration-150 ease-smooth disabled:opacity-50 shrink-0"
           >
             <Trash2 className="h-3 w-3" />
@@ -484,9 +486,9 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
       >
         <div className="relative">
           <input
-            aria-label={`${plugin.display_name} API Key`}
+            aria-label={`${plugin.display_name} ${keyLabel}`}
             type={revealing ? 'text' : 'password'}
-            placeholder={plugin.available ? '粘贴新 Key 替换当前' : `粘贴 ${plugin.display_name} API Key`}
+            placeholder={plugin.available ? `粘贴新 ${keyLabel} 替换当前` : `粘贴 ${plugin.display_name} ${keyLabel}`}
             value={keyInput}
             onChange={(e) => { setKeyInput(e.target.value); if (saved) setSaved(false) }}
             autoComplete="off"
@@ -504,11 +506,11 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
         </div>
         <button
           type="submit"
-          disabled={save.isPending || (!keyInput.trim() && !saved)}
+          disabled={save.isPending || clear.isPending || !keyInput.trim()}
           className="w-full h-9 rounded-xl bg-accent text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-accent/90 disabled:opacity-40 transition-all"
         >
           {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : saved ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
-          {save.isPending ? '验证中...' : saved ? '已保存' : '保存并检测'}
+          {save.isPending ? (plugin.credential_only ? '保存中…' : '验证中…') : saved ? '已保存' : plugin.credential_only ? '保存 Token' : '保存并检测'}
         </button>
       </form>
 
@@ -516,7 +518,7 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
       {save.data && !save.data.ok && (
         <div className="mt-3 text-xs text-danger flex items-center gap-1.5">
           <AlertCircle className="h-3 w-3 shrink-0" />
-          {save.data.error || 'Key 无效,未保存'}
+          {save.data.error || '凭据保存失败'}
         </div>
       )}
       {save.isError && (
@@ -815,7 +817,9 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                 {/* 底部: 状态提示 + 操作 */}
                 <div className="mt-2 pt-2 border-t border-border/50 flex items-center justify-between gap-2 min-h-[22px]">
                   <span className="text-[10px] text-muted/50 truncate min-w-0">
-                    {servingCount > 0
+                    {plugin?.credential_only
+                      ? (plugin.available ? '已配置凭据' : '未配置凭据')
+                      : servingCount > 0
                       ? `服务中 ${servingCount} 项能力`
                       : pluginUnavailable
                         ? (plugin?.runtime === 'none' && plugin?.api_key_env
@@ -824,7 +828,15 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                         : ''}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
-                    {pluginUnavailable ? (
+                    {plugin?.credential_only ? (
+                      <button
+                        type="button"
+                        onClick={(event) => { event.stopPropagation(); setSelected(item.name) }}
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent/10 text-accent hover:bg-accent/20"
+                      >
+                        配置 {plugin.api_key_label || 'API Key'}
+                      </button>
+                    ) : pluginUnavailable ? (
                       // 安装/卸载按钮只对"纯依赖型"插件(runtime≠none 且无 api_key_env)显示;
                       // 带 Key 配置的插件不可用时, 卡片本身可点击进详情配 Key(如 TdxQuant 依赖已内置)。
                       plugin?.origin !== 'external' && plugin?.runtime !== 'none' && !plugin?.api_key_env && (
@@ -1038,7 +1050,7 @@ function PluginDetail({ plugin, isActive, matrixCaps, servingSet, refresh }: {
       <ExtensionSlot name="settings.data-sources.detail-actions" context={{ plugin, refresh }} />
 
       {/* 主体: 操作 + Key 配置 (左) | 能力适配表 (右), 布局对齐 TickFlow 详情 */}
-      <div className="mt-5 pt-5 border-t border-border grid grid-cols-1 lg:grid-cols-[1fr_1.15fr] gap-6 items-start">
+      <div className={`mt-5 pt-5 border-t border-border grid grid-cols-1 gap-6 items-start ${plugin.credential_only ? 'max-w-xl' : 'lg:grid-cols-[1fr_1.15fr]'}`}>
         <div className="min-w-0">
           {/* 独立状态行仅用于无 Key 配置区的插件; 有 Key 区时「状态」行已展示, 避免重复 */}
           {!plugin.available && !plugin.api_key_env && (
@@ -1050,13 +1062,13 @@ function PluginDetail({ plugin, isActive, matrixCaps, servingSet, refresh }: {
           {/* API Key 配置 (声明了 api_key_env 的插件) */}
           {plugin.api_key_env && plugin.enabled !== false && (
             <div className={plugin.available ? 'mt-4' : ''}>
-              <PluginKeyConfig plugin={plugin} />
+              <PluginKeyConfig key={plugin.name} plugin={plugin} />
             </div>
           )}
         </div>
 
         {/* 能力适配表: 全部能力 × 该源适配状态 (样式对齐 TickFlow 能力档位表) */}
-        <div className="min-w-0">
+        {!plugin.credential_only && <div className="min-w-0">
           <div className="rounded-lg border border-border/60 bg-elevated/20 divide-y divide-border/50">
             {matrixCaps.map(cap => {
               const Icon = CAP_ICON[cap.id] ?? Database
@@ -1087,7 +1099,7 @@ function PluginDetail({ plugin, isActive, matrixCaps, servingSet, refresh }: {
               )
             })}
           </div>
-        </div>
+        </div>}
       </div>
     </section>
   )

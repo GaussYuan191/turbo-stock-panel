@@ -1,0 +1,12 @@
+name: tushare
+display_name: Tushare Pro
+runtime: none
+check: app.plugins.tushare.credentials:availability
+datasets: []
+credential_only: true
+api_key_env: TUSHARE_TOKEN
+api_key_label: API Token
+description: "在本地保存 Tushare Pro Token。保存时无需联网检测。"
+homepage: https://tushare.pro/
+key_manage_url: https://tushare.pro/user/token
+key_manage_label: 管理 Tushare Token
