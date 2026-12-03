@@ -19,7 +19,8 @@
 
 export const PROJECT_COPYRIGHT = 'Copyright (c) 2026 tick-stock-panel contributors'
 export const PROJECT_LICENSE_NAME = 'MIT'
-export const PROJECT_REPO_URL = 'https://github.com/shy3130/tick-stock-panel'
+export const PROJECT_REPO_URL = 'https://github.com/GaussYuan191/turbo-stock-panel'
+export const PROJECT_RELEASES_URL = `${PROJECT_REPO_URL}/releases`
 
 export const PROJECT_LICENSE_TEXT = `MIT License
 

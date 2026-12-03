@@ -7,7 +7,7 @@ import { ScrollText, ExternalLink, CheckCircle2, Download, RefreshCw, Sparkles, 
 import { useVersion } from '@/lib/useSharedQueries'
 import { useUpdateCheck } from '@/lib/updateCheck'
 import { OssLicenseDialog, LicenseComplianceNotice, TiveloLicenseNotice } from '@/components/OssLicenseDialog'
-import { PROJECT_LICENSE_NAME, PROJECT_REPO_URL } from '@/data/ossLicenses'
+import { PROJECT_LICENSE_NAME, PROJECT_RELEASES_URL, PROJECT_REPO_URL } from '@/data/ossLicenses'
 
 export function SettingsAboutPanel() {
   const { data: versionData } = useVersion()
@@ -118,36 +118,36 @@ export function SettingsAboutPanel() {
           </span>
         </div>
 
-        <div ref={updateRowRef} className="flex scroll-mt-24 items-center justify-between gap-4 py-2">
-          <div className="min-w-0">
+        <div ref={updateRowRef} className="flex scroll-mt-24 flex-wrap items-center justify-between gap-3 py-2">
+          <div className="min-w-0" aria-live="polite">
             <div className="text-sm text-foreground">检查更新</div>
             {updateState === 'found' && updateInfo ? (
-              <div className="mt-0.5 inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
+              <div className="mt-0.5 inline-flex flex-wrap items-center gap-x-1.5 rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
                 <Sparkles className="h-3 w-3" />
                 发现新版本
                 <span className="font-semibold">v{updateInfo.latest.replace(/^v/, '')}</span>
                 <span className="text-accent/60">· 当前 v{versionData?.version?.replace(/^v/, '') ?? '—'}</span>
               </div>
             ) : (
-              <div className="text-[11px] text-muted truncate">
+              <div className="text-[11px] text-muted">
                 {updateState === 'latest'
                   ? `已是最新版本 (v${versionData?.version?.replace(/^v/, '') ?? '—'})`
                   : updateState === 'error'
-                    ? '检查失败 (网络受限?), 可直接前往 Releases'
-                    : '对比 GitHub Releases 最新 Release, 提示新版本'}
+                    ? '暂时无法获取发布信息，可打开发布页查看'
+                    : '检查 GitHub 上是否有新版本'}
               </div>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <a
-              href="https://tsp.shy313.com/"
+              href={PROJECT_RELEASES_URL}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn text-xs
                          bg-elevated text-secondary hover:text-foreground transition-colors"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              官网
+              发布页
             </a>
             {updateState === 'found' && updateInfo && (
               <a
@@ -163,7 +163,7 @@ export function SettingsAboutPanel() {
             )}
             <button
               onClick={checkUpdate}
-              disabled={updateState === 'checking'}
+              disabled={!currentVersion || updateState === 'checking'}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn text-xs
                          bg-elevated text-secondary hover:text-foreground transition-colors
                          disabled:opacity-50"
@@ -175,7 +175,7 @@ export function SettingsAboutPanel() {
               ) : (
                 <RefreshCw className="h-3.5 w-3.5" />
               )}
-              {updateState === 'checking' ? '检查中…' : updateState === 'latest' ? '已检查' : '检查更新'}
+              {updateState === 'checking' ? '检查中…' : '检查更新'}
             </button>
           </div>
         </div>

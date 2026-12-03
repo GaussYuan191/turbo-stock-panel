@@ -2880,6 +2880,11 @@ export interface LabReport {
   }
 }
 
+export interface UpdateInfo {
+  latest: string
+  url: string
+}
+
 // ===== API surface =====
 export const api = {
   health: () => request<{ status: string; version: string; mode: string }>('/health'),
@@ -3579,6 +3584,7 @@ export const api = {
 
   capabilities: () => request<CapabilitiesResponse>('/api/capabilities'),
   version: () => request<{ version: string }>('/api/data/version'),
+  latestVersion: () => request<UpdateInfo>('/api/data/version/latest', { cache: 'no-store', quiet: true }),
   workload: () => request<{ uptime_s: number; groups: Record<string, Record<string, number>>; resources: Record<string, Record<string, number | string>> }>('/api/data/workload'),
   redetectCapabilities: () =>
     request<CapabilitiesResponse>('/api/capabilities/redetect', { method: 'POST' }),

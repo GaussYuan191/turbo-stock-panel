@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PROJECT_REPO_URL } from '@/data/ossLicenses'
 
 // useVersion 仅被 useUpdateCheck hook 使用; 打断 react-query 导入链, 单测只测命令式 API
 vi.mock('@/lib/useSharedQueries', () => ({
@@ -8,7 +9,9 @@ vi.mock('@/lib/useSharedQueries', () => ({
 
 import { checkForUpdate, compareVersion, getUpdateState } from './updateCheck'
 
-const CACHE_KEY = 'update_check_cache'
+const CACHE_KEY = `update_check_cache:${PROJECT_REPO_URL}`
+const LATEST_URL = '/api/data/version/latest'
+const RELEASE_URL = `${PROJECT_REPO_URL}/releases/tag/v0.6.0`
 const DAY = 24 * 60 * 60 * 1000
 
 function seedCache(blob: Record<string, unknown>) {
@@ -19,17 +22,10 @@ function readCacheRaw(): string | null {
   return localStorage.getItem(CACHE_KEY)
 }
 
-/** 模拟 GitHub Releases API 响应 (tag_name 可空以触发 latest.json 兜底) */
 function mockFetchReleases(tagName: string) {
-  return vi.fn(async (url: unknown) => {
-    const u = String(url)
-    if (u.includes('api.github.com')) {
-      return { ok: true, json: async () => ({ tag_name: tagName, html_url: 'https://github.com/r/rel/1' }) }
-    }
-    if (u.includes('latest.json')) {
-      return { ok: true, json: async () => ({ tag: tagName, notes_url: 'https://github.com/r/rel/1' }) }
-    }
-    return { ok: false, json: async () => ({}) }
+  return vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ latest: tagName, url: RELEASE_URL }),
   })
 }
 
@@ -125,7 +121,7 @@ describe('checkForUpdate', () => {
   })
 
   it('API 失败时状态 error 且不落缓存 (下次启动重试)', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })))
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 502 })))
 
     await checkForUpdate('0.3.2')
 
@@ -133,24 +129,32 @@ describe('checkForUpdate', () => {
     expect(readCacheRaw()).toBeNull()
   })
 
-  it('GitHub API 字段为空时回退 latest.json 清单', async () => {
-    const fetchMock = vi.fn(async (url: unknown) => {
-      const u = String(url)
-      if (u.includes('api.github.com')) {
-        return { ok: true, json: async () => ({}) } // tag_name 缺失
-      }
-      if (u.includes('latest.json')) {
-        return { ok: true, json: async () => ({ tag: '1.0.0', notes_url: 'https://github.com/r/notes' }) }
-      }
-      return { ok: false, json: async () => ({}) }
-    })
+  it('旧缓存中的版本和下载地址不会覆盖当前发布源', async () => {
+    localStorage.setItem('update_check_cache', JSON.stringify({
+      current: 'v0.5.0', latest: 'v0.5.0', url: 'https://github.com/old/repo',
+      found: false, checkedAt: Date.now(),
+    }))
+    const fetchMock = mockFetchReleases('v0.6.0')
     vi.stubGlobal('fetch', fetchMock)
 
-    await checkForUpdate('0.3.2')
+    await checkForUpdate('v0.5.0')
 
+    expect(fetchMock).toHaveBeenCalledWith(LATEST_URL, expect.objectContaining({ cache: 'no-store' }))
     expect(getUpdateState().status).toBe('found')
-    expect(getUpdateState().info?.latest).toBe('1.0.0')
-    expect(getUpdateState().info?.url).toBe('https://github.com/r/notes')
+    expect(getUpdateState().info).toEqual({ latest: 'v0.6.0', url: RELEASE_URL })
+  })
+
+  it('静默检查进行中点击按钮，显示检查中并共用请求', async () => {
+    const fetchMock = mockFetchReleases('v0.6.0')
+    vi.stubGlobal('fetch', fetchMock)
+
+    const silentCheck = checkForUpdate('v0.5.0', { force: true, silent: true })
+    void checkForUpdate('v0.5.0', { force: true })
+
+    expect(getUpdateState().status).toBe('checking')
+    await silentCheck
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(getUpdateState().status).toBe('found')
   })
 
   it('版本未知时空操作 (不请求不落缓存)', async () => {

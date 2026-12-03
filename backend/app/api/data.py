@@ -958,6 +958,16 @@ def get_version(request: Request) -> dict:
     return {"version": "v0.0.0"}
 
 
+@router.get("/version/latest")
+async def get_latest_version() -> dict[str, str]:
+    from app.services.app_updates import fetch_latest_release
+
+    release = await fetch_latest_release()
+    if release is None:
+        raise HTTPException(status_code=502, detail="暂时无法获取 GitHub 发布信息")
+    return release
+
+
 @router.post("/refresh-cache")
 def refresh_cache(request: Request) -> dict:
     """重建 Polars 内存缓存 (clear + refresh), 不清数据、不清 alerts。

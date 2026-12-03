@@ -1,27 +1,22 @@
 /**
  * 应用更新检查 — 单例 store (useSyncExternalStore)。
  *
- * 侧栏左下角版本号徽标与 设置→系统 的「检查更新」共用同一状态与网络请求。
- * 静默检查结果按天缓存 localStorage (GitHub 未认证 API 限额 60 次/时):
+ * 侧栏左下角版本号徽标与 设置→关于 的「检查更新」共用同一状态与网络请求。
+ * 静默检查结果按天缓存 localStorage:
  * 同一版本 24h 内只发一次真实请求; 手动检查 (force) 绕过缓存立即刷新。
  * 检查失败不落缓存, 下次启动仍会重试, 但单次会话只静默检查一次。
  * 使用期间每小时静默复检一次 (silent+force): 新版本发布后最长 1 小时亮 NEW;
  * 复检失败不打掉已亮的 found 状态。
  */
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { PROJECT_REPO_URL } from '@/data/ossLicenses'
+import { api, type UpdateInfo } from '@/lib/api'
 import { useVersion } from '@/lib/useSharedQueries'
 
-// 检查更新的目标仓库 (Release 清单来源)
-const UPDATE_REPO = 'GaussYuan191/turbo-stock-panel'
-const CACHE_KEY = 'update_check_cache'
+const CACHE_KEY = `update_check_cache:${PROJECT_REPO_URL}`
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
 export type UpdateStatus = 'idle' | 'checking' | 'latest' | 'found' | 'error'
-
-export interface UpdateInfo {
-  latest: string
-  url: string
-}
 
 interface UpdateState {
   status: UpdateStatus
@@ -97,34 +92,6 @@ function writeCache(blob: CacheBlob): void {
   }
 }
 
-// 优先 api.github.com (官方带 CORS, 浏览器可直连; 未认证限额 60 次/时);
-// latest.json 清单 (release.yml 产物) 作兜底 — API 限流或字段变动时仍可取到版本号。
-async function fetchLatest(): Promise<UpdateInfo> {
-  let latest = ''
-  let url = `https://github.com/${UPDATE_REPO}/releases/latest`
-  const r = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
-    cache: 'no-store',
-  })
-  if (r.ok) {
-    const rel = await r.json()
-    latest = String(rel.tag_name ?? '')
-    url = rel.html_url || url
-  }
-  if (!latest) {
-    const m = await fetch(
-      `https://github.com/${UPDATE_REPO}/releases/latest/download/latest.json`,
-      { cache: 'no-store' },
-    )
-    if (m.ok) {
-      const manifest = await m.json()
-      latest = String(manifest.tag ?? '')
-      url = manifest.notes_url || url
-    }
-  }
-  if (!latest) throw new Error('no release info')
-  return { latest, url }
-}
-
 let inFlight = false
 
 export async function checkForUpdate(
@@ -132,7 +99,11 @@ export async function checkForUpdate(
   opts: { force?: boolean; silent?: boolean } = {},
 ): Promise<void> {
   const cur = current.trim()
-  if (!cur || inFlight) return
+  if (!cur) return
+  if (inFlight) {
+    if (opts.force && !opts.silent && state.status !== 'checking') setState({ status: 'checking' })
+    return
+  }
   if (!opts.force) {
     const c = readCache()
     if (c && c.current === cur && Date.now() - c.checkedAt < CACHE_TTL_MS) {
@@ -148,7 +119,7 @@ export async function checkForUpdate(
   if (!opts.silent) setState({ status: 'checking' })
   const checkedAt = Date.now()
   try {
-    const info = await fetchLatest()
+    const info = await api.latestVersion()
     const found = compareVersion(cur, info.latest) < 0
     setState({ status: found ? 'found' : 'latest', info, checkedAt })
     writeCache({ current: cur, latest: info.latest, url: info.url, found, checkedAt })
