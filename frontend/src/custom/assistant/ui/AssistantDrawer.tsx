@@ -16,7 +16,6 @@ import {
   Bot,
   Database,
   FlaskConical,
-  Gift,
   History,
   Plus,
   Puzzle,
@@ -58,11 +57,6 @@ const EASE_SMOOTH: [number, number, number, number] = [0.16, 1, 0.3, 1]
 const WIDTH_STORAGE_KEY = 'assistant.width.v1'
 const DEFAULT_WIDTH = 720
 const MIN_WIDTH = 480
-
-const MODELFLARE_PROMO_URL = 'https://modelflare.dev/sign-up?partner=CFYSN0AM2APC'
-// 沿用已有的关闭记录，切换赞助内容时也遵循用户选择的隐藏时长。
-const PROMO_DISMISS_KEY = 'assistant.rh_promo.dismissed_at.v1'
-const PROMO_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000
 
 function loadWidth(): number {
   try {
@@ -208,61 +202,6 @@ function DrawerPanel({
   )
 }
 
-/** 助手赞助横幅: 嵌在抽屉标题行中间, 单行跑马灯横向滚动(悬停暂停),
- * 琥珀色高亮(深浅主题各取一档), 可点击跳转邀请链接。
- * 点 X 后一周(7 天)内不再显示 —— 时间戳持久化到 localStorage; DrawerPanel 随抽屉
- * 开合挂载/卸载, 每次点开对话框重新检查是否已到期, 到期后自动恢复。 */
-function AssistantPromoBanner() {
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      const ts = Number(localStorage.getItem(PROMO_DISMISS_KEY))
-      return Number.isFinite(ts) && Date.now() - ts < PROMO_SNOOZE_MS
-    } catch { return false }
-  })
-  if (dismissed) return null
-  const snooze = () => {
-    setDismissed(true)
-    try { localStorage.setItem(PROMO_DISMISS_KEY, String(Date.now())) } catch { /* 存储不可用时仅本次关闭 */ }
-  }
-  // 窗口(overflow-hidden)裁剪滚动内容, 礼包图标与 X 按钮在窗口外, 永不被文字盖住;
-  // 轨道 w-max 按内容撑宽, 份数为偶数时 translateX(-50%) 恰好位移整份文案宽度,
-  // 循环回跳视觉无缝。4 份保证极宽抽屉下窗口内也始终有内容。
-  return (
-    <div className="group flex min-w-0 flex-1 items-center gap-1.5 rounded-btn border border-amber-400/30 bg-amber-400/15 py-1 pl-2 pr-1 dark:border-amber-400/25 dark:bg-amber-400/10">
-      <Gift className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
-      <a
-        href={MODELFLARE_PROMO_URL}
-        target="_blank"
-        rel="noreferrer"
-        title="前往 Modelflare 注册"
-        className="min-w-0 flex-1 overflow-hidden text-[10px] leading-relaxed text-secondary transition-colors hover:text-foreground"
-      >
-        <div className="flex w-max animate-[assistant-promo-marquee_26s_linear_infinite] whitespace-nowrap motion-reduce:animate-none group-hover:[animation-play-state:paused] group-focus-within:[animation-play-state:paused]">
-          {[0, 1, 2, 3].map(index => (
-            <span key={index} aria-hidden={index > 0} className="flex shrink-0 items-center gap-1 pr-8">
-              <strong className="font-medium text-amber-600 dark:text-amber-400">Modelflare</strong>
-              <span>· 单笔充值满 US$20 解锁</span>
-              <strong className="font-medium text-amber-600 dark:text-amber-400">GPT 0.015x</strong>
-              <span>，满 US$50 解锁</span>
-              <strong className="font-medium text-amber-600 dark:text-amber-400">Claude 0.03x</strong>
-              <span>· 指定 OpenAI 分组每日缓存保障 65% / 75% / 85%</span>
-              <span>· 前往注册</span>
-            </span>
-          ))}
-        </div>
-      </a>
-      <button
-        onClick={snooze}
-        title="关闭推广 (一周内不再显示)"
-        aria-label="关闭推广 (一周内不再显示)"
-        className="shrink-0 rounded-btn p-0.5 text-muted transition-colors hover:bg-elevated hover:text-foreground"
-      >
-        <X className="h-3 w-3" />
-      </button>
-    </div>
-  )
-}
-
 function DrawerHeader({
   status,
   sessions,
@@ -289,7 +228,6 @@ function DrawerHeader({
           {status.model}
         </span>
       )}
-      <AssistantPromoBanner />
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         <div className="relative">
           <IconButton title="助手设置" onClick={() => { setSettingsOpen(v => !v); setMenuOpen(false) }} disabled={sending}>
