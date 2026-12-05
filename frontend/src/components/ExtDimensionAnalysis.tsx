@@ -396,7 +396,7 @@ export function ExtDimensionAnalysis({
                   </div>
                 </div>
 
-                <div className="overflow-auto">
+                <div className="table-scroll">
                   <table className="min-w-full text-left text-xs">
                     <thead className="bg-elevated/50 text-[11px] text-muted">
                       <tr>

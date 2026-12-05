@@ -104,7 +104,7 @@ export function SessionSummaryModal({ open, session, onClose, onContinue }: Prop
 
         <div>
           <div className="mb-2 text-xs font-semibold text-foreground">各轮次验证明细</div>
-          <div className="overflow-x-auto rounded-card border border-border">
+          <div className="rounded-card border border-border table-scroll">
             <table className="w-full border-collapse text-left text-xs">
               <thead className="border-b border-border bg-elevated/70 text-secondary">
                 <tr>

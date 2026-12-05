@@ -108,7 +108,7 @@ export default function PortfolioOverview() {
               </div>
             })}
           </div>
-          <div className="overflow-x-auto rounded-card border border-border bg-surface">
+          <div className="rounded-card border border-border bg-surface table-scroll">
             <table className="w-full min-w-[1040px] text-sm">
               <thead className="border-b border-border bg-elevated/40 text-secondary">
                 <tr>{['证券', '趋势研判', '批次数', '登记数量', '加权成本', '最新报价', '浮动盈亏（元）', '浮动收益率', '单日涨跌幅', '单日市值变动（元）', '行情日期'].map(label => (

@@ -75,7 +75,7 @@ export default function BoardLeaders() {
           </button>)}
         </div>
         {!filtered.length && <p className="text-sm text-secondary">当前交易日和筛选条件下暂无符合的连板记录。</p>}
-        {filtered.length > 0 && <div className="overflow-x-auto rounded-card border border-border bg-surface">
+        {filtered.length > 0 && <div className="rounded-card border border-border bg-surface table-scroll">
           <table className="w-full min-w-[570px] text-left text-sm">
             <thead className="bg-elevated/40 text-secondary"><tr>
               {['证券', '梯队高度', '板态', '涨跌幅', '封单量（手）'].map(title =>

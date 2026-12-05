@@ -106,7 +106,7 @@ function Study({ summary }: { summary: Record<string, unknown> }) {
           <Button onClick={() => setPage(Math.floor(winnerIndex / 25))}>查看选中候选</Button>
         )}
       </div>
-      <div className="relative max-w-full overflow-x-auto rounded-btn border border-border">
+      <div className="relative max-w-full rounded-btn border border-border table-scroll">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">当前窗口的训练候选结果</caption>
           <thead className="bg-base text-secondary">

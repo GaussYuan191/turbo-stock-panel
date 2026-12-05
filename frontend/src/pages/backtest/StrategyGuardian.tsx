@@ -356,7 +356,7 @@ export function StrategyGuardian() {
           hint="挖掘发布的策略会在发布时自动建立守护基线; 也可以在上方手动把任意策略加入守护。守护会在每天收盘数据更新后, 用基线之后的新数据自动复验, 退化时告警、严重时标记退役。"
         />
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border bg-surface">
+        <div className="rounded-card border border-border bg-surface table-scroll">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-border text-secondary">

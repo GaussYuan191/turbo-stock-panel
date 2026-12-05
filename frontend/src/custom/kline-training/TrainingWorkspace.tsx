@@ -1103,7 +1103,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
           </div>
 
           {logExpanded && (
-            <div className="max-h-40 overflow-y-auto border-t border-border pt-2">
+            <div className="max-h-40 border-t border-border pt-2 table-scroll">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-border text-secondary">

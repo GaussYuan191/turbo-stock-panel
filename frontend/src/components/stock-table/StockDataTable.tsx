@@ -5,11 +5,11 @@
  * 不内置任何业务逻辑：单元格内容（含 symbol 列交互、操作列、ext 列）由调用方通过
  * renderCell / renderExtraCol 注入。这样两个页面的特有交互得以保留，同时表头能力一致。
  */
-import { cloneElement, isValidElement, useEffect, useRef, type ReactElement, type ReactNode } from 'react'
+import { cloneElement, isValidElement, useCallback, useEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import type { ColumnConfig } from '@/lib/list-columns'
 import { UNSORTABLE_KEYS } from '@/lib/stock-table'
-import { VIRTUAL_LIST_THRESHOLD, useParentScroll } from '@/components/virtual-list/useParentScroll'
+import { VIRTUAL_LIST_THRESHOLD } from '@/components/virtual-list/useParentScroll'
 import type { SortState } from './useTableSort'
 
 export type { SortState }
@@ -23,8 +23,6 @@ export interface StockDataTableProps {
   rowKey?: (r: any) => string | number
   /** 行 className（默认含 hover） */
   rowClassName?: (r: any) => string
-  /** 表头是否 sticky（自选页需要，策略页不需要） */
-  headerSticky?: boolean
   /** 最小表格宽度，默认按列数计算 */
   minWidth?: number
   /** 排序：外部受控时传入（含当前 sort 与 toggle）；不传则表头不可排序 */
@@ -59,7 +57,6 @@ export function StockDataTable({
   columns, rows, renderCell,
   rowKey = (r: any) => r.symbol,
   rowClassName = () => 'border-t border-border hover:bg-elevated/50',
-  headerSticky = false,
   minWidth,
   sort,
   onSortToggle,
@@ -68,28 +65,27 @@ export function StockDataTable({
   extraHeader,
   renderHeaderContent,
   onVisibleRowsChange,
-  className = 'rounded-card border border-border overflow-x-auto',
+  className = 'rounded-card border border-border',
 }: StockDataTableProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const visibleColumns = columns.filter(c => c.visible)
   const computedMinWidth = minWidth ?? Math.max(900, visibleColumns.length * 110)
   const virtualized = rows.length > VIRTUAL_LIST_THRESHOLD
-  const { getScrollElement, scrollMargin } = useParentScroll(containerRef, virtualized)
+  const getScrollElement = useCallback(() => containerRef.current, [])
   const rowVirtualizer = useVirtualizer({
     count: virtualized ? rows.length : 0,
     getScrollElement,
     estimateSize: () => 56,
     getItemKey: index => rowKey(rows[index]),
     overscan: 10,
-    scrollMargin,
   })
   const virtualRows = virtualized ? rowVirtualizer.getVirtualItems() : []
   const totalSize = virtualized ? rowVirtualizer.getTotalSize() : 0
   const firstVirtualRow = virtualRows[0]
   const lastVirtualRow = virtualRows[virtualRows.length - 1]
-  const topPadding = firstVirtualRow ? firstVirtualRow.start - scrollMargin : 0
+  const topPadding = firstVirtualRow?.start ?? 0
   const bottomPadding = lastVirtualRow
-    ? totalSize - (lastVirtualRow.end - scrollMargin)
+    ? totalSize - lastVirtualRow.end
     : totalSize
   const columnCount = visibleColumns.length + (renderExtraCol || extraHeader ? 1 : 0)
 
@@ -111,10 +107,6 @@ export function StockDataTable({
     return true
   }
 
-  const theadClass = headerSticky
-    ? 'sticky top-0 z-10 bg-surface after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-border'
-    : 'bg-elevated'
-
   const renderRow = (r: any, virtualRow?: VirtualItem) => (
     <tr
       key={rowKey(r)}
@@ -134,9 +126,9 @@ export function StockDataTable({
   )
 
   return (
-    <div ref={containerRef} className={className}>
+    <div ref={containerRef} className={`table-scroll ${className}`}>
       <table className="w-full text-sm" style={{ minWidth: computedMinWidth }}>
-        <thead className={theadClass}>
+        <thead>
           <tr className="text-left text-secondary">
             {visibleColumns.map(col => {
               const sortable = isColSortable(col)

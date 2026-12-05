@@ -820,24 +820,26 @@ function CandidateCompareCard({ paper }: { paper: PaperCompareStats }) {
         )}
       </div>
       {sel ? (
-        <table className="mt-2 w-full text-[11px]">
-          <thead>
-            <tr className="text-muted">
-              <th className="py-0.5 text-left font-normal">指标</th>
-              <th className="py-0.5 text-right font-normal">模拟盘</th>
-              <th className="max-w-0 truncate py-0.5 text-right font-normal" title={sel.name}>{sel.name} (回测)</th>
-            </tr>
-          </thead>
-          <tbody className="font-mono">
-            {rows.map(([label, p, c]) => (
-              <tr key={label} className="border-t border-border/40">
-                <td className="py-1 font-sans text-muted">{label}</td>
-                <td className="py-1 text-right text-secondary">{p}</td>
-                <td className="py-1 text-right text-secondary">{c}</td>
+        <div className="table-scroll mt-2">
+          <table className="w-full text-[11px]">
+            <thead>
+              <tr className="text-muted">
+                <th className="py-0.5 text-left font-normal">指标</th>
+                <th className="py-0.5 text-right font-normal">模拟盘</th>
+                <th className="max-w-0 truncate py-0.5 text-right font-normal" title={sel.name}>{sel.name} (回测)</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="font-mono">
+              {rows.map(([label, p, c]) => (
+                <tr key={label} className="border-t border-border/40">
+                  <td className="py-1 font-sans text-muted">{label}</td>
+                  <td className="py-1 text-right text-secondary">{p}</td>
+                  <td className="py-1 text-right text-secondary">{c}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <div className="mt-2 text-[11px] leading-relaxed text-muted">
           在策略页保存回测候选后, 可与模拟盘同口径对比 (累计/年化/回撤/胜率等)。
@@ -1661,7 +1663,7 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                   {rows.some(r => r.estimating) ? '总资产 / 收益为盘中实时估算 · 其余截至最近结算日' : '数据截至最近结算日'}
                 </span>
               </div>
-              <div className="mt-2 overflow-x-auto">
+              <div className="mt-2 table-scroll">
                 <table className="w-full min-w-[1100px] text-xs">
                   <thead>
                     <tr className="border-b border-border text-left text-[10px] text-muted">
@@ -2279,39 +2281,41 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
               {holdings.length === 0 ? (
                 <div className="py-8 text-center text-xs text-muted">暂无持仓 — 右侧下单或等自动跟单触发</div>
               ) : (
-                <table className="mt-2 w-full text-xs">
-                  <thead className="sticky top-0 bg-surface">
-                    <tr className="text-left text-[10px] text-muted">
-                      <th className="py-1.5 font-normal">代码</th>
-                      <th className="py-1.5 text-right font-normal">数量</th>
-                      <th className="py-1.5 text-right font-normal">可卖(T+1)</th>
-                      <th className="py-1.5 text-right font-normal">成本</th>
-                      <th className="py-1.5 text-right font-normal">现价</th>
-                      <th className="py-1.5 text-right font-normal">市值</th>
-                      <th className="py-1.5 text-right font-normal">盈亏</th>
-                    </tr>
-                  </thead>
-                  <tbody className="font-mono">
-                    {holdings.map(h => (
-                      <tr key={h.symbol} className="border-t border-border/50 transition-colors hover:bg-elevated/40">
-                        <td className="py-1.5 font-sans">
-                          {h.symbol}
-                          {symbolNames[h.symbol] && (
-                            <span className="ml-1.5 text-[10px] text-muted">{symbolNames[h.symbol]}</span>
-                          )}
-                        </td>
-                        <td className="py-1.5 text-right">{h.qty}</td>
-                        <td className="py-1.5 text-right text-muted">{h.available_qty}</td>
-                        <td className="py-1.5 text-right">{fmtMoney(h.avg_cost, 3)}</td>
-                        <td className="py-1.5 text-right">{fmtMoney(h.last_price, 3)}</td>
-                        <td className="py-1.5 text-right">{fmtMoney(h.market_value, 0)}</td>
-                        <td className={cn('py-1.5 text-right', priceColorClass(h.pnl))}>
-                          {(h.pnl >= 0 ? '+' : '') + fmtMoney(h.pnl, 0)} ({fmtPct(h.pnl_pct / 100)})
-                        </td>
+                <div className="table-scroll mt-2">
+                  <table className="w-full text-xs">
+                    <thead className="sticky top-0 bg-surface">
+                      <tr className="text-left text-[10px] text-muted">
+                        <th className="py-1.5 font-normal">代码</th>
+                        <th className="py-1.5 text-right font-normal">数量</th>
+                        <th className="py-1.5 text-right font-normal">可卖(T+1)</th>
+                        <th className="py-1.5 text-right font-normal">成本</th>
+                        <th className="py-1.5 text-right font-normal">现价</th>
+                        <th className="py-1.5 text-right font-normal">市值</th>
+                        <th className="py-1.5 text-right font-normal">盈亏</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="font-mono">
+                      {holdings.map(h => (
+                        <tr key={h.symbol} className="border-t border-border/50 transition-colors hover:bg-elevated/40">
+                          <td className="py-1.5 font-sans">
+                            {h.symbol}
+                            {symbolNames[h.symbol] && (
+                              <span className="ml-1.5 text-[10px] text-muted">{symbolNames[h.symbol]}</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 text-right">{h.qty}</td>
+                          <td className="py-1.5 text-right text-muted">{h.available_qty}</td>
+                          <td className="py-1.5 text-right">{fmtMoney(h.avg_cost, 3)}</td>
+                          <td className="py-1.5 text-right">{fmtMoney(h.last_price, 3)}</td>
+                          <td className="py-1.5 text-right">{fmtMoney(h.market_value, 0)}</td>
+                          <td className={cn('py-1.5 text-right', priceColorClass(h.pnl))}>
+                            {(h.pnl >= 0 ? '+' : '') + fmtMoney(h.pnl, 0)} ({fmtPct(h.pnl_pct / 100)})
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
 
@@ -2430,7 +2434,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                   ))}
                 </div>
               ) : (
-                <div className="mt-2">
+                <div className="mt-2 table-scroll">
                   {rounds.length === 0 ? (
                     <div className="py-6 text-center text-xs text-muted">暂无完整回合 — FIFO 配对买卖后在此展示每笔回合的盈亏明细</div>
                   ) : (

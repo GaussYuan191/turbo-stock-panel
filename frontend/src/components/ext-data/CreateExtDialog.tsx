@@ -885,7 +885,7 @@ export function CreateExtDialog({ onClose }: { onClose: () => void }) {
                     )}
                   </div>
                   {previewColumns.length > 0 && (
-                    <div className="overflow-x-auto rounded-md border border-border/40">
+                    <div className="rounded-md border border-border/40 table-scroll">
                       <table className="min-w-full text-left text-[10px]">
                         <thead className="bg-elevated/50 text-muted">
                           <tr>

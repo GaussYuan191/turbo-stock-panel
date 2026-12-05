@@ -88,7 +88,7 @@ function EarningsPanel({ symbol, enabled }: { symbol: string; enabled: boolean }
           {forecast && <p className="mt-1 text-xs text-secondary">{forecast.period} · {forecast.notice_date} 公告{forecast.type && ` · ${forecast.type}`}</p>}
         </div>
       </div>
-      {readout.history.length > 0 && <div className="overflow-x-auto">
+      {readout.history.length > 0 && <div className="table-scroll">
         <table className="w-full min-w-[650px] text-xs">
           {heads(['报告期', '正式披露', '反应日', '当日涨跌', '实际归母净利与业绩预告'])}
           <tbody>{readout.history.map(row => {
@@ -142,7 +142,7 @@ function EventPanel({ symbol, enabled }: { symbol: string; enabled: boolean }) {
         <ul className="space-y-1">{study.upcoming.map(row => <li key={row.date}>{row.date} · {row.labels.join('、')} {row.details.join('、')}</li>)}</ul>
       </div>}
       {study.events.length ? <>
-        <div className="overflow-x-auto">
+        <div className="table-scroll">
           <table className="w-full min-w-[685px] text-xs">
             {heads([dateColumn, '事件 / 反应日', ...HORIZONS.map(([, label]) => label)])}
             <tbody>{study.events.slice(visiblePage * 12, visiblePage * 12 + 12).map(item => (
@@ -166,7 +166,7 @@ function EventPanel({ symbol, enabled }: { symbol: string; enabled: boolean }) {
           <button type="button" className={BUTTON} disabled={visiblePage === 0} onClick={() => setPage(visiblePage - 1)}>上一页</button>
           <button type="button" className={BUTTON} disabled={visiblePage + 1 >= pages} onClick={() => setPage(visiblePage + 1)}>下一页</button>
         </div>}
-        <div className="overflow-x-auto">
+        <div className="table-scroll">
           <table className="w-full min-w-[620px] text-xs">
             {heads(['分组', ...HORIZONS.map(([, label]) => label)])}
             <tbody>{study.summary.map(row => <tr key={row.label} className={rowStyle}>

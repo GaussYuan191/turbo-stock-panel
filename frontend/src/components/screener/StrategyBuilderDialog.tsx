@@ -663,7 +663,7 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
                       迭代证据（共 {iterateRounds.length} 轮，草稿已保存为 {iterateDraftId}）
                     </div>
                     <div className="text-[10px] text-muted/50">每轮指标为该轮「改动前」基准回测；末行「最终版回测」为最终代码回测结果</div>
-                    <div className="overflow-x-auto">
+                    <div className="table-scroll">
                       <table className="w-full text-[10px]">
                         <thead className="whitespace-nowrap">
                           <tr className="text-muted/50">

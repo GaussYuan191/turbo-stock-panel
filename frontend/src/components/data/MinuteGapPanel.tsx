@@ -157,8 +157,8 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload }: {
               没有匹配的缺口记录，请尝试其他代码或日期。
             </div>
           ) : (
-          <div className="minute-gap-list rounded-card border border-border/60">
-            <div aria-hidden="true" className="minute-gap-columns rounded-t-card border-b border-border bg-base/50 px-3 py-2 text-[10px] font-medium text-muted">
+          <div className="minute-gap-list table-scroll rounded-card border border-border/60">
+            <div aria-hidden="true" className="minute-gap-columns table-sticky-header rounded-t-card border-b border-border px-3 py-2 text-[10px] font-medium text-muted">
               <span>代码</span><span>日期</span>
               <span className="text-right">实有 / 应有</span><span className="text-right">缺失</span>
               <span>数据范围</span><span className="text-right">操作</span>

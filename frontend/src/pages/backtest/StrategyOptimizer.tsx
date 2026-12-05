@@ -322,7 +322,7 @@ export function StrategyOptimizer() {
             </div>
 
             {/* ── 排名表 ── */}
-            <div className="overflow-x-auto">
+            <div className="table-scroll">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-border text-secondary">

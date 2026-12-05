@@ -46,6 +46,25 @@ html.dark {
 /* 价格 / 数字一律等宽 */
 .scrollbar-gutter-stable { scrollbar-gutter: stable; }
 
+/* Keep both axes in the same scroll container so headings stay aligned with data. */
+@layer components {
+  .table-scroll {
+    max-height: 32rem;
+    max-height: min(32rem, 65dvh);
+    min-width: 0;
+    overflow: auto;
+  }
+
+  .table-scroll > table > thead,
+  .table-scroll .table-sticky-header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background-color: hsl(var(--elevated));
+    box-shadow: inset 0 -1px hsl(var(--border));
+  }
+}
+
 /* 全局滚动条 */
 * {
   scrollbar-width: thin;

@@ -9,7 +9,7 @@ import { Change, changeColor, Empty, Metric, num, Section, Widget, yuan } from '
 const WINDOWS = [1, 5, 20, 60, 250] as const
 
 function TrendTable({ rows }: { rows: IndexReading[] }) {
-  return <div className="overflow-x-auto">
+  return <div className="table-scroll">
     <table className="w-full whitespace-nowrap text-right text-xs">
       <thead className="text-muted">
         <tr>{['指数', '收盘', '当日', '5 日', '20 日', '60 日', '250 日', '年初至今', '距 250 日高点', '20 / 60 / 250 日线']

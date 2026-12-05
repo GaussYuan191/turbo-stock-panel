@@ -76,7 +76,7 @@ export function BacktestEvidencePanel({ evidence }: { evidence?: BacktestEvidenc
             <ul className="space-y-1 text-warning">{lookahead.checks.filter(check => check.status === 'error').map((check, i) => <li key={i}>{check.cutoff} · {CHECK_LABELS[check.kind] ?? check.kind} · {check.error}</li>)}</ul>
           )}
           {examples.length > 0 && (
-            <div className="overflow-x-auto">
+            <div className="table-scroll">
               <table className="w-full whitespace-nowrap text-left text-xs">
                 <caption className="pb-2 text-left text-muted">差异示例（最多展示 15 条，完整抽样记录见导出报告）</caption>
                 <thead><tr className="border-b border-border text-muted">{['历史时间 / 标的', '字段', '原值 → 重算值', '检查截点'].map(label => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr></thead>

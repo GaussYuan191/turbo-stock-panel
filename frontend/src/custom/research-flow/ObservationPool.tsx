@@ -150,7 +150,7 @@ export default function ObservationPool() {
         ) : watchlist.data && rows.length === 0 ? (
           <p className="text-sm text-secondary">{members.length ? '当前分组或搜索条件下暂无标的。' : '观察池为空，可导入自选开始观察。'}</p>
         ) : rows.length > 0 && (
-          <div className="overflow-x-auto rounded-card border border-border bg-surface">
+          <div className="rounded-card border border-border bg-surface table-scroll">
             <table className="w-full min-w-[830px] text-sm">
               <thead className="border-b border-border bg-elevated/40 text-secondary">
                 <tr>{['证券', '分类与赛道', '分组', '趋势状态', '日线覆盖', '评分时点', '原始报价', '涨跌幅', '行情日期'].map(label => (

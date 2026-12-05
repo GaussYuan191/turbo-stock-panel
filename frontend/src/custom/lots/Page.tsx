@@ -146,7 +146,7 @@ export function Lots() {
             </div>
           ) : (
             <div className="overflow-hidden rounded-xl border border-border bg-surface/40 shadow-sm">
-              <div className="overflow-x-auto">
+              <div className="table-scroll">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-border/60 bg-surface/60 text-[10px] uppercase tracking-wide text-muted">

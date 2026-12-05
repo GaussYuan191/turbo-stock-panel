@@ -372,41 +372,43 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
               </span>
             </div>
 
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="text-muted">
-                  <th className="w-8 py-1 font-normal" />
-                  <th className="py-1 text-left font-normal">导入类别</th>
-                  <th className="py-1 text-right font-normal">条目</th>
-                  <th className="py-1 text-right font-normal">冲突</th>
-                </tr>
-              </thead>
-              <tbody>
-                {inspect.categories.map((c) => (
-                  <tr key={c.key} className="border-t border-border/60">
-                    <td className="py-1.5">
-                      <input
-                        type="checkbox"
-                        checked={importSel.has(c.key)}
-                        onChange={() => setImportSel((s) => toggleSet(s, c.key))}
-                        className="rounded border-border"
-                        aria-label={`导入 ${c.label}`}
-                      />
-                    </td>
-                    <td className="py-1.5 text-foreground">
-                      {c.key === 'secrets' && <ShieldAlert className="mr-1 inline h-3 w-3 text-warning" />}
-                      {c.label}
-                    </td>
-                    <td className="py-1.5 text-right text-secondary">{c.count}</td>
-                    <td className="py-1.5 text-right">
-                      {c.conflicts > 0
-                        ? <span className="rounded-full bg-warning/10 px-1.5 py-px text-warning">{c.conflicts}</span>
-                        : <span className="text-muted">—</span>}
-                    </td>
+            <div className="table-scroll">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-muted">
+                    <th className="w-8 py-1 font-normal" />
+                    <th className="py-1 text-left font-normal">导入类别</th>
+                    <th className="py-1 text-right font-normal">条目</th>
+                    <th className="py-1 text-right font-normal">冲突</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {inspect.categories.map((c) => (
+                    <tr key={c.key} className="border-t border-border/60">
+                      <td className="py-1.5">
+                        <input
+                          type="checkbox"
+                          checked={importSel.has(c.key)}
+                          onChange={() => setImportSel((s) => toggleSet(s, c.key))}
+                          className="rounded border-border"
+                          aria-label={`导入 ${c.label}`}
+                        />
+                      </td>
+                      <td className="py-1.5 text-foreground">
+                        {c.key === 'secrets' && <ShieldAlert className="mr-1 inline h-3 w-3 text-warning" />}
+                        {c.label}
+                      </td>
+                      <td className="py-1.5 text-right text-secondary">{c.count}</td>
+                      <td className="py-1.5 text-right">
+                        {c.conflicts > 0
+                          ? <span className="rounded-full bg-warning/10 px-1.5 py-px text-warning">{c.conflicts}</span>
+                          : <span className="text-muted">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
             {inspect.conflict_files > 0 && (
               <div className="flex items-center justify-between gap-4 rounded-btn bg-elevated/70 px-2.5 py-2">
@@ -458,30 +460,32 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
               <CheckCircle2 className={`h-4 w-4 ${applyResult.categories.some((c) => c.failed.length > 0) ? 'text-warning' : 'text-accent'}`} />
               导入结果
             </div>
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="text-muted">
-                  <th className="py-1 text-left font-normal">类别</th>
-                  <th className="py-1 text-right font-normal">成功</th>
-                  <th className="py-1 text-right font-normal">跳过冲突</th>
-                  <th className="py-1 text-right font-normal">失败</th>
-                </tr>
-              </thead>
-              <tbody>
-                {applyResult.categories.map((c) => (
-                  <tr key={c.key} className="border-t border-border/60">
-                    <td className="py-1.5 text-foreground">{c.label}</td>
-                    <td className="py-1.5 text-right text-secondary">{c.imported}</td>
-                    <td className="py-1.5 text-right text-muted">{c.skipped_conflict || '—'}</td>
-                    <td className="py-1.5 text-right">
-                      {c.failed.length > 0
-                        ? <span className="rounded-full bg-danger/10 px-1.5 py-px text-danger">{c.failed.length}</span>
-                        : <span className="text-muted">—</span>}
-                    </td>
+            <div className="table-scroll">
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-muted">
+                    <th className="py-1 text-left font-normal">类别</th>
+                    <th className="py-1 text-right font-normal">成功</th>
+                    <th className="py-1 text-right font-normal">跳过冲突</th>
+                    <th className="py-1 text-right font-normal">失败</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {applyResult.categories.map((c) => (
+                    <tr key={c.key} className="border-t border-border/60">
+                      <td className="py-1.5 text-foreground">{c.label}</td>
+                      <td className="py-1.5 text-right text-secondary">{c.imported}</td>
+                      <td className="py-1.5 text-right text-muted">{c.skipped_conflict || '—'}</td>
+                      <td className="py-1.5 text-right">
+                        {c.failed.length > 0
+                          ? <span className="rounded-full bg-danger/10 px-1.5 py-px text-danger">{c.failed.length}</span>
+                          : <span className="text-muted">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             {applyResult.categories.some((c) => c.failed.length > 0) && (
               <div className="space-y-1">
                 {applyResult.categories.flatMap((c) =>

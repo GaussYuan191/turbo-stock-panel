@@ -92,7 +92,7 @@ export function DataIntegrityPanel({ hasCap, isRunning, job, defaultAssets, onSt
         {report.no_data_assets.length > 0 && <p className="px-4 py-2 text-xs text-muted">
           {report.no_data_assets.map(a => ASSETS.find(x => x.id === a)?.label).join('、')}暂无历史日K，可先在数据页同步。
         </p>}
-        {!!report.issues.length && <div className="max-h-72 overflow-auto">
+        {!!report.issues.length && <div className="max-h-72 table-scroll">
           <table className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-surface text-muted"><tr>
               <th className="px-4 py-2 font-normal">日期 / 资产</th>

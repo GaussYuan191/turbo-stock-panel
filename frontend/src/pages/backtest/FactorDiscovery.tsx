@@ -726,7 +726,7 @@ function BatchDiscovery({
                 </div>
               )}
             </div>
-            <div className="overflow-x-auto">
+            <div className="table-scroll">
               <table className="w-full min-w-[820px] text-xs">
                 <thead className="sticky top-0 bg-elevated text-left text-[11px] text-secondary">
                   <tr>

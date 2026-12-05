@@ -67,7 +67,7 @@ export default function TrendEvents() {
         {source.isError && <p role="alert" className="mb-3 text-sm text-danger">趋势事件读取失败，可刷新重试。</p>}
         {source.isPending && <p role="status" className="text-sm text-secondary">正在读取趋势事件…</p>}
         {source.data && !visible.length && <p className="text-sm text-secondary">当前筛选条件下暂无事件。</p>}
-        {visible.length > 0 && <div className="overflow-x-auto rounded-card border border-border bg-surface">
+        {visible.length > 0 && <div className="rounded-card border border-border bg-surface table-scroll">
           <table className="w-full min-w-[860px] text-left text-sm">
             <thead className="bg-elevated/40 text-secondary"><tr>
               {['触发日', '证券', '触发条件', '触发价', '阈值', '触发后涨跌', showArchive ? '归档时状态' : '当前状态', '对照日'].map(title =>

@@ -956,7 +956,7 @@ export function Regime() {
             />
           )}
         </div>
-        <div className="mt-2 overflow-x-auto">
+        <div className="mt-2 table-scroll">
           <table className="w-full min-w-[560px] text-left text-[12px]">
             <thead>
               <tr className="border-b border-border text-[12px] text-muted">

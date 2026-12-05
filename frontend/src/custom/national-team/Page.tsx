@@ -173,7 +173,7 @@ export function NationalTeam() {
         {holdings.isError && <QueryStatus retry={() => void holdings.refetch()}>基金报告加载失败。</QueryStatus>}
         {holdings.data?.incomplete && <QueryStatus>部分基金的报告档案暂不可用。</QueryStatus>}
         {holdings.data && !disclosed.length && <QueryStatus>所选日期范围内暂无样本 ETF 披露记录。</QueryStatus>}
-        {disclosed.length > 0 && <div className="overflow-x-auto">
+        {disclosed.length > 0 && <div className="table-scroll">
           <table className="w-full min-w-[400px] text-left text-sm">
             <thead className="bg-elevated text-xs text-muted">
               <tr>

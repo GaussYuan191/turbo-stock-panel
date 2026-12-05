@@ -271,8 +271,8 @@ export function PositionPoliciesPanel() {
                   暂无参数 — 规则里的固定数字建议提成参数, 方便回测时调优。
                 </div>
               ) : (
-                <div className="space-y-1.5">
-                  <div className="grid grid-cols-[1fr_1.2fr_4.5rem_5rem_1.75rem] gap-1.5 px-0.5 text-[10px] text-muted">
+                <div className="table-scroll max-h-64 space-y-1.5">
+                  <div className="table-sticky-header grid min-w-[22rem] grid-cols-[1fr_1.2fr_4.5rem_5rem_1.75rem] gap-1.5 px-0.5 py-1 text-[10px] text-muted">
                     <span>标识 (代码里引用)</span>
                     <span>显示名称</span>
                     <span>类型</span>
@@ -280,7 +280,7 @@ export function PositionPoliciesPanel() {
                     <span />
                   </div>
                   {editor.params.map((pd, i) => (
-                    <div key={i} className="grid grid-cols-[1fr_1.2fr_4.5rem_5rem_1.75rem] items-center gap-1.5">
+                    <div key={i} className="grid min-w-[22rem] grid-cols-[1fr_1.2fr_4.5rem_5rem_1.75rem] items-center gap-1.5">
                       <input
                         className={INPUT_CLS}
                         placeholder="window"

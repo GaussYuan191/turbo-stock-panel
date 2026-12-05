@@ -738,7 +738,7 @@ function ConceptFocus({ stat, onStockClick, activeSymbol }: { stat: ConceptStat 
         <ScoreExplain stock={topLeaders[0]} />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="min-h-0 flex-1 table-scroll max-h-none">
         <table className="min-w-full text-left text-xs">
           <thead className="bg-elevated/60 text-[11px] text-muted">
             <tr>

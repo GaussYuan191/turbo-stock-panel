@@ -173,15 +173,15 @@ export function EmotionScoreConfigDialog({ onClose }: { onClose: () => void }) {
                         />
                       </span>
                     </div>
-                    <div className="px-3 py-2">
-                      <div className="grid grid-cols-[1fr_54px_64px_64px] items-center gap-2 pb-1 text-[10px] text-muted">
+                    <div className="table-scroll max-h-64 px-3 py-2">
+                      <div className="table-sticky-header grid min-w-[15rem] grid-cols-[1fr_54px_64px_64px] items-center gap-2 py-1 text-[10px] text-muted">
                         <span>指标</span>
                         <span className="text-right">权重</span>
                         <span className="text-right">归一化下限</span>
                         <span className="text-right">归一化上限</span>
                       </div>
                       {dim.terms.map(term => (
-                        <div key={term.key} className="grid grid-cols-[1fr_54px_64px_64px] items-center gap-2 py-0.5">
+                        <div key={term.key} className="grid min-w-[15rem] grid-cols-[1fr_54px_64px_64px] items-center gap-2 py-0.5">
                           <span className="truncate text-[11px] text-secondary" title={`${term.label}${term.unit ? ` (${term.unit})` : ''}`}>
                             {term.label}
                             {term.unit && <span className="ml-1 text-[10px] text-muted/70">{term.unit}</span>}

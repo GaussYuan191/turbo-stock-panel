@@ -323,7 +323,7 @@ function RunStatus({ run, progress, error, reconnecting }: { run: MiningRun | nu
 function FactorTable({ result }: { result: MiningResult }) {
   return (
     <div className="min-w-[760px]">
-      <div className="grid grid-cols-[minmax(160px,1.5fr)_58px_repeat(7,minmax(72px,1fr))_minmax(130px,1.3fr)] border-b border-border bg-base/50 px-2 py-1.5 text-[9px] font-medium text-muted">
+      <div className="table-sticky-header grid grid-cols-[minmax(160px,1.5fr)_58px_repeat(7,minmax(72px,1fr))_minmax(130px,1.3fr)] border-b border-border px-2 py-1.5 text-[9px] font-medium text-muted">
         <span>因子</span><span>方向</span><span>评分</span><span>IC</span><span>IR</span><span>覆盖</span><span>换手</span><span>价差</span><span>Sharpe</span><span>状态</span>
       </div>
       {result.factors.map(row => (
@@ -797,7 +797,7 @@ export function MiningWorkbench() {
 
             <section className="border-b border-border">
               <div className="flex items-center justify-between px-3 py-2"><h2 className="text-xs font-semibold text-foreground">因子排名</h2><span className="text-[9px] text-muted">{result.methodology_version}</span></div>
-              <div className="overflow-x-auto border-t border-border"><FactorTable result={result} /></div>
+              <div className="table-scroll border-t border-border"><FactorTable result={result} /></div>
             </section>
 
             <div className="grid grid-cols-1 border-b border-border 2xl:grid-cols-2">

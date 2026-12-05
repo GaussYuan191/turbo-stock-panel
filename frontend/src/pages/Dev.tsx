@@ -128,7 +128,7 @@ function MinuteProbePanel() {
       )}
 
       {results.length > 0 && (
-        <div className="overflow-hidden rounded-btn border border-border">
+        <div className="rounded-btn border border-border table-scroll">
           <table className="w-full text-sm">
             <thead className="bg-elevated text-xs text-muted">
               <tr>

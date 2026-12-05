@@ -99,7 +99,9 @@ it('wide tables (>4 cols) use auto layout, nowrap cells and horizontal scroll', 
     '| 1 | 金健米业 600127.SH | 7.72 | +1.05% | 3.66% | 82 |',
   )
   // 宽表: 按内容取宽 + 可横向滚动, 单元格不折行(标的/代码不再断行)
-  expect(html).toContain('overflow-x-auto')
+  const host = document.createElement('div')
+  host.innerHTML = html
+  expect(host.querySelector('.table-scroll > table > thead th')?.textContent).toBe('#')
   expect(html).toContain('table-auto')
   expect(html).toContain('whitespace-nowrap')
   expect(html).not.toContain('table-fixed')

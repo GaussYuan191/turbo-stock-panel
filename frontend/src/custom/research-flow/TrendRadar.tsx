@@ -70,7 +70,7 @@ export default function TrendRadar() {
         {workbench.isError && <p role="alert" className="mb-3 text-sm text-danger">趋势数据读取失败，可刷新重试。</p>}
         {workbench.isPending && <p role="status" className="text-sm text-secondary">正在计算趋势评分…</p>}
         {workbench.data && !rows.length && <p className="text-sm text-secondary">当前筛选条件下暂无标的。</p>}
-        {rows.length > 0 && <div className="overflow-x-auto rounded-card border border-border bg-surface">
+        {rows.length > 0 && <div className="rounded-card border border-border bg-surface table-scroll">
           <table className="w-full min-w-[840px] text-left text-sm">
             <thead className="bg-elevated/40 text-secondary"><tr>
               {['证券', '趋势状态', '评分', '5 日变化', '20 日变化', '20 日超额', '近期评分轨迹', '评分日 / 覆盖'].map(title =>

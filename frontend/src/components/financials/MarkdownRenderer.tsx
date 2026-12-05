@@ -186,7 +186,7 @@ export function MarkdownRenderer({ content, compact = false }: { content: string
         const wide = ncol > 4
         const wrapCls = wide ? 'whitespace-nowrap' : 'break-words'
         blocks.push(
-          <div key={key++} className={`my-5 rounded-btn border border-border/30 ${wide ? 'overflow-x-auto' : 'overflow-hidden'}`}>
+          <div key={key++} className="table-scroll my-5 rounded-btn border border-border/30">
             <table className={wide
               ? 'min-w-full w-max text-xs border-collapse table-auto'
               : 'w-full text-xs border-collapse table-fixed'}>

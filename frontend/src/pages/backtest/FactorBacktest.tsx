@@ -462,7 +462,7 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
 
             {/* 分层统计表 */}
             {result.group_stats.length > 0 && (
-              <div className="rounded-card border border-border overflow-hidden">
+              <div className="rounded-card border border-border table-scroll">
                 <table className="w-full text-sm">
                   <thead className="bg-elevated">
                     <tr className="text-left text-secondary">

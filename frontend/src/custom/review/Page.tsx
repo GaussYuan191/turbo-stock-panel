@@ -1195,11 +1195,13 @@ function _DtStockTable({ items, tab, onOpenStock }: {
     return (av - bv) * (sort.desc ? -1 : 1)
   })
   const maxAbs = Math.max(1e-12, ...items.map(i => Math.abs(i.net_value ?? 0)))
+  const minWidth = isOrg ? 'min-w-[710px]' : 'min-w-[620px]'
   return (
-    <div className="overflow-hidden rounded-btn border border-border/60">
+    <div className="table-scroll rounded-btn border border-border/60">
       {/* 表头 */}
       <div className={cn(
-        'group flex items-center gap-2 bg-elevated/50 px-2.5 py-1.5 text-[9px] font-medium uppercase tracking-wider text-muted/70',
+        'table-sticky-header group flex items-center gap-2 px-2.5 py-1.5 text-[9px] font-medium uppercase tracking-wider text-muted/70',
+        minWidth,
       )}>
         <span className="w-5 shrink-0 text-center">#</span>
         <span className="w-14 shrink-0"><_DtTh label="涨跌幅" sortKey="change" sort={sort} onSort={onSort} /></span>
@@ -1221,7 +1223,7 @@ function _DtStockTable({ items, tab, onOpenStock }: {
             key={`${code}-${i.range_days ?? 1}`}
             type="button"
             onClick={() => code && onOpenStock(code)}
-            className="flex w-full items-center gap-2 border-t border-border/30 px-2.5 py-2 text-left text-[11px] transition-colors hover:bg-accent/[0.05]"
+            className={cn('flex w-full items-center gap-2 border-t border-border/30 px-2.5 py-2 text-left text-[11px] transition-colors hover:bg-accent/[0.05]', minWidth)}
             title={`查看 ${label} 详情`}
           >
             <span className={cn('w-5 shrink-0 text-center font-mono text-[9px] tabular-nums', idx < 3 ? 'text-amber-400/90' : 'text-muted/50')}>
