@@ -1,79 +1,23 @@
-import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
-import { api, type Lot, type WatchlistQuote } from '@/lib/api'
 import { fmtAssetPrice, fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
-import { QK } from '@/lib/queryKeys'
+import { portfolioAmount as amount, summarizePortfolio, usePortfolioValuation } from './portfolioValuation'
 import { isTrendRisk, scoreDelta, TrendBadge, TrendNavigation, useTrendWorkbench } from './trendWorkbench'
 
-export function aggregateLots(lots: Lot[]) {
-  const holdings = new Map<string, { symbol: string; qty: number; cost: number; batches: number; completeCost: boolean }>()
-  for (const lot of lots) {
-    const holding = holdings.get(lot.symbol) ?? {
-      symbol: lot.symbol, qty: 0, cost: 0, batches: 0, completeCost: true,
-    }
-    holding.batches += 1
-    const hasQuantity = Number.isFinite(lot.qty) && lot.qty > 0
-    const hasCost = Number.isFinite(lot.cost_price) && lot.cost_price > 0
-    if (hasQuantity) holding.qty += lot.qty
-    if (hasQuantity && hasCost) holding.cost += lot.qty * lot.cost_price
-    else holding.completeCost = false
-    holdings.set(lot.symbol, holding)
-  }
-  return [...holdings.values()].map(({ symbol, qty, cost, batches, completeCost }) => ({
-    symbol, qty, batches,
-    averageCost: qty > 0 && completeCost ? cost / qty : null,
-  }))
-}
-
-type Holding = ReturnType<typeof aggregateLots>[number]
-
-export function holdingReturns(holding: Holding, quote?: WatchlistQuote) {
-  const { averageCost, qty } = holding
-  const price = quote?.price
-  const usablePrice = price != null && Number.isFinite(price) && price > 0
-  const difference = usablePrice && averageCost != null ? price - averageCost : null
-  const change = quote?.change_amount
-  return {
-    profit: difference == null ? null : difference * qty,
-    returnRatio: difference == null || averageCost == null ? null : difference / averageCost,
-    dailyChange: usablePrice && qty > 0 && change != null && Number.isFinite(change) ? change * qty : null,
-  }
-}
-
-const currency = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' })
-
-function amount(value: number | null) {
-  return value == null ? '—' : currency.format(value)
-}
-
 export default function PortfolioOverview() {
-  const lots = useQuery({ queryKey: QK.lots, queryFn: api.lotsList })
+  const { lots, quotes, rows: values } = usePortfolioValuation()
   const workbench = useTrendWorkbench()
-  const holdings = aggregateLots(lots.data?.lots ?? [])
-  const symbols = holdings.map(holding => holding.symbol)
-  const quotes = useQuery({
-    queryKey: QK.portfolioQuotes(symbols),
-    queryFn: api.researchPortfolioQuotes,
-    enabled: symbols.length > 0,
-    refetchInterval: 15_000,
-  })
-  const quotesBySymbol = new Map(quotes.data?.quotes.map(quote => [quote.symbol, quote]))
   const trends = new Map(workbench.data?.items.map(item => [item.symbol, item]))
   const signals = new Set(workbench.data?.events
     .filter(event => event.state === 'active' && event.rule !== 'above_high20').map(event => event.symbol))
-  const rows = holdings.map(holding => {
-    const quote = quotesBySymbol.get(holding.symbol)
-    const trend = trends.get(holding.symbol)
-    const risk = isTrendRisk(trend?.state) || signals.has(holding.symbol)
-    return { holding, quote, trend, risk, returns: holdingReturns(holding, quote), date: quote?.quote_freshness.data_date }
+  const rows = values.map(row => {
+    const trend = trends.get(row.holding.symbol)
+    const risk = isTrendRisk(trend?.state) || signals.has(row.holding.symbol)
+    return { ...row, trend, risk }
   }).sort((left, right) => Number(right.risk) - Number(left.risk) || left.holding.symbol.localeCompare(right.holding.symbol))
   const navList = rows.map(({ holding, quote }) => ({ symbol: holding.symbol, name: quote?.name }))
-  const valuationDate = rows.reduce((latest, row) => row.date && row.date > latest ? row.date : latest, '')
-  const sameDate = rows.filter(row => valuationDate && row.date === valuationDate)
-  const profitRows = sameDate.flatMap(row => row.returns.profit ?? [])
-  const changeRows = sameDate.flatMap(row => row.returns.dailyChange ?? [])
+  const summary = summarizePortfolio(values)
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-base">
@@ -85,26 +29,25 @@ export default function PortfolioOverview() {
         {lots.isError && <p role="alert" className="mb-3 text-sm text-danger">
           持仓批次读取失败。 <button type="button" onClick={() => void lots.refetch()} className="underline">重试</button>
         </p>}
-        {lots.isSuccess && holdings.length === 0 && <p className="text-sm text-secondary">暂无登记的持仓批次。</p>}
-        {holdings.length > 0 && quotes.isPending && <p role="status" className="mb-3 text-sm text-secondary">正在读取报价…</p>}
+        {lots.isSuccess && rows.length === 0 && <p className="text-sm text-secondary">暂无登记的持仓批次。</p>}
+        {rows.length > 0 && quotes.isPending && <p role="status" className="mb-3 text-sm text-secondary">正在读取报价…</p>}
         {quotes.isError && <p role="alert" className="mb-3 text-sm text-danger">
           报价更新失败。 <button type="button" onClick={() => void quotes.refetch()} className="underline">重试</button>
         </p>}
         {workbench.isError && <p role="alert" className="mb-3 text-sm text-danger">
           趋势研判读取失败。 <button type="button" onClick={() => void workbench.refetch()} className="underline">重试</button>
         </p>}
-        {holdings.length > 0 && (
+        {rows.length > 0 && (
           <>
           <div className="mb-3 grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2">
             {[
-              { label: '同日浮动盈亏合计', values: profitRows },
-              { label: '同日市值变动合计', values: changeRows },
-            ].map(({ label, values }) => {
-              const total = values.length ? values.reduce((sum, value) => sum + value, 0) : null
+              { label: '同日浮动盈亏合计', total: summary.profit, count: summary.profitCount },
+              { label: '同日市值变动合计', total: summary.dailyChange, count: summary.changeCount },
+            ].map(({ label, total, count }) => {
               return <div key={label} className="rounded-card border border-border bg-surface p-3">
                 <div className="text-xs text-secondary">{label}（元）</div>
                 <div className={`mt-1 font-mono text-lg ${priceColorClass(total)}`}>{amount(total)}</div>
-                <div className="text-xs text-muted">{valuationDate || '暂无报价日期'} · 覆盖 {values.length}/{rows.length} 只</div>
+                <div className="text-xs text-muted">{summary.date || '暂无报价日期'} · 覆盖 {count}/{rows.length} 只</div>
               </div>
             })}
           </div>

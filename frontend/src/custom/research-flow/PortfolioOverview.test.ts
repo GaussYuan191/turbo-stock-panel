@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Lot, WatchlistQuote } from '@/lib/api'
-import { aggregateLots, holdingReturns } from './PortfolioOverview'
+import { aggregateLots, holdingReturns } from './portfolioValuation'
 
 function lot(id: string, symbol: string, qty: number, cost: number): Lot {
   return { id, symbol, qty, cost_price: cost, target_pct: 0, stop_pct: 0, lead_days: 1 }
