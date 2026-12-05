@@ -4,9 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import type { WatchlistQuoteSnapshot } from '@/lib/api'
-import type { DesktopWatchPreferences } from '@/lib/desktopWatchBridge'
+import { DEFAULT_PET_SETTINGS, type DesktopWatchPreferences } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { DesktopWatch } from './DesktopWatch'
+import { CORE_ACTIONS, type PetManifest } from './pet/contracts'
 
 vi.mock('@/lib/theme', () => ({ useTheme: () => 'dark' }))
 
@@ -88,6 +89,12 @@ it('opens the pet panel and sends the selected group alert to the native stock b
   const root = createRoot(host)
   const client = new QueryClient()
   let stream: EventTarget | undefined
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  client.setQueryData(QK.desktopPets, { items: [{
+    format: 'tick-desktop-pet', version: 1, id: DEFAULT_PET_SETTINGS.pet_id, name: '花园熊猫', render_mode: 'sticker_rig',
+    sheets: { 'sprite.png': { rows: 1, cols: 1 } }, fallback: {},
+    actions: Object.fromEntries(CORE_ACTIONS.map(slot => [slot, { sheet: 'sprite.png', start: 0, frames: 1, fps: 1, loop: true }])),
+  } satisfies PetManifest] })
   vi.stubGlobal('EventSource', class extends EventTarget {
     constructor() { super(); stream = this }
     close() {}
@@ -101,7 +108,7 @@ it('opens the pet panel and sends the selected group alert to the native stock b
     watch_set_pet: setPet,
     watch_state: async (): Promise<DesktopWatchPreferences> => ({
       group_id: 'sample', visible: true, resident: false, tray: true, through: false, expanded: false,
-      composited: true, shortcut: null, pet_edge: 'left', opacity: { ball: 88, panel: 88, ticker: 92 },
+      composited: true, shortcut: null, pet_edge: 'left', trading_day: false, opacity: { ball: 88, panel: 88, ticker: 92 },
       ticker_layout: { dock: 'free', columns: 6, max_columns: 20, auto_scroll: false },
     }),
   } })
@@ -136,6 +143,7 @@ it('opens the pet panel and sends the selected group alert to the native stock b
     act(() => root.unmount())
     client.clear()
     host.remove()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     window.history.replaceState(null, '', location)
   }

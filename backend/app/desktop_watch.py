@@ -26,10 +26,11 @@ _LABELS = {"ticker": "行情横幅", "ball": "悬浮球", "pet": "桌宠"}
 _PET_SNAP_DISTANCE = 24
 _BACKGROUND_OPACITY = {"ball": 88, "panel": 88, "ticker": 92}
 _PET_ROUTES = frozenset(("/monitor", "/abnormal", "/regime", "/paper", "/event-calendar",
-                         "/kline-training", "/review", "/stock-analysis", "/watchlist"))
-_PET_DEFAULTS = {"ball_style": "ball", "pet_id": "owl", "pet_scale": 1.0,
+                         "/kline-training", "/review", "/stock-analysis", "/watchlist", "/research/portfolio"))
+_PET_DEFAULTS = {"ball_style": "ball", "pet_id": "tsp-garden-panda", "pet_scale": 1.0,
                  "show_quote_pill": True, "pet_dnd": False, "scope": "group",
-                 "focus_symbol": "", "paper_account": "", "surge": 3.0, "plunge": 3.0, "market_alerts": False}
+                 "focus_symbol": "", "paper_account": "", "surge": 3.0, "plunge": 3.0, "market_alerts": False,
+                 "feast_gain": 200, "defense_point": 3000}
 
 
 def _valid_pet_setting(key, value):
@@ -38,11 +39,15 @@ def _valid_pet_setting(key, value):
     if key in ("pet_scale", "surge", "plunge"):
         limits = (0.75, 1.5) if key == "pet_scale" else (0.5, 30)
         return type(value) in (int, float) and limits[0] <= value <= limits[1]
+    if key == "feast_gain":
+        return type(value) is int and 0 <= value <= 100_000_000
+    if key == "defense_point":
+        return type(value) is int and 100 <= value <= 100_000
     if not isinstance(value, str):
         return False
     return (
         (key == "ball_style" and value in ("ball", "pet"))
-        or (key == "pet_id" and re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", value) is not None)
+        or (key == "pet_id" and value != "owl" and re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", value) is not None)
         or (key == "scope" and value in ("group", "symbol", "paper"))
         or (key == "focus_symbol" and (not value or _SYMBOL.fullmatch(value) is not None))
         or (key == "paper_account" and (not value or _GROUP.fullmatch(value) is not None))
@@ -739,13 +744,12 @@ class MainWindowBridge:
         ctrl = self._controller
 
         def select():
-            if identifier != "owl":
-                from app.custom.desktop_pets import _find_skin
+            from app.custom.desktop_pets import _find_skin
 
-                try:
-                    _find_skin(ctrl.path.parent / "desktop_pets", identifier)
-                except (OSError, ValueError):
-                    return False
+            try:
+                _find_skin(ctrl.path.parent / "desktop_pets", identifier)
+            except (OSError, ValueError):
+                return False
             if not ctrl._show_overlay("pet"):
                 return False
             ctrl.pet.update(pet_id=identifier, ball_style="pet")

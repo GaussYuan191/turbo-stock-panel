@@ -3,6 +3,13 @@ import type { PetActionSlot, PetDecision, PetManifest, PetSignal } from './contr
 const FALLBACK: Partial<Record<PetActionSlot, PetActionSlot>> = {
   rocket: 'bullish', panic: 'bearish', busy: 'idle', study: 'idle', poke: 'cheer',
   drag: 'idle', cheer: 'bullish', tea: 'sleep', think: 'idle',
+  noodles: 'bearish', rooftop: 'sleep', catch_knife: 'panic', bicycle: 'bearish',
+  breakeven: 'cheer', icu: 'sleep', defend_3000: 'alert', chives: 'poke',
+  thigh_slap: 'bearish', zen: 'tea', double_down: 'panic', missed_rocket: 'panic',
+  long_wait: 'sleep', forced_hold: 'sleep', eat_dirt: 'bearish', find_good_news: 'study',
+  bull_ride: 'rocket', count_cash: 'cheer', boss_chair: 'bullish', feast: 'cheer',
+  stock_god: 'cheer', shopping: 'cheer', rocket_rise: 'rocket', seaview: 'tea',
+  opening_watch: 'alert', broken_board: 'panic',
 }
 export const IDLE: PetDecision = { slot: 'idle', overlay: { halo: 'none', badge: 'none' } }
 
@@ -16,10 +23,12 @@ export function resolveAction(slot: PetActionSlot, manifest: PetManifest): PetAc
   return 'idle'
 }
 
-export function quoteMood(change: number | undefined, previous: PetActionSlot, surge: number, plunge: number): PetActionSlot {
+export function quoteMood(change: number | undefined, previous: PetActionSlot, surge: number, plunge: number,
+  hysteresis?: number): PetActionSlot {
   if (change === undefined) return 'idle'
-  if (change >= surge * (previous === 'bullish' ? 0.65 : 1)) return 'bullish'
-  if (change <= -plunge * (previous === 'bearish' ? 0.65 : 1)) return 'bearish'
+  const exit = (threshold: number) => hysteresis === undefined ? threshold * 0.65 : Math.max(0, threshold - hysteresis)
+  if (change >= (previous === 'bullish' ? exit(surge) : surge)) return 'bullish'
+  if (change <= -(previous === 'bearish' ? exit(plunge) : plunge)) return 'bearish'
   return 'idle'
 }
 
@@ -27,13 +36,19 @@ export class PetStateMachine {
   private active?: { signal: PetSignal; until: number }
   private cooldowns = new Map<string, number>()
 
+  constructor(private readonly keepEqualPriority = false) {}
+
   push(signal: PetSignal, now: number) {
     const duration = signal.decision.bubble?.ttlMs ?? 3500
     if (signal.ts > now + 1000 || signal.ts + duration <= now) return false
     for (const [id, expires] of this.cooldowns) if (expires <= now) this.cooldowns.delete(id)
     if (this.cooldowns.has(signal.id)) return false
-    if (this.active && this.active.until > now && this.active.signal.priority > signal.priority) return false
-    this.cooldowns.set(signal.id, now + (signal.cooldownMs ?? 10_000))
+    const cooldown = signal.cooldownMs ?? 10_000
+    if (this.active && this.active.until > now) {
+      const priority = this.active.signal.priority
+      if (priority > signal.priority || (this.keepEqualPriority && priority === signal.priority && cooldown > 0)) return false
+    }
+    if (cooldown > 0) this.cooldowns.set(signal.id, now + cooldown)
     if (this.cooldowns.size > 128) this.cooldowns.delete(this.cooldowns.keys().next().value!)
     this.active = { signal, until: signal.ts + duration }
     return true

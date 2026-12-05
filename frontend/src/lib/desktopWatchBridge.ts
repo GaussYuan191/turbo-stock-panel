@@ -6,7 +6,7 @@ export const DESKTOP_WATCH_EVENT = 'tsp-desktop-watch-changed'
 export type DesktopWatchMode = 'ticker' | 'ball' | 'pet'
 export type DesktopWatchSurface = 'ticker' | 'ball' | 'panel'
 export type DesktopPetEdge = 'left' | 'right'
-export type DesktopPetRoute = '/monitor' | '/abnormal' | '/regime' | '/paper' | '/event-calendar' | '/kline-training' | '/review' | '/stock-analysis' | '/watchlist'
+export type DesktopPetRoute = '/monitor' | '/abnormal' | '/regime' | '/paper' | '/event-calendar' | '/kline-training' | '/review' | '/stock-analysis' | '/watchlist' | '/research/portfolio'
 export interface DesktopPetSettings {
   ball_style: 'ball' | 'pet'
   pet_id: string
@@ -19,11 +19,14 @@ export interface DesktopPetSettings {
   surge: number
   plunge: number
   market_alerts: boolean
+  feast_gain?: number
+  defense_point?: number
 }
 
 export const DEFAULT_PET_SETTINGS: DesktopPetSettings = {
-  ball_style: 'ball', pet_id: 'owl', pet_scale: 1, show_quote_pill: true, pet_dnd: false,
+  ball_style: 'ball', pet_id: 'tsp-garden-panda', pet_scale: 1, show_quote_pill: true, pet_dnd: false,
   scope: 'group', focus_symbol: '', paper_account: '', surge: 3, plunge: 3, market_alerts: false,
+  feast_gain: 200, defense_point: 3000,
 }
 export type TickerDock = 'free' | 'top' | 'bottom' | 'bottom-full'
 

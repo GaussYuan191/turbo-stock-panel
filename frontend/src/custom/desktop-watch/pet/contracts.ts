@@ -1,8 +1,15 @@
 import type { DesktopPetRoute } from '@/lib/desktopWatchBridge'
 
 export const CORE_ACTIONS = ['idle', 'bullish', 'bearish', 'alert', 'sleep'] as const
-export const PET_ACTIONS = [...CORE_ACTIONS, 'rocket', 'panic', 'busy', 'study', 'poke', 'drag', 'cheer', 'tea', 'think'] as const
+export const CLASSIC_MEMES = ['noodles', 'rooftop', 'catch_knife', 'bicycle', 'breakeven', 'icu', 'defend_3000', 'chives'] as const
+export const TRADING_MEMES = ['thigh_slap', 'zen', 'double_down', 'missed_rocket', 'long_wait', 'forced_hold', 'eat_dirt', 'find_good_news'] as const
+export const RALLY_MEMES = ['bull_ride', 'count_cash', 'boss_chair', 'feast', 'stock_god', 'shopping', 'rocket_rise', 'seaview'] as const
+export const MEME_ACTIONS = [...CLASSIC_MEMES, ...TRADING_MEMES, ...RALLY_MEMES] as const
+export type MemeActionSlot = typeof MEME_ACTIONS[number]
+export const SESSION_ACTIONS = ['opening_watch', 'broken_board'] as const
+export const PET_ACTIONS = [...CORE_ACTIONS, 'rocket', 'panic', 'busy', 'study', 'poke', 'drag', 'cheer', 'tea', 'think', ...MEME_ACTIONS, ...SESSION_ACTIONS] as const
 export type PetActionSlot = typeof PET_ACTIONS[number]
+export type PetMood = 'surge' | 'drop' | 'broken' | 'lunch' | 'review' | 'comfort'
 export type PetRouteTarget =
   | { kind: 'stock'; symbol: string }
   | { kind: 'page'; path: DesktopPetRoute; query?: Record<string, string> }
@@ -16,17 +23,20 @@ export interface PetBubbleSpec {
   level: 'info' | 'warn' | 'danger' | 'positive'
   title: string
   body: string
+  detail?: string
   ttlMs: number
   route?: PetRouteTarget
 }
 export interface PetDecision {
   slot: PetActionSlot
   overlay: PetOverlaySpec
+  mood?: PetMood
+  sequence?: readonly PetActionSlot[]
   bubble?: PetBubbleSpec
 }
 export interface PetSignal {
   id: string
-  category: 'quote' | 'alert' | 'abnormal' | 'regime' | 'paper' | 'calendar' | 'training' | 'session' | 'ui'
+  category: 'quote' | 'alert' | 'abnormal' | 'regime' | 'paper' | 'portfolio' | 'calendar' | 'training' | 'session' | 'ui'
   priority: number
   cooldownMs?: number
   ts: number

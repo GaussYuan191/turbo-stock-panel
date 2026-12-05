@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, Bell } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { ArrowUpRight, Bell, BookOpen, Coffee, Heart, Snowflake, Sparkles, TrendingDown } from 'lucide-react'
 import type { WatchlistQuote } from '@/lib/api'
 import type { DesktopPetEdge } from '@/lib/desktopWatchBridge'
 import type { PetDecision, PetManifest, PetRouteTarget } from './pet/contracts'
@@ -17,14 +17,17 @@ interface WatchPetProps {
   quote?: WatchlistQuote
   manifest?: PetManifest
   asset?: (name: string) => string
+  previewReplay?: number
   onExpand: () => void
   onPoke?: () => void
   onNotice: (target?: PetRouteTarget) => void
 }
 
 const BADGES = { none: '', alert_dot: '●', flame: '▲', ice: '❄', clock: '◷', book: '▤', zzz: 'Zz', wifi_off: '离线' }
+const MOOD_ICONS = { surge: Sparkles, drop: Snowflake, broken: TrendingDown, lunch: Coffee, review: BookOpen, comfort: Heart }
 
-export function WatchPet({ decision, edge, active, through, composited, scale = 1, quote, manifest, asset, onExpand, onPoke, onNotice }: WatchPetProps) {
+export function WatchPet({ decision, edge, active, through, composited, scale = 1, quote, manifest, asset,
+  previewReplay, onExpand, onPoke, onNotice }: WatchPetProps) {
   const [motion, setMotion] = useState<'drag' | 'land' | null>(null)
   const [poke, setPoke] = useState(false)
   const press = useRef<{ x: number; y: number; id: number; moved: boolean } | null>(null)
@@ -69,17 +72,25 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
   const shownNotice = active && !through && motion !== 'drag' ? decision.bubble : undefined
   const shownEdge = motion === 'drag' || shownNotice ? undefined : edge ?? undefined
   const shownPose = motion === 'drag' ? 'drag' : poke ? 'poke' : decision.slot
+  const sequence = motion === 'drag' || poke ? undefined : decision.sequence
+  const hasArtwork = sequence?.some(clip => manifest?.actions[clip])
+  const mood = motion === 'drag' || hasArtwork ? undefined : decision.mood
+  const MoodIcon = mood && MOOD_ICONS[mood]
 
   return <main className={`watch-pet${composited ? '' : ' desktop-watch-shell'}`} aria-label="盯盘桌宠"
     style={{ '--watch-pet-size': `${144 * scale}px` } as React.CSSProperties}
     data-edge={shownEdge} data-halo={decision.overlay.halo} data-quote={Boolean(quote)} data-slot={shownPose}
-    data-motion={motion ?? undefined} data-active={active && !through}>
+    data-motion={motion ?? undefined} data-mood={mood} data-artwork={hasArtwork || undefined} data-active={active && !through}>
     <div className="watch-pet-figure">
       <span className="watch-pet-halo" aria-hidden="true" />
-      <PetRenderer slot={shownPose} active={active && !through} manifest={manifest} asset={asset} />
+      <Fragment key={previewReplay}>
+        <PetRenderer slot={shownPose} sequence={sequence} active={active && !through} manifest={manifest} asset={asset} />
+        {MoodIcon && <span className="watch-pet-mood" aria-hidden="true"><MoodIcon size="60%" strokeWidth={2.2} /></span>}
+      </Fragment>
       {decision.overlay.badge !== 'none' && <span className="watch-pet-badge">{BADGES[decision.overlay.badge]}</span>}
       <button type="button" className="watch-pet-target pywebview-drag-region" disabled={through}
-        aria-label="展开桌宠自选" title="单击展开自选，拖到屏幕边缘可探头"
+        aria-label={previewReplay === undefined ? '展开桌宠自选' : '重置动作预览'}
+        title={previewReplay === undefined ? '单击展开自选，双击摸头，拖到屏幕边缘可探头' : '单击回到待机，双击摸头'}
         onPointerDown={event => {
           if (event.button !== 0) return
           window.clearTimeout(landTimer.current)
@@ -107,10 +118,11 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
     {quote && <button type="button" className="watch-pet-quote" disabled={through} onClick={onExpand}>
       {quote.name || quote.symbol} · {fmtPct(quote.change_pct)}
     </button>}
-    {shownNotice && <button type="button" className="watch-pet-notice" title={`查看 ${shownNotice.body}`}
+    {shownNotice && <button type="button" className="watch-pet-notice" title={[shownNotice.title, shownNotice.body, shownNotice.detail].filter(Boolean).join(' · ')}
       onClick={() => onNotice(shownNotice.route)}>
       <Bell size={14} className="watch-pet-notice-bell" aria-hidden="true" />
-      <span><strong>{shownNotice.title}</strong><small>{shownNotice.body}</small></span>
+      <span><strong>{shownNotice.title}</strong><small>{shownNotice.body}</small>
+        {shownNotice.detail && <small>{shownNotice.detail}</small>}</span>
       <ArrowUpRight size={13} aria-hidden="true" />
     </button>}
   </main>

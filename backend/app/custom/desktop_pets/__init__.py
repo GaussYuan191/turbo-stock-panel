@@ -29,9 +29,20 @@ _LOCK = threading.Lock()
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")
 _IMAGE = re.compile(r"[a-z0-9_-]{1,40}\.png\Z")
 _CORE = {"idle", "bullish", "bearish", "alert", "sleep"}
-_SLOTS = _CORE | {"rocket", "panic", "busy", "study", "poke", "drag", "cheer", "tea", "think"}
+_SLOTS = _CORE | {"rocket", "panic", "busy", "study", "poke", "drag", "cheer", "tea", "think",
+                  "noodles", "rooftop", "catch_knife", "bicycle", "breakeven", "icu", "defend_3000", "chives",
+                  "thigh_slap", "zen", "double_down", "missed_rocket", "long_wait", "forced_hold", "eat_dirt", "find_good_news",
+                  "bull_ride", "count_cash", "boss_chair", "feast", "stock_god", "shopping", "rocket_rise", "seaview",
+                  "opening_watch", "broken_board"}
 _FALLBACK = {"rocket": "bullish", "panic": "bearish", "busy": "idle", "study": "idle", "poke": "cheer",
-             "drag": "idle", "cheer": "bullish", "tea": "sleep", "think": "idle"}
+             "drag": "idle", "cheer": "bullish", "tea": "sleep", "think": "idle", "noodles": "bearish",
+             "rooftop": "sleep", "catch_knife": "panic", "bicycle": "bearish", "breakeven": "cheer",
+             "icu": "sleep", "defend_3000": "alert", "chives": "poke",
+             "thigh_slap": "bearish", "zen": "tea", "double_down": "panic", "missed_rocket": "panic",
+             "long_wait": "sleep", "forced_hold": "sleep", "eat_dirt": "bearish", "find_good_news": "study",
+             "bull_ride": "rocket", "count_cash": "cheer", "boss_chair": "bullish", "feast": "cheer",
+             "stock_god": "cheer", "shopping": "cheer", "rocket_rise": "rocket", "seaview": "tea",
+             "opening_watch": "alert", "broken_board": "panic"}
 
 
 class _Model(BaseModel):
@@ -57,7 +68,7 @@ class Manifest(_Model):
     id: str
     name: str = Field(min_length=1, max_length=40)
     render_mode: Literal["spritesheet", "sticker_rig"]
-    sheets: dict[str, Sheet] = Field(min_length=1, max_length=14)
+    sheets: dict[str, Sheet] = Field(min_length=1, max_length=len(_SLOTS))
     actions: dict[str, Action]
     fallback: dict[str, str] = Field(default_factory=dict)
 

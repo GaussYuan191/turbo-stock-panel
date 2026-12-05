@@ -1,6 +1,6 @@
 # 桌宠角色设计方案
 
-> 本文基于 [desktop-pet-design.md](desktop-pet-design.md) 的动作槽位、叠加层、`fallback` 与资产包约定，记录桌宠设计方案。Windows 客户端内置盯盘猫头鹰、青铜小牦牛「守线」、盯盘虎「镇盘」、花园熊猫和蝴蝶结熊猫。
+> 本文基于 [desktop-pet-design.md](desktop-pet-design.md) 的动作槽位、叠加层、`fallback` 与资产包约定，记录桌宠设计方案。桌面客户端内置花园熊猫、蝴蝶结熊猫、青铜小牦牛「守线」和盯盘虎「镇盘」。
 > 文中 `pet.json` 示例是**草案**，`pet.json` 的 schema 尚未实现，字段以 M1 落地的 `PetManifest` 为准。
 
 ---

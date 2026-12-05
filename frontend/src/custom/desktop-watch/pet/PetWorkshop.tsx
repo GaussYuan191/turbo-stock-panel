@@ -3,11 +3,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { DEFAULT_PET_SETTINGS, DESKTOP_WATCH_EVENT, useDesktopBridge } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { WatchPet } from '../WatchPet'
-import { CORE_ACTIONS, PET_ACTIONS, type PetActionSlot, type PetDecision, type PetManifest } from './contracts'
+import { CORE_ACTIONS, MEME_ACTIONS, PET_ACTIONS, SESSION_ACTIONS, type PetActionSlot, type PetDecision, type PetManifest, type PetMood } from './contracts'
 import { IDLE } from './petStateMachine'
-import { OWL, PetRenderer } from './PetRenderer'
+import { characterActionLabel, MEME_GROUPS, MEME_LABELS, usesMarketMemes } from './memes'
+import { PetRenderer } from './PetRenderer'
 import { installPet, petAsset, petSkinsQuery, uninstallPet, type PetSkin } from './petApi'
+import { portfolioCloseSignal } from './portfolioSignals'
+import { CLOSE_SETTLE_MS } from './marketSession'
+import { alertSignals, quoteSignal } from './signalHub'
+import { advanceDefense, SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
 import { makeAvatar, makePetZip, prepareImage } from './workshopFiles'
+import { valueHoldings } from '@/custom/research-flow/portfolioValuation'
 
 const BUTTON = 'rounded-btn border border-border bg-elevated px-3 py-1.5 text-sm hover:border-accent disabled:opacity-50'
 const INPUT = 'rounded-btn border border-border bg-base px-2 py-1 text-sm'
@@ -16,20 +22,31 @@ const PROMPT = '为同一个原创 Q 版角色制作连续动作帧。所有帧�
 const POSE_LABELS: Record<PetActionSlot, string> = {
   idle: '待机', bullish: '偏强', bearish: '偏弱', alert: '告警', sleep: '休市', rocket: '冲高', panic: '预警',
   busy: '忙碌', study: '研习', poke: '摸头', drag: '拖动', cheer: '庆祝', tea: '午休', think: '思考',
+  opening_watch: '等待开盘', broken_board: '炸板反应',
+  ...MEME_LABELS,
 }
-const SIGNALS: Record<string, [PetActionSlot, PetDecision['overlay']['halo'], PetDecision['overlay']['badge'], string]> = {
-  'quote.limit_up': ['rocket', 'bull', 'flame', '自选标的大涨'],
+const ONE_SHOTS = new Set<PetActionSlot>(['alert', 'rocket', 'panic', 'cheer', 'poke', ...MEME_ACTIONS, ...SESSION_ACTIONS])
+const MOODS: Record<PetMood, [label: string, line: string]> = {
+  surge: ['大涨放花火', '红了红了！让我先蹦两下。'],
+  drop: ['急跌裹被子', '有点冷，陪我裹一会儿被子。'],
+  broken: ['炸板坐过山车', '刚到山顶，怎么又下来了！'],
+  lunch: ['午休喝口茶', '屏幕先放一边，茶还热呢。'],
+  review: ['收盘翻复盘本', '今天的故事，翻开本子慢慢看。'],
+  comfort: ['摸头打打气', '今天的涨跌，给不了今天的你打分。'],
+}
+const SIGNALS: Record<string, [PetActionSlot, PetDecision['overlay']['halo'], PetDecision['overlay']['badge'], string, PetMood?]> = {
+  'quote.limit_up': ['rocket', 'bull', 'flame', '自选标的大涨', 'surge'],
   'quote.surge': ['bullish', 'bull', 'none', '自选涨幅超过阈值'],
   'quote.flat': ['idle', 'none', 'none', '自选窄幅震荡'],
   'quote.plunge': ['bearish', 'bear', 'ice', '自选跌幅超过阈值'],
-  'quote.limit_down': ['panic', 'warn', 'ice', '自选标的大跌'],
+  'quote.limit_down': ['panic', 'warn', 'ice', '自选标的大跌', 'drop'],
   'quote.stale': ['think', 'calm', 'wifi_off', '行情延迟或断线'],
   'alert.strategy_entry': ['alert', 'gold', 'alert_dot', '策略新入选'],
   'alert.strategy_drop': ['bearish', 'warn', 'alert_dot', '策略移出'],
   'alert.price_hit': ['alert', 'warn', 'alert_dot', '到价提醒'],
   'alert.signal_hit': ['alert', 'bull', 'alert_dot', '信号触发'],
-  'alert.market_limit': ['rocket', 'bull', 'flame', '封板异动'],
-  'alert.broken_limit': ['panic', 'warn', 'alert_dot', '炸板提醒'],
+  'alert.market_limit': ['rocket', 'bull', 'flame', '封板异动', 'surge'],
+  'alert.broken_limit': ['panic', 'warn', 'alert_dot', '炸板提醒', 'broken'],
   'abnormal.intraday_move': ['alert', 'gold', 'flame', '盘中异动'],
   'abnormal.deviation_edge': ['panic', 'warn', 'alert_dot', '偏离预警'],
   'regime.strong': ['bullish', 'bull', 'none', '环境转强'],
@@ -40,14 +57,41 @@ const SIGNALS: Record<string, [PetActionSlot, PetDecision['overlay']['halo'], Pe
   'calendar.upcoming_event': ['study', 'calm', 'clock', '近期自选日程'],
   'calendar.verdict_due': ['think', 'gold', 'clock', '判据待复核'],
   'review.generating': ['busy', 'calm', 'book', '正在生成复盘'],
-  'review.done': ['cheer', 'gold', 'book', '复盘报告就绪'],
+  'review.done': ['cheer', 'gold', 'book', '复盘报告就绪', 'review'],
   'training.round_done': ['cheer', 'gold', 'none', '完成训练'],
   'research.journal_logged': ['study', 'calm', 'book', '记录研究台账'],
   'session.pre_auction': ['busy', 'calm', 'clock', '集合竞价'],
-  'session.lunch_break': ['tea', 'calm', 'zzz', '午间休市'],
+  'session.lunch_break': ['tea', 'calm', 'zzz', '午间休市', 'lunch'],
   'session.closed': ['sleep', 'none', 'zzz', '已休市'],
   'ui.drag': ['drag', 'none', 'none', '拖动桌宠'],
-  'ui.poke': ['poke', 'gold', 'none', '双击摸头'],
+  'ui.poke': ['poke', 'gold', 'none', '双击摸头', 'comfort'],
+}
+const MOOD_SHORTCUTS = ['quote.limit_up', 'quote.limit_down', 'alert.broken_limit', 'session.lunch_break', 'review.done', 'ui.poke']
+const MARKET_PREVIEWS = {
+  'garden.preview.held_up': '持仓股涨停',
+  'garden.preview.held_down': '持仓股跌停',
+  'garden.preview.watch_up': '未登记持仓的自选股涨停',
+  'garden.preview.defense': '上证 3000 点反复拉锯',
+}
+
+function previewMarketSignal(id: string) {
+  const now = Date.now()
+  if (id === 'garden.preview.defense') {
+    let points: GardenIndexPoint[] = []
+    for (const [offset, price] of [[-40_000, 2998], [-20_000, 3004], [0, 2999]]) {
+      const sample = advanceDefense(points, { symbol: SHANGHAI_COMPOSITE, close: price, timestamp: now + offset }, now + offset, 3000)
+      points = sample.samples
+      if (sample.signal) return sample.signal
+    }
+    return
+  }
+  const symbol = '600000.SH'
+  const watched = new Set([symbol])
+  const held = id === 'garden.preview.watch_up' ? new Set<string>() : watched
+  const hit = id === 'garden.preview.held_down' ? 'signal_limit_down' : id === 'alert.broken_limit'
+    ? 'signal_broken_limit_up' : 'signal_limit_up'
+  return alertSignals(JSON.stringify({ alerts: [{ source: 'market', symbol, signals: [hit] }] }), watched, now,
+    { phase: 'continuous', registered: held, held, watched })[0]
 }
 
 function download(blob: Blob, name: string) {
@@ -63,12 +107,19 @@ export function PetWorkshop() {
   const qc = useQueryClient()
   const bridge = useDesktopBridge()
   const installed = useQuery(petSkinsQuery)
-  const skins: PetSkin[] = [OWL, ...(installed.data?.items ?? [])]
+  const skins: PetSkin[] = installed.data?.items ?? []
+  const defaultSkin = skins.find(skin => skin.id === DEFAULT_PET_SETTINGS.pet_id) ?? skins[0]
+  const garden = defaultSkin?.id === 'tsp-garden-panda' && defaultSkin.actions.noodles ? defaultSkin : undefined
   const [activeSkin, setActiveSkin] = useState<string>()
   const skinRequest = useRef(0)
-  const [previewSkin, setPreviewSkin] = useState<PetManifest>(OWL)
+  const [previewSelection, setPreviewSelection] = useState<PetManifest>()
+  const previewSkin = previewSelection ?? defaultSkin
+  const marketPreview = usesMarketMemes(previewSkin)
+  const previewLabel = (slot: PetActionSlot) => characterActionLabel(previewSkin?.id, slot) ?? POSE_LABELS[slot]
   const [decision, setDecision] = useState<PetDecision>(IDLE)
   const [signal, setSignal] = useState('')
+  const [replay, setReplay] = useState(0)
+  const [memeGroup, setMemeGroup] = useState(MEME_GROUPS[0].label)
   const [previewBackground, setPreviewBackground] = useState('wall')
   const [mode, setMode] = useState<PetManifest['render_mode']>('sticker_rig')
   const [id, setId] = useState('')
@@ -88,6 +139,9 @@ export function PetWorkshop() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [remove, setRemove] = useState<PetManifest>()
+  const availableGroups = MEME_GROUPS.map(({ label, slots }) => ({ label, slots: slots.filter(slot => previewSkin?.actions[slot]) }))
+    .filter(group => group.slots.length > 0)
+  const visibleGroup = availableGroups.find(group => group.label === memeGroup) ?? availableGroups[0]
 
   useEffect(() => {
     const read = bridge?.desktop_get_pet_skin
@@ -117,7 +171,7 @@ export function PetWorkshop() {
   }
 
   async function prepare() {
-    if (!/^[a-z][a-z0-9_-]{0,39}$/.test(id) || skins.some(skin => skin.id === id && (skin === OWL || skin.builtin)) || !name.trim()) {
+    if (!/^[a-z][a-z0-9_-]{0,39}$/.test(id) || id === 'owl' || skins.some(skin => skin.id === id && skin.builtin) || !name.trim()) {
       throw new Error('请输入名称和独立的皮肤标识')
     }
     if (!Number.isInteger(rows) || !Number.isInteger(cols) || !Number.isInteger(frames)
@@ -144,7 +198,7 @@ export function PetWorkshop() {
       sheets[sheet] = { rows, cols }
       slots.forEach((slot, index) => { actions[slot] = {
         sheet, start: index * frames, frames, fps: slot === 'idle' || slot === 'sleep' ? 6 : 12,
-        loop: !['alert', 'rocket', 'panic', 'cheer', 'poke'].includes(slot),
+        loop: !ONE_SHOTS.has(slot),
       } })
       images['avatar.png'] = await makeAvatar(images[sheet], rows, cols)
     }
@@ -169,17 +223,52 @@ export function PetWorkshop() {
     setMessage(`已安装 ${skin.name}`)
   }
 
-  function preview(skin: PetManifest) {
-    setPreviewSkin(skin)
+  function preview(skin?: PetManifest) {
+    setPreviewSelection(skin)
     setSignal('')
     setDecision(IDLE)
   }
 
   function simulate(id: string) {
     setSignal(id)
+    setReplay(previous => previous + 1)
     if (!id) { setDecision(IDLE); return }
-    const [slot, halo, badge, title] = SIGNALS[id]
-    setDecision({ slot, overlay: { halo, badge }, bubble: { title, body: '工坊试播', level: 'info', ttlMs: 7500 } })
+    if (Object.hasOwn(MARKET_PREVIEWS, id) || (id === 'alert.broken_limit' && previewSkin?.actions.broken_board)) {
+      const sample = previewMarketSignal(id)?.decision
+      setDecision(sample?.bubble ? { ...sample, bubble: { ...sample.bubble, title: `模拟${sample.bubble.title}` } } : IDLE)
+      return
+    }
+    if (id === 'session.pre_auction' && previewSkin?.actions.opening_watch) {
+      const time = Date.parse('2026-12-04T09:20:00+08:00')
+      setDecision(quoteSignal([], DEFAULT_PET_SETTINGS, time, 'idle', true, true, {}).event?.decision ?? IDLE)
+      return
+    }
+    const [slot, halo, badge, title, mood] = SIGNALS[id]
+    setDecision({ slot, mood, overlay: { halo, badge },
+      bubble: mood ? undefined : { title, body: '工坊试播', level: 'info', ttlMs: 7500 } })
+  }
+
+  function playMeme(slot: PetActionSlot) {
+    setSignal('')
+    setReplay(previous => previous + 1)
+    setDecision({ ...IDLE, sequence: [slot] })
+  }
+
+  function simulateClose(direction: 1 | -1) {
+    const date = '2026-12-04'
+    const close = Date.parse(`${date}T15:00:00+08:00`)
+    const settled = close + CLOSE_SETTLE_MS
+    const change = direction * 0.4
+    const rows = valueHoldings([{ symbol: '600000.SH', qty: 1000, batches: 1, averageCost: 11 }], [{
+      symbol: '600000.SH', name: null, asset_type: 'stock', price: 10 + change, change_pct: change / 10, change_amount: change,
+      quote_freshness: { state: 'historical', data_date: date, quote_ts: close, checked_at: close, max_age_ms: 90_000, message: '' },
+    }])
+    const sample = portfolioCloseSignal(rows, date, close, settled, { ...DEFAULT_PET_SETTINGS, pet_id: previewSkin?.id })
+    const bubble = sample?.decision.bubble
+    if (!sample || !bubble) return
+    setSignal('')
+    setReplay(previous => previous + 1)
+    setDecision({ ...sample.decision, bubble: { ...bubble, title: `模拟${bubble.title}` } })
   }
 
   return <main className="mx-auto max-w-5xl space-y-5 p-4 text-foreground sm:p-6">
@@ -190,11 +279,11 @@ export function PetWorkshop() {
       {installed.isPending && <p className="text-sm text-secondary">正在加载桌宠…</p>}
       {installed.isError && <p className="text-sm text-danger">皮肤列表加载失败 <button className={BUTTON} onClick={() => void installed.refetch()}>重试</button></p>}
       <ul className="grid gap-2 sm:grid-cols-2">{skins.map(skin => {
-        const builtin = skin === OWL || skin.builtin
+        const builtin = skin.builtin
         const selected = activeSkin === skin.id
         return <li key={skin.id} className={`flex items-center gap-3 rounded-card border p-2 text-sm ${selected ? 'border-accent' : 'border-border'}`}>
           {builtin && <div className="relative h-16 w-16 shrink-0 rounded-btn bg-elevated">
-            <PetRenderer slot="idle" active={false} manifest={skin} asset={skin === OWL ? undefined : filename => petAsset(skin.id, filename)} />
+            <PetRenderer slot="idle" active={false} manifest={skin} asset={filename => petAsset(skin.id, filename)} />
           </div>}
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-baseline gap-x-2">
@@ -215,7 +304,8 @@ export function PetWorkshop() {
       {remove && <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
         <span>卸载「{remove.name}」？</span>
         <button className={BUTTON} disabled={busy} onClick={() => void work(async () => {
-          await uninstallPet(remove.id); setRemove(undefined); preview(OWL)
+          await uninstallPet(remove.id); setRemove(undefined)
+          if (previewSkin?.id === remove.id) preview()
           if (activeSkin === remove.id) setActiveSkin(undefined)
           await qc.invalidateQueries({ queryKey: QK.desktopPets }); setMessage('皮肤已卸载')
         })}>确认卸载</button>
@@ -228,7 +318,59 @@ export function PetWorkshop() {
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
     <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_300px]">
-      <section className="space-y-4 rounded-card border border-border bg-surface p-4">
+      <section className="space-y-3 rounded-card border border-border bg-surface p-4 md:col-start-2 md:row-start-1">
+        <h2 className="font-semibold">动作试穿{previewSkin && ` · ${previewSkin.name}`}</h2>
+        {previewSkin ? <>
+        <label className="text-sm">背景 <select className={INPUT} value={previewBackground} onChange={e => setPreviewBackground(e.target.value)}>
+          <option value="wall">桌面预览</option><option value="light">纯白</option><option value="dark">深灰</option>
+        </select></label>
+        <div className="flex h-60 items-center justify-center rounded-card"
+          style={{ background: previewBackground === 'wall' ? 'linear-gradient(130deg, #172d35, #436d6b 52%, #e3a97a)' : previewBackground === 'light' ? '#fff' : '#303038' }}>
+          <div className="h-full w-52 max-w-full"><WatchPet active composited decision={decision} manifest={previewSkin} previewReplay={replay}
+            asset={previewSkin === artifact?.manifest ? filename => urls[filename] ?? '' : filename => petAsset(previewSkin.id, filename)}
+            scale={DEFAULT_PET_SETTINGS.pet_scale} onExpand={() => simulate('')} onPoke={() => simulate('ui.poke')} onNotice={() => simulate('')} /></div>
+        </div>
+        <p role="status" className="min-h-10 text-sm text-secondary">{decision.sequence?.map(previewLabel).join(' → ') ||
+          (decision.mood ? MOODS[decision.mood][1] : '选个心情试播，或双击桌宠摸摸头。')}</p>
+        {visibleGroup ? <fieldset className="grid grid-cols-2 gap-2">
+          <legend className="mb-2 text-sm font-medium">股民梗动作</legend>
+          {availableGroups.length > 1 && <div className="col-span-2 grid grid-cols-3 gap-1" role="group" aria-label="梗动作分类">
+            {availableGroups.map(group => <button type="button" key={group.label} aria-pressed={visibleGroup === group}
+              className={`${BUTTON} px-1 text-xs aria-pressed:border-accent aria-pressed:text-accent`}
+              onClick={() => setMemeGroup(group.label)}>{group.label}</button>)}
+          </div>}
+          {visibleGroup.slots.map(slot => <button type="button" key={slot} className={`${BUTTON} px-1.5 aria-pressed:border-accent aria-pressed:text-accent`}
+            aria-pressed={decision.sequence?.length === 1 && decision.sequence[0] === slot}
+            onClick={() => playMeme(slot)}>{previewLabel(slot)}</button>)}
+          {marketPreview && <>
+            <button type="button" className={`${BUTTON} px-1.5 text-accent`} onClick={() => simulateClose(-1)}>试播收盘大跌</button>
+            <button type="button" className={`${BUTTON} px-1.5 text-accent`} onClick={() => simulateClose(1)}>试播收盘大涨</button>
+          </>}
+        </fieldset> : garden && <button type="button" className={`${BUTTON} text-accent`}
+          onClick={() => preview(garden)}>试试花园熊猫的股民梗</button>}
+        <fieldset className="grid grid-cols-2 gap-2">
+          <legend className="mb-2 text-sm font-medium">股民心情</legend>
+          {MOOD_SHORTCUTS.map(id => {
+            const mood = SIGNALS[id][4]!
+            const selected = decision.mood === mood
+            return <button type="button" className={`${BUTTON} px-1.5 ${selected ? 'border-accent text-accent' : ''}`}
+              key={id} aria-pressed={selected} onClick={() => simulate(id)}>{MOODS[mood][0]}</button>
+          })}
+        </fieldset>
+        <label className="block text-sm">模拟信号 <select className={`${INPUT} mt-1 block w-full`} value={signal}
+          onChange={e => simulate(e.target.value)}>
+          <option value="">待机</option>{Object.entries(SIGNALS).map(([key, [, , , label]]) => <option key={key} value={key}>{label}</option>)}
+          {marketPreview && <optgroup label="股民梗触发规则">
+            {Object.entries(MARKET_PREVIEWS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </optgroup>}
+        </select></label>
+        <details className="text-sm"><summary>信号与动作对照</summary>
+          <ul className="mt-2 max-h-64 space-y-1 overflow-auto text-xs">{Object.entries(SIGNALS).map(([key, [slot, , , label]]) =>
+            <li key={key} title={key}>{label} → {POSE_LABELS[slot]}</li>)}</ul>
+        </details>
+        </> : <p className="text-sm text-secondary">{installed.isPending ? '正在加载预览…' : '可导入皮肤或制作动作素材进行预览。'}</p>}
+      </section>
+      <section className="space-y-4 rounded-card border border-border bg-surface p-4 md:col-start-1 md:row-start-1">
         <div className="space-y-2">
           <h2 className="font-semibold">动作素材</h2>
           <div className="flex flex-wrap gap-2">
@@ -245,7 +387,7 @@ export function PetWorkshop() {
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <label>皮肤名称 <input className={INPUT} value={name} maxLength={40} onChange={e => setName(e.target.value)} /></label>
-          <label>皮肤标识 <input className={INPUT} value={id} maxLength={40} placeholder="例如 my-owl" onChange={e => setId(e.target.value)} /></label>
+          <label>皮肤标识 <input className={INPUT} value={id} maxLength={40} placeholder="例如 my-panda" onChange={e => setId(e.target.value)} /></label>
           <label>渲染方式 <select className={INPUT} value={mode} onChange={e => setMode(e.target.value as PetManifest['render_mode'])}>
             <option value="sticker_rig">单帧贴图</option><option value="spritesheet">序列帧图集</option>
           </select></label>
@@ -275,26 +417,6 @@ export function PetWorkshop() {
           <button className={BUTTON} disabled={busy} onClick={() => void work(async () => { const next = await prepare(); const zip = await makePetZip(next.manifest, next.images); download(zip, zip.name) })}>导出 ZIP</button>
           <button className={BUTTON} disabled={busy} onClick={() => void work(async () => { const next = await prepare(); await install(await makePetZip(next.manifest, next.images)) })}>安装到本机</button>
         </div>
-      </section>
-      <section className="space-y-3 rounded-card border border-border bg-surface p-4">
-        <h2 className="font-semibold">动作试穿 · {previewSkin.name}</h2>
-        <label className="text-sm">背景 <select className={INPUT} value={previewBackground} onChange={e => setPreviewBackground(e.target.value)}>
-          <option value="wall">桌面预览</option><option value="light">纯白</option><option value="dark">深灰</option>
-        </select></label>
-        <div className="flex h-56 items-center justify-center rounded-card"
-          style={{ background: previewBackground === 'wall' ? 'linear-gradient(130deg, #172d35, #436d6b 52%, #e3a97a)' : previewBackground === 'light' ? '#fff' : '#303038' }}>
-          <div className="h-48 w-44"><WatchPet active composited decision={decision} manifest={previewSkin}
-            asset={previewSkin === artifact?.manifest ? filename => urls[filename] ?? '' : previewSkin.id !== OWL.id ? filename => petAsset(previewSkin.id, filename) : undefined}
-            scale={DEFAULT_PET_SETTINGS.pet_scale} onExpand={() => simulate('')} onNotice={() => simulate('')} /></div>
-        </div>
-        <label className="block text-sm">模拟信号 <select className={`${INPUT} mt-1 block w-full`} value={signal}
-          onChange={e => simulate(e.target.value)}>
-          <option value="">待机</option>{Object.entries(SIGNALS).map(([key, [, , , label]]) => <option key={key} value={key}>{label}</option>)}
-        </select></label>
-        <details className="text-sm"><summary>信号与动作对照</summary>
-          <ul className="mt-2 max-h-64 space-y-1 overflow-auto text-xs">{Object.entries(SIGNALS).map(([key, [slot, , , label]]) =>
-            <li key={key} title={key}>{label} → {POSE_LABELS[slot]}</li>)}</ul>
-        </details>
       </section>
     </div>
   </main>

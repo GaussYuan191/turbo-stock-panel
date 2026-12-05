@@ -3,9 +3,15 @@
   "version": 1,
   "id": "tsp-garden-panda",
   "name": "花园熊猫",
-  "render_mode": "sticker_rig",
+  "render_mode": "spritesheet",
   "sheets": {
-    "sprite.png": { "rows": 2, "cols": 3 }
+    "sprite.png": { "rows": 2, "cols": 3 },
+    "stock-memes-a.png": { "rows": 4, "cols": 4 },
+    "stock-memes-b.png": { "rows": 4, "cols": 4 },
+    "trading-memes-a.png": { "rows": 4, "cols": 4 },
+    "trading-memes-b.png": { "rows": 4, "cols": 4 },
+    "rally-memes-a.png": { "rows": 4, "cols": 4 },
+    "rally-memes-b.png": { "rows": 4, "cols": 4 }
   },
   "actions": {
     "idle": { "sheet": "sprite.png", "start": 0, "frames": 1, "fps": 1, "loop": true },
@@ -13,7 +19,31 @@
     "bearish": { "sheet": "sprite.png", "start": 2, "frames": 1, "fps": 1, "loop": true },
     "alert": { "sheet": "sprite.png", "start": 3, "frames": 1, "fps": 1, "loop": true },
     "sleep": { "sheet": "sprite.png", "start": 4, "frames": 1, "fps": 1, "loop": true },
-    "poke": { "sheet": "sprite.png", "start": 5, "frames": 1, "fps": 1, "loop": true }
+    "poke": { "sheet": "sprite.png", "start": 5, "frames": 1, "fps": 1, "loop": true },
+    "noodles": { "sheet": "stock-memes-a.png", "start": 0, "frames": 4, "fps": 3, "loop": false },
+    "rooftop": { "sheet": "stock-memes-a.png", "start": 4, "frames": 4, "fps": 3, "loop": false },
+    "catch_knife": { "sheet": "stock-memes-a.png", "start": 8, "frames": 4, "fps": 4, "loop": false },
+    "bicycle": { "sheet": "stock-memes-a.png", "start": 12, "frames": 4, "fps": 4, "loop": false },
+    "breakeven": { "sheet": "stock-memes-b.png", "start": 0, "frames": 4, "fps": 3, "loop": false },
+    "icu": { "sheet": "stock-memes-b.png", "start": 4, "frames": 4, "fps": 2, "loop": false },
+    "defend_3000": { "sheet": "stock-memes-b.png", "start": 8, "frames": 4, "fps": 4, "loop": false },
+    "chives": { "sheet": "stock-memes-b.png", "start": 12, "frames": 4, "fps": 3, "loop": false },
+    "thigh_slap": { "sheet": "trading-memes-a.png", "start": 0, "frames": 4, "fps": 4, "loop": false },
+    "zen": { "sheet": "trading-memes-a.png", "start": 4, "frames": 4, "fps": 3, "loop": false },
+    "double_down": { "sheet": "trading-memes-a.png", "start": 8, "frames": 4, "fps": 4, "loop": false },
+    "missed_rocket": { "sheet": "trading-memes-a.png", "start": 12, "frames": 4, "fps": 4, "loop": false },
+    "long_wait": { "sheet": "trading-memes-b.png", "start": 0, "frames": 4, "fps": 3, "loop": false },
+    "forced_hold": { "sheet": "trading-memes-b.png", "start": 4, "frames": 4, "fps": 3, "loop": false },
+    "eat_dirt": { "sheet": "trading-memes-b.png", "start": 8, "frames": 4, "fps": 3, "loop": false },
+    "find_good_news": { "sheet": "trading-memes-b.png", "start": 12, "frames": 4, "fps": 3, "loop": false },
+    "bull_ride": { "sheet": "rally-memes-a.png", "start": 0, "frames": 4, "fps": 4, "loop": false },
+    "count_cash": { "sheet": "rally-memes-a.png", "start": 4, "frames": 4, "fps": 4, "loop": false },
+    "boss_chair": { "sheet": "rally-memes-a.png", "start": 8, "frames": 4, "fps": 3, "loop": false },
+    "feast": { "sheet": "rally-memes-a.png", "start": 12, "frames": 4, "fps": 3, "loop": false },
+    "stock_god": { "sheet": "rally-memes-b.png", "start": 0, "frames": 4, "fps": 4, "loop": false },
+    "shopping": { "sheet": "rally-memes-b.png", "start": 4, "frames": 4, "fps": 4, "loop": false },
+    "rocket_rise": { "sheet": "rally-memes-b.png", "start": 8, "frames": 4, "fps": 4, "loop": false },
+    "seaview": { "sheet": "rally-memes-b.png", "start": 12, "frames": 4, "fps": 3, "loop": false }
   },
   "fallback": {}
 }

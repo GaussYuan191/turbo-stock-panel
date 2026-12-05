@@ -2,32 +2,45 @@ import type { WatchlistQuote } from '@/lib/api'
 import type { DesktopPetSettings } from '@/lib/desktopWatchBridge'
 import { advanceQuoteFreshness } from '@/lib/quote-freshness'
 import { fmtPct } from '@/lib/format'
-import type { PetDecision, PetRouteTarget, PetSignal } from './contracts'
+import { cnToday } from '@/lib/kline'
+import type { PetDecision, PetMood, PetRouteTarget, PetSignal } from './contracts'
+import { rallySequence } from './memes'
+import { EXTREME_COOLDOWN, gardenSession, gardenTrading, PET_PRIORITY, QUOTE_COOLDOWN, shanghaiTime } from './marketSession'
 import { IDLE, quoteMood } from './petStateMachine'
 
-const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-})
 const symbolPattern = /^\d{6}\.(SH|SZ|BJ)$/
 const stock = (symbol: string): PetRouteTarget => ({ kind: 'stock', symbol })
 
 export function petSignal(category: PetSignal['category'], id: string, now: number, priority: number,
   slot: PetDecision['slot'], halo: PetDecision['overlay']['halo'], badge: PetDecision['overlay']['badge'],
-  title?: string, body = '', route?: PetRouteTarget, cooldownMs?: number): PetSignal {
+  title?: string, body = '', route?: PetRouteTarget, cooldownMs?: number, mood?: PetMood): PetSignal {
   return { id, category, ts: now, priority, cooldownMs, decision: {
-    slot, overlay: { halo, badge },
+    slot, overlay: { halo, badge }, ...(mood ? { mood } : {}),
     bubble: title ? { title, body, route, ttlMs: 7500, level: halo === 'warn' ? 'warn' : halo === 'bull' || halo === 'gold' ? 'positive' : 'info' } : undefined,
   } }
 }
 
 export function quoteSignal(quotes: WatchlistQuote[], settings: DesktopPetSettings, now: number,
-  previous: PetDecision['slot'], connected: boolean, tradingDay?: boolean | null) {
-  const time = shanghaiClock.format(now)
+  previous: PetDecision['slot'], connected: boolean, tradingDay?: boolean | null, garden?: { registered?: ReadonlySet<string> }) {
+  const time = shanghaiTime(now)
+  const phase = garden && gardenSession(now, tradingDay)
+  if (phase === 'closed' || phase === 'lunch') {
+    return { baseline: { slot: 'sleep', overlay: { halo: 'none', badge: 'zzz' } } as const }
+  }
+  if (phase === 'unknown') return { baseline: IDLE }
+  if (phase === 'auction' || phase === 'opening') {
+    const baseline = { slot: 'alert', overlay: { halo: 'calm', badge: 'clock' } } as const
+    if (phase === 'opening') return { baseline }
+    const event = petSignal('session', `garden.greeting:${cnToday(new Date(now))}`, now, PET_PRIORITY.ambient,
+      'poke', 'calm', 'clock', '早安，今天红盘！', '早盘集合竞价', { kind: 'expand_panel' }, 12 * 3600_000)
+    event.decision.sequence = ['opening_watch']
+    return { baseline, event }
+  }
   if (tradingDay === false || time >= '15:15' || time < '09:15') {
     return { baseline: { slot: 'sleep', overlay: { halo: 'none', badge: 'zzz' } } as const }
   }
   if (tradingDay && time >= '11:30' && time < '13:00') {
-    return { baseline: { slot: 'tea', overlay: { halo: 'calm', badge: 'zzz' } } as const }
+    return { baseline: { slot: 'tea', mood: 'lunch', overlay: { halo: 'calm', badge: 'zzz' } } as const }
   }
   if (tradingDay && time < '09:25') return {
     baseline: { slot: 'busy', overlay: { halo: 'calm', badge: 'clock' } } as const,
@@ -43,19 +56,55 @@ export function quoteSignal(quotes: WatchlistQuote[], settings: DesktopPetSettin
       event: petSignal('quote', 'quote.stale', now, 22, 'think', 'calm', 'wifi_off',
         '行情暂未更新', '点击检查自选行情和数据源', { kind: 'page', path: '/watchlist' }, 300_000) }
   }
+  if (garden && phase && gardenTrading(phase)) {
+    const mean = live.length ? live.reduce((sum, row) => sum + row.change_pct!, 0) / live.length : undefined
+    const slot = quoteMood(mean, previous, 0.01, 0.01, 0.003)
+    const baseline: PetDecision = slot !== 'idle'
+      ? { slot, overlay: { halo: slot === 'bullish' ? 'bull' : 'bear', badge: 'none' } }
+      : phase === 'continuous' ? IDLE
+        : { slot: 'alert', overlay: { halo: 'calm', badge: 'clock' } }
+    const missed = garden.registered && live.filter(row => row.asset_type === 'stock' && row.change_pct! > 0.07 &&
+      !garden.registered!.has(row.symbol)).sort((a, b) => b.change_pct! - a.change_pct!)[0]
+    if (missed) {
+      const event = petSignal('quote', `garden.missed:${missed.symbol}`, now, PET_PRIORITY.market + 10, 'alert',
+        'bull', 'none', '自选股大涨', `${missed.name || missed.symbol} ${fmtPct(missed.change_pct)} · 未登记持仓`,
+        stock(missed.symbol), QUOTE_COOLDOWN)
+      event.decision.sequence = ['missed_rocket']
+      return { baseline, event }
+    }
+    if (mean == null || mean < settings.surge / 100) return { baseline }
+    const focused = settings.scope === 'symbol'
+    const event = petSignal('quote', `garden.surge:${focused ? settings.focus_symbol : 'group'}`, now, PET_PRIORITY.market,
+      'bullish', 'bull', 'none', focused ? '关注标的走强' : '自选整体走强', `有效报价均值 ${fmtPct(mean)}`,
+      focused ? stock(settings.focus_symbol) : { kind: 'expand_panel' }, QUOTE_COOLDOWN, 'surge')
+    return { baseline, event }
+  }
   const extremes = live.find(row => row.change_pct! <= -0.095) ?? live.find(row => row.change_pct! >= 0.098)
   const mean = live.length ? live.reduce((sum, row) => sum + row.change_pct!, 0) / live.length : undefined
   const slot = quoteMood(mean, previous, settings.surge / 100, settings.plunge / 100)
   const baseline: PetDecision = { slot, overlay: slot === 'idle' ? IDLE.overlay
     : { halo: slot === 'bullish' ? 'bull' : 'bear', badge: slot === 'bearish' ? 'ice' : 'none' } }
-  if (!extremes) return { baseline }
+  if (!extremes) {
+    if (tradingDay !== true || mean == null || slot !== 'bullish' || previous === 'bullish') return { baseline }
+    const focused = settings.scope === 'symbol'
+    const signal = petSignal('quote', `quote.surge:${focused ? settings.focus_symbol : 'group'}`, now, 40, 'bullish', 'bull', 'none',
+      focused ? '关注标的走强' : '自选整体走强', `有效报价均值 ${fmtPct(mean)}`,
+      focused ? stock(settings.focus_symbol) : { kind: 'expand_panel' }, 300_000, 'surge')
+    signal.decision.sequence = [...rallySequence(cnToday(new Date(now)))]
+    return { baseline, event: signal }
+  }
   const up = extremes.change_pct! > 0
-  return { baseline, event: petSignal('quote', `quote.${up ? 'limit_up' : 'limit_down'}:${extremes.symbol}`,
+  const signal = petSignal('quote', `quote.${up ? 'limit_up' : 'limit_down'}:${extremes.symbol}`,
     now, 55, up ? 'rocket' : 'panic', up ? 'bull' : 'warn', up ? 'flame' : 'ice',
-    up ? '个股大涨' : '个股大跌', `${extremes.name || extremes.symbol} ${fmtPct(extremes.change_pct)}`, stock(extremes.symbol), 300_000) }
+    up ? '个股大涨' : '个股大跌', `${extremes.name || extremes.symbol} ${fmtPct(extremes.change_pct)}`,
+    stock(extremes.symbol), 300_000, up ? 'surge' : 'drop')
+  signal.decision.sequence = up ? ['bull_ride', 'rocket_rise'] : ['zen', 'find_good_news']
+  return { baseline, event: signal }
 }
 
-export function alertSignals(payload: string, symbols: Set<string> | null, now: number): PetSignal[] {
+export function alertSignals(payload: string, symbols: Set<string> | null, now: number,
+  garden?: { phase: ReturnType<typeof gardenSession>; registered?: ReadonlySet<string>;
+    held: ReadonlySet<string>; watched: ReadonlySet<string> }): PetSignal[] {
   try {
     const alerts: unknown = JSON.parse(payload)?.alerts
     if (!Array.isArray(alerts)) return []
@@ -68,17 +117,33 @@ export function alertSignals(payload: string, symbols: Set<string> | null, now: 
       const parts = Array.isArray(signals) ? signals : []
       const broken = source === 'market' && parts.includes('signal_broken_limit_up')
       const limit = source === 'market' && parts.includes('signal_limit_up')
+      const limitDown = Boolean(garden && source === 'market' && parts.includes('signal_limit_down'))
+      if (garden && source === 'market' && !gardenTrading(garden.phase)) return []
       const dropped = source === 'strategy' && type === 'dropped'
-      const title = broken ? '炸板提醒' : limit ? '封板异动' : dropped ? '策略移出'
+      const title = limitDown ? '跌停提醒' : broken ? '炸板提醒' : limit ? (garden ? '涨停提醒' : '封板异动') : dropped ? '策略移出'
         : source === 'strategy' && type === 'new_entry' ? '策略新入选'
           : source === 'price' ? '到价提醒' : source === 'signal' ? '信号触发' : null
       if (!title) return []
       const detail = [typeof name === 'string' ? name : hasSymbol ? symbol : '', typeof message === 'string' ? message : '']
         .filter(Boolean).join(' · ').slice(0, 240)
-      return [petSignal('alert', JSON.stringify([source, type, rule_id, symbol, message]).slice(0, 512),
-        now, broken ? 100 : 90, broken ? 'panic' : limit ? 'rocket' : dropped ? 'bearish' : 'alert',
+      const keyed = garden && (broken || limit || limitDown)
+      const signal = petSignal('alert', keyed ? `garden.board:${limitDown ? 'down' : broken ? 'broken' : 'up'}:${symbol}`
+        : JSON.stringify([source, type, rule_id, symbol, message]).slice(0, 512),
+        now, broken ? 100 : garden && !keyed ? 70 : PET_PRIORITY.extreme,
+        broken || limitDown ? 'panic' : limit ? 'rocket' : dropped ? 'bearish' : 'alert',
         limit || source === 'signal' ? 'bull' : source === 'strategy' && !dropped ? 'gold' : 'warn',
-        limit ? 'flame' : 'alert_dot', title, detail, hasSymbol && !dropped ? stock(symbol) : { kind: 'page', path: '/monitor' })]
+        limit ? 'flame' : 'alert_dot', title, detail, hasSymbol && !dropped ? stock(symbol) : { kind: 'page', path: '/monitor' },
+        keyed ? EXTREME_COOLDOWN : undefined, broken ? 'broken' : limit ? 'surge' : undefined)
+      if (garden) {
+        const held = hasSymbol && garden.held.has(symbol)
+        if (limitDown) signal.decision.sequence = held ? ['icu'] : ['find_good_news']
+        else if (broken) signal.decision.sequence = ['broken_board']
+        else if (limit) signal.decision.sequence = held ? ['boss_chair']
+          : garden.registered && hasSymbol && garden.watched.has(symbol) && !garden.registered.has(symbol)
+            ? ['missed_rocket'] : ['rocket_rise']
+      } else if (broken) signal.decision.sequence = ['catch_knife']
+      else if (limit) signal.decision.sequence = ['bull_ride', 'rocket_rise']
+      return [signal]
     }).sort((a, b) => b.priority - a.priority)
   } catch {
     return []
@@ -92,7 +157,8 @@ export function reviewSignal(payload: string, now: number): PetSignal | undefine
     const done = event.type === 'done'
     return petSignal('calendar', done ? 'review.done' : 'review.generating', now, done ? 65 : 35,
       done ? 'cheer' : 'busy', done ? 'gold' : 'calm', 'book',
-      done ? '今日复盘已就绪' : '正在生成复盘', '点击查看复盘', { kind: 'page', path: '/review' }, 60_000)
+      done ? '今日复盘已就绪' : '正在生成复盘', '点击查看复盘', { kind: 'page', path: '/review' }, 60_000,
+      done ? 'review' : undefined)
   } catch {
     return
   }

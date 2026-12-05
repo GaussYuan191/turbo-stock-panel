@@ -1,0 +1,82 @@
+import { CLASSIC_MEMES, RALLY_MEMES, TRADING_MEMES, type MemeActionSlot, type PetActionSlot, type PetManifest } from './contracts'
+
+export const MEME_GROUPS = [
+  { label: '经典梗', slots: CLASSIC_MEMES },
+  { label: '盯盘百态', slots: TRADING_MEMES },
+  { label: '大涨庆祝', slots: RALLY_MEMES },
+]
+
+export const MEME_LABELS: Record<MemeActionSlot, string> = {
+  noodles: '关灯吃面', rooftop: '天台排队', catch_knife: '接飞刀', bicycle: '奥迪变单车',
+  breakeven: '回本就销户', icu: '进ICU了', defend_3000: '3000点保卫战', chives: '割不完的韭菜',
+  thigh_slap: '拍断大腿', zen: '看破红尘', double_down: '疯狂加仓', missed_rocket: '踏空了！',
+  long_wait: '等解套…', forced_hold: '被迫捂股', eat_dirt: '吃土中', find_good_news: '找利好',
+  bull_ride: '牛回速归！', count_cash: '数钱数到手抽筋', boss_chair: '格局打开', feast: '今晚加餐',
+  stock_god: '股神附体', shopping: '我要消费！', rocket_rise: '火箭起飞！', seaview: '别墅靠海',
+}
+
+export const MEME_CAPTIONS: Partial<Record<PetActionSlot, readonly [string, string]>> = {
+  thigh_slap: ['卖飞了！', 'Sold too early!'],
+  zen: ['功德+1 · 求解套', 'Zen trading'],
+  double_down: ['加！加！加！', 'Double Down!'],
+  missed_rocket: ['等等我！', 'Wait for me!'],
+  long_wait: ['等解套…', 'Old age waiting to break even'],
+  forced_hold: ['被迫捂股', 'Forced long-term investor'],
+  eat_dirt: ['吃土中', 'Eating dirt'],
+  find_good_news: ['找利好', 'Searching for good news'],
+  bull_ride: ['牛回速归！', 'The Bull is back!'],
+  count_cash: ['数钱数到手抽筋', 'Counting cash'],
+  boss_chair: ['格局打开', 'Pattern opened'],
+  feast: ['今晚加餐', 'Feast tonight!'],
+  stock_god: ['股神附体', 'Stock God'],
+  shopping: ['我要消费！', 'Shopping spree!'],
+  rocket_rise: ['火箭起飞！ · 涨涨涨！', 'To the moon!'],
+  seaview: ['别墅靠海', 'Seaview villa'],
+}
+
+const CHARACTER_LABELS: Record<string, Partial<Record<PetActionSlot, string>>> = {
+  'tsp-zhenpan-tiger': {
+    opening_watch: '伏击开盘', broken_board: '炸板竖毛', defend_3000: '猫爪守线', noodles: '关灯吃面',
+    missed_rocket: '踏空扑影', boss_chair: '涨停盖章', bull_ride: '虎啸翻红', feast: '今晚加餐',
+    thigh_slap: '拍断虎腿', stock_god: '虎神附体',
+  },
+  'tsp-bow-panda': {
+    opening_watch: '捧竹等开盘', broken_board: '炸板捂眼', forced_hold: '捂股织围巾', noodles: '关灯吃笋',
+    missed_rocket: '眼看它飞', breakeven: '回本松绑', bull_ride: '红盘撒花', feast: '今晚加笋',
+  },
+  'tsp-bronze-yak': {
+    opening_watch: '踩蹄等开盘', broken_board: '炸板急刹', defend_3000: '牛角守线', noodles: '收盘啃草',
+    missed_rocket: '踏空追箭', breakeven: '回本抖灰', bull_ride: '牛回冲锋', feast: '红盘摇铃',
+    catch_knife: '牛角拨飞刀', bicycle: '豪车变滑板车', thigh_slap: '卖飞气得跺蹄', eat_dirt: '啃土中',
+  },
+}
+
+export function characterActionLabel(id: string | undefined, slot: PetActionSlot) {
+  return id ? CHARACTER_LABELS[id]?.[slot] : undefined
+}
+
+export function actionCaption(manifest: PetManifest | undefined, slot: PetActionSlot): readonly [string, string?] | undefined {
+  const label = characterActionLabel(manifest?.id, slot)
+  if (label) return [label, MEME_CAPTIONS[slot]?.[1]]
+  const caption = MEME_CAPTIONS[slot]
+  if (!caption && manifest && Object.hasOwn(CHARACTER_LABELS, manifest.id) && Object.hasOwn(MEME_LABELS, slot)) {
+    return [MEME_LABELS[slot as MemeActionSlot]]
+  }
+  return caption
+}
+
+export function usesMarketMemes(manifest: PetManifest | undefined) {
+  return Boolean(manifest?.actions.noodles && (manifest.id === 'tsp-garden-panda' || Object.hasOwn(CHARACTER_LABELS, manifest.id)))
+}
+
+const RALLY_SEQUENCES = [
+  ['bull_ride', 'count_cash'],
+  ['boss_chair', 'feast'],
+  ['stock_god', 'shopping'],
+  ['rocket_rise', 'seaview'],
+] as const
+
+export function rallySequence(shanghaiDate: string) {
+  const day = Date.parse(`${shanghaiDate}T00:00:00Z`) / 86_400_000
+  return RALLY_SEQUENCES[day % RALLY_SEQUENCES.length] ?? RALLY_SEQUENCES[0]
+}
