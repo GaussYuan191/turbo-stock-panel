@@ -1,0 +1,28 @@
+# 花园熊猫 · 股民梗动作 V1
+
+使用内置 ImageGen 生成八格设定稿，再局部修订「割不完的韭菜」。
+
+## 首稿
+
+```text
+Use case: illustration-story. Asset: a single high-resolution landscape 3:2 Chinese desktop-pet character action concept sheet, first art draft for the original 花园熊猫.
+Image 1 is the authoritative character/model and linework reference from the app. Match this one individual in all eight scenes, with a softly triangular round head, a small long pear-shaped cream belly, tapered dark cocoa limbs, small dark rounded ears, charcoal eye patches, peach blush, and above all the exact signature two light-olive leaves and pale pink five-petal flower on its head. Do not use the generic round panda from Image 2. Image 2 is a reference only for the user's eight stock-market internet jokes and for immediate readability of each gag. Draw new poses and scenes.
+Layout: one landscape concept sheet on warm oatmeal paper with a very faint warm grid, subtle print grain, wide margins and open gutters. One strong dark cocoa title at the top, exactly “花园熊猫 · 股民梗动作” and a small “美术设定 V1”. Exactly eight balanced vignettes, 4 equally wide panels per row, 2 rows, left to right in the order below. Each clears its own panel with nothing cropped or mingled. Put the exact specified bold Chinese caption below each scene, typeset horizontally in dark cocoa at the same size and baseline, no English subtitles. Use expressive painted 2D storybook sticker art, confident slightly irregular dark brown outlines and matte gouache shading close to Image 1; cinematic small pools of light where appropriate; silhouette and emotion legible at desktop pet scale. Face and paws are the focal points. Authentic humorous melancholy, warm and gently absurd. Each panda pose noticeably different, with only 1–3 focal props. Illustrate the funniest peak of each movement, with expressive action lines, rather than a still catalogue of props.
+Top row:
+1 “关灯吃面” — almost-black navy little corner, switched-off pull-cord desk lamp, green declining zigzag as the only light from an old monitor (A-share green means down). On its tiny wooden stool the panda hunches over an instant noodle bowl, slurping a clearly visible strand with chopsticks, hot steam catching the monitor light and one big tear rolling as it eats. Keep its flower and sprout shape readable in the low light.
+2 “天台排队” — breezy everyday rooftop observation terrace, panda seated safely on a bench behind a solid waist-high guardrail, no ledge or drop in view, cloud-blue sky. Orange scarf whips sideways, shoulder slump and blank stare, both paws clutch a prominent numbered ticket reading exactly “999号”. Compact sign reads “天台风很大，请排队”.
+3 “接飞刀” — panda wide-eyed, stepping and lunging on tiptoes, trying to catch toy-like green plunging candlestick arrows shaped like stylized blunt little flying knives. Graphic (not a real weapon), no impact. One arrow dominates, green zigzag in the background and a few dynamic motion streaks. Flower bobbles, eyebrows raised, no duplicates of paws.
+4 “奥迪变单车” — three-quarter side view of panda miserably pedaling a conspicuously old small olive bicycle with an uneven front basket and one tear blown back, clear wheel silhouette and pedaling motion. Above, compact thought cloud with an elegant gray luxury sedan cleanly crossed out in muted red.
+Bottom row:
+5 “回本就销户” — kneeling on little oat-colored cushion, paws clasped, gripping a folded cream form titled exactly “销户申请”, watery eyes and earnestly tilted face. Short speech bubble reads exactly “回本就销户！”.
+6 “进ICU了” — funny symbolic pale mint infirmary, flower and leaves still visible above a cooling patch. Panda sprawls under a quilt in a small hospital bed, one paw out, tired eyes. IV bag says exactly “解套资金”. Monitor displays a bold A-share green declining zigzag instead of an ECG. Strong clean silhouettes, no distressing anatomy.
+7 “3000点保卫战” — panda in an oversized toy helmet with its signature pink flower poking out, bracing with one foot back. Wooden toy sword held sideways and broad round toy shield facing camera marked exactly “3000点”. Large green downward arrows and two legible floating “跌” characters bounce off the shield in a comic dust puff.
+8 “割不完的韭菜” — grin through a tear, panda holding a little mustard watering can overhead and deliberately watering a tuft of long fresh green chives sprouting from its very own head. Its original pink flower remains recognizable beside the chives. Text in a short horizontal side speech balloon reads exactly “割不完，根本割不完！”.
+Proofread the eight short Chinese captions and prop labels. Emphasize animation-ready poses, graphic negative space, individually chosen moods and a single cohesive character. No placeholder letters, additional copy, credits, watermark, extra panels or duplicate body features.
+```
+
+## 局部修订
+
+```text
+Precisely edit the supplied finished 4×2 concept sheet “花园熊猫 · 股民梗动作”. Change only the illustration within the bottom-right panel “割不完的韭菜”: raise the little mustard-yellow watering can to the side of, and slightly above, the panda’s crown, and draw a short clearly connected arc of three light-blue droplets falling from its spout directly onto the long green chive leaves, with one droplet touching a leaf. One raised dark-cocoa paw holds the handle, the other paw rests naturally in the lap. Retain the pink flower, the happy little smile through one tear, the seated pose, round-eared slim-bellied identity, original framing, line style and cream paper. Keep the bottom-right title and speech bubble exactly as supplied, legible and untouched. Preserve the header, all seven other vignettes, every caption and prop label, spacing, canvas boundaries, colors and all of the rest of the original artwork. Same 3:2 landscape size.
+```
