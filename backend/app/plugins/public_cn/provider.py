@@ -1063,6 +1063,16 @@ class PublicChinaProvider:
 
         return minute(symbol, day)
 
+    def get_recent_minute_closes(self, symbol: str, day: date) -> dict:
+        from app.plugins.public_cn.minute_closes import fetch_minute_closes
+
+        return fetch_minute_closes(self._get, _ticker(symbol), day)
+
+    def get_industry_minute_sessions(self, code: str, *, history: bool = True) -> dict:
+        from app.plugins.public_cn.industry_minutes import fetch_industry_sessions
+
+        return fetch_industry_sessions(self._get, code, history=history)
+
     def get_adj_factors(
         self, symbols, start_time, end_time, asset_type="stock", on_chunk_done=None
     ):

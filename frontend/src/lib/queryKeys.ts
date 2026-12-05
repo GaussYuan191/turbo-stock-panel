@@ -13,11 +13,14 @@ export const DAILY_DATA_QUERY_PREFIXES = new Set([
   'index-quotes', 'index-daily', 'watchlist-enriched', 'kline-batch', 'kline', 'kline-latest', 'stock-levels',
   'regime-history', 'regime-latest', 'regime-states', 'regime-coverage', 'regime-phases', 'regime-mainline',
   'research-observation-trends', 'research-trend-workbench', 'limit-ladder',
+  'research-market-session', 'research-industry-members', 'research-closing-session', 'research-first-yin',
+  'research-sector-direction', 'research-board-context', 'research-dip-buy',
 ])
 
 /** 分钟落盘补拉后的体检与直接消费查询, 不影响日K/财务或独立的指数分钟数据。 */
 export const MINUTE_DATA_QUERY_PREFIXES = new Set([
   'minute-gaps', 'minute-batch', 'kline-minute', 'kline-minute-range',
+  'research-market-session', 'research-closing-session',
 ])
 
 /** 扩展数据写入后的结构、序列和列表消费方。日K仅刷新携带扩展列的查询。 */
@@ -25,6 +28,8 @@ export const EXT_DATA_QUERY_PREFIXES = new Set([
   'ext-data', 'ext-data-rows', 'ext-data-schema-all', 'ext-schema-all', 'ext-series',
   'watchlist-enriched', 'screener-cached', 'dimension-members', 'dimension-intraday',
   'table-schema', 'custom-signals-options',
+  'research-market-session', 'research-industry-members',
+  'research-sector-direction', 'research-board-context',
 ])
 
 const screenerCachedPrefix = ['screener-cached'] as const
@@ -81,6 +86,17 @@ export const QK = {
   observationLabels:    ['research-observation-labels'] as const,
   trendEventArchive:    ['research-trend-event-archive'] as const,
   portfolioQuotes:      (symbols: string[]) => ['research-portfolio-quotes', symbols] as const,
+  researchMarketSessionRoot: ['research-market-session'] as const,
+  researchMarketSession: (date?: string, samples = false) => ['research-market-session', date ?? 'latest', samples] as const,
+  researchBenchmark: (symbol: string, date: string) => ['research-benchmark', symbol, date] as const,
+  researchIndustryIndicesRoot: ['research-industry-indices'] as const,
+  researchIndustryIndices: (date?: string) => ['research-industry-indices', date ?? 'latest'] as const,
+  researchSectorDirection: (scope: string, date?: string) => ['research-sector-direction', scope, date ?? 'latest'] as const,
+  researchBoardContext: (date: string) => ['research-board-context', date] as const,
+  researchDipBuy: (date?: string) => ['research-dip-buy', date ?? 'latest'] as const,
+  researchIndustryMembers: (industry: string, date: string) => ['research-industry-members', industry, date] as const,
+  researchClosingSession: (date?: string) => ['research-closing-session', date ?? 'latest'] as const,
+  researchFirstYin: (date?: string) => ['research-first-yin', date ?? 'latest'] as const,
   watchlistEnriched:    (ext?: string) => ['watchlist-enriched', ext ?? ''] as const,
   // 异动边缘总览 (开启监控时才查询, 参数为 min_closeness/limit)
   abnormalOverview:     (minCloseness: number, limit: number) => ['abnormal-overview', minCloseness, limit] as const,

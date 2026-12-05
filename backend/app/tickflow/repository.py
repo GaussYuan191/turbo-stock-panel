@@ -1415,6 +1415,27 @@ class KlineRepository:
             df = cache.clear() if df.is_empty() else df.select(existing)
         return df.sort(["symbol", "date"])
 
+    def get_persisted_enriched_range(self, start: date, end: date, columns: list[str]) -> pl.DataFrame | None:
+        """Read stored columns from a bounded stock window, independent of live caches."""
+        self._assert_daily_usable(end=end)
+        root = self.store.data_dir / enriched_dirname("stock")
+        start_iso, end_iso = start.isoformat(), end.isoformat()
+        try:
+            generation = self.get_enriched_generation_snapshot("stock").through(end)
+            parts = [
+                str(part / "part.parquet") for part in sorted(root.glob("date=*"))
+                if start_iso <= part.name[5:] <= end_iso and (part / "part.parquet").is_file()
+            ]
+            if not parts:
+                return None
+            query = scan_enriched_parquet(parts, glob=False).filter(pl.col("date").is_between(start, end)).select(columns)
+            frame = guarded_collect(query)
+            if self.get_enriched_generation_snapshot("stock").through(end) == generation:
+                return frame
+        except EnrichedGenerationUnavailableError:
+            pass
+        return None
+
     def get_enriched_history_span(self) -> tuple[date, date] | None:
         """内存 enriched 历史缓存的可用日期区间 (含端点); 不可用/预热中返回 None。
 
@@ -1991,6 +2012,14 @@ class KlineRepository:
             return frame
         return legacy_minutes_at_trade_price(frame, self.store.data_dir, asset_type)
 
+    def minute_session_symbols(self, trade_date: date) -> list[str]:
+        """List stocks present in a single local minute partition."""
+        path = self._minute_partition_path("stock", trade_date)
+        if path is None:
+            return []
+        symbols = guarded_collect(pl.scan_parquet(path, glob=False).select(pl.col("symbol").drop_nulls().unique()))
+        return symbols["symbol"].sort().to_list()
+
     def _read_minute_dates(self, symbols, dates, asset_type) -> pl.DataFrame:
         if not symbols or not dates:
             return pl.DataFrame()
@@ -2271,7 +2300,7 @@ class KlineRepository:
             return None
         return None
 
-    def latest_enriched_date(self, asset_type: str = "stock") -> date | None:
+    def latest_enriched_date(self, asset_type: str = "stock", *, through: date | None = None) -> date | None:
         """Return the newest partition available to matrix-native consumers."""
         dirname = enriched_dirname(asset_type)
         root = self.store.data_dir / dirname
@@ -2283,7 +2312,7 @@ class KlineRepository:
                 value = date.fromisoformat(partition.name.removeprefix("date="))
             except ValueError:
                 continue
-            if latest is None or value > latest:
+            if (through is None or value <= through) and (latest is None or value > latest):
                 latest = value
         return latest
 

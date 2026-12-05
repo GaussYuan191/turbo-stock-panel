@@ -1,15 +1,28 @@
-"""Read models for the research observation pool and registered holdings."""
+"""Routes for the migrated research workbenches."""
 
-from fastapi import APIRouter, HTTPException, Request
+from datetime import date
+from typing import Literal
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app.data_providers.base import ProviderRequestError
 from app.extensions import BACKEND_EXTENSION_API_VERSION, BackendExtensionRegistrar
 from app.market_time import cn_now
 from app.services import watchlist
 from app.services.quote_freshness import QuoteFreshness
+from app.services.shared_work import WorkBusyError
 from app.services.watchlist_quotes import read_symbol_quotes
 from app.strategy.lots import load_all
 
+from .closing import closing_session
+from .constituent_resonance import SCOPE as CONSTITUENTS
+from .constituent_resonance import acquire_samples, read_samples
+from .first_yin import first_yin_snapshot
+from .industry_resonance import acquire_industries, begin_industry_acquisition, read_industries
+from .market import industry_members, market_session
+from .resonance import BENCHMARKS, acquire_benchmark, read_benchmark
+from .short_term import board_context, closed_day, dip_buy, sector_direction
 from .storage import archive_events, read_archive, read_labels, save_label
 from .trend import read_inputs, read_trends, workbench_trend
 from .trend_events import replay_events
@@ -100,3 +113,139 @@ def save_trend_event_archive(request: Request):
     snapshot = _build_workbench(repo)
     events = [{"version": 1, **event} for event in snapshot["events"]]
     return {"added": archive_events(repo.store.data_dir, events)}
+
+
+def _validate_date(day: date | None, today: date) -> None:
+    if day and day > today:
+        raise HTTPException(422, "交易日不能晚于今天")
+
+
+@router.get("/market-session")
+def research_market_session(request: Request, trade_date: date | None = None, include_constituent_samples: bool = False):
+    today = cn_now().date()
+    _validate_date(trade_date, today)
+    try:
+        repo = request.app.state.repo
+        result = market_session(repo, trade_date, today)
+        if include_constituent_samples:
+            result = {**result, "samples": read_samples(repo.store.data_dir, date.fromisoformat(result["date"]))}
+        return result
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/resonance-benchmark")
+def research_benchmark(request: Request, trade_date: date, symbol: str):
+    _validate_date(trade_date, cn_now().date())
+    if symbol not in BENCHMARKS:
+        raise HTTPException(422, "请选择市场共振支持的基准")
+    return read_benchmark(request.app.state.repo.store.data_dir, symbol, trade_date)
+
+
+@router.post("/resonance-benchmark")
+def fetch_research_benchmark(request: Request, trade_date: date, symbol: str):
+    _validate_date(trade_date, cn_now().date())
+    if symbol not in BENCHMARKS:
+        raise HTTPException(422, "请选择市场共振支持的基准")
+    try:
+        return acquire_benchmark(request.app.state.repo.store.data_dir, symbol, trade_date, request.app.state.capabilities)
+    except ProviderRequestError as exc:
+        raise HTTPException(502, "分钟数据源暂时无法获取所选基准") from exc
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/resonance-industries")
+def research_resonance_industries(request: Request, trade_date: date | None = None):
+    repo = request.app.state.repo
+    today = cn_now().date()
+    _validate_date(trade_date, today)
+    day = trade_date or repo.latest_daily_date() or today
+    return read_industries(repo.store.data_dir, day)
+
+
+@router.post("/resonance-industries")
+def fetch_research_resonance_industries(request: Request, background: BackgroundTasks, trade_date: date):
+    _validate_date(trade_date, cn_now().date())
+    data_dir = request.app.state.repo.store.data_dir
+    progress, start = begin_industry_acquisition(data_dir, trade_date)
+    if start:
+        background.add_task(acquire_industries, data_dir, trade_date)
+    return progress
+
+
+@router.post("/resonance-constituents")
+def fetch_research_resonance_constituents(request: Request, background: BackgroundTasks, trade_date: date):
+    _validate_date(trade_date, cn_now().date())
+    repo = request.app.state.repo
+    progress, start = begin_industry_acquisition(repo.store.data_dir, trade_date, CONSTITUENTS)
+    if start:
+        background.add_task(acquire_samples, repo, trade_date)
+    return progress
+
+
+@router.get("/industry-members")
+def research_industry_members(request: Request, trade_date: date, industry: str = Query(min_length=1, max_length=150)):
+    _validate_date(trade_date, cn_now().date())
+    return {"items": industry_members(request.app.state.repo, industry, trade_date)}
+
+
+@router.get("/closing-session")
+def research_closing_session(request: Request, trade_date: date | None = None):
+    now = cn_now()
+    _validate_date(trade_date, now.date())
+    try:
+        return closing_session(request.app.state.repo, trade_date, now)
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/first-yin")
+def research_first_yin(request: Request, trade_date: date | None = None):
+    now = cn_now()
+    _validate_date(trade_date, now.date())
+    try:
+        return first_yin_snapshot(request.app.state.repo, trade_date, now)
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/sector-direction")
+def research_sector_direction(request: Request, scope: Literal["industry", "concept"] = "industry", trade_date: date | None = None):
+    now = cn_now()
+    _validate_date(trade_date, now.date())
+    repo = request.app.state.repo
+    latest = closed_day(repo, now)
+    if trade_date is not None and trade_date > latest:
+        return {"date": trade_date.isoformat(), "scope": scope, "items": []}
+    try:
+        return sector_direction(repo, scope, trade_date or latest)
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/board-context")
+def research_board_context(request: Request, trade_date: date):
+    now = cn_now()
+    _validate_date(trade_date, now.date())
+    repo = request.app.state.repo
+    if trade_date > closed_day(repo, now):
+        return {"date": trade_date.isoformat(), "items": {}}
+    try:
+        return board_context(repo, trade_date)
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.get("/dip-buy")
+def research_dip_buy(request: Request, trade_date: date | None = None):
+    now = cn_now()
+    _validate_date(trade_date, now.date())
+    repo = request.app.state.repo
+    latest = closed_day(repo, now)
+    if trade_date is not None and trade_date > latest:
+        return {"date": trade_date.isoformat(), "items": [], "status": "missing"}
+    try:
+        return dip_buy(repo, trade_date or latest)
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc

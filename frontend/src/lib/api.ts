@@ -2934,6 +2934,144 @@ export interface UpdateInfo {
 }
 
 // ===== API surface =====
+export interface ResearchIndustry {
+  name: string
+  members: number
+  minute_members: number
+  daily: { change: number; up: number; covered: number } | null
+  curve: (number | null)[]
+}
+
+export interface ResearchMarketSession {
+  date: string
+  times: string[]
+  industries: ResearchIndustry[]
+  minute_status: string
+  minute_reason: string | null
+  basis: string | null
+  minute_dates: string[]
+  samples?: {
+    dates: string[]
+    items: { name: string; symbols: string[]; points: [string, number][] }[]
+    progress: ResearchIndustryAcquisition | null
+  }
+}
+
+export interface ResearchBenchmark {
+  symbol: string
+  date: string
+  rows: { datetime: string; close: number }[]
+  source: string | null
+  frequency?: '1m'
+  status?: 'acquired' | 'unavailable' | 'unsupported' | 'retained'
+  available_dates: string[]
+}
+
+export interface ResearchIndustryAcquisition {
+  date: string
+  status: 'running' | 'complete' | 'partial' | 'unavailable' | 'failed' | 'unsupported'
+  covered: number
+  checked: number
+  total: number
+  missing: { code: string; reason: string }[]
+  available_dates: string[]
+}
+
+export interface ResearchIndustryIndices {
+  date: string
+  dates: string[]
+  source: string
+  items: {
+    code: string
+    name: string
+    points: [string, number][]
+    daily_change: number | null
+    source?: string | null
+    breadth?: { up: number; covered: number } | null
+  }[]
+  progress: ResearchIndustryAcquisition | null
+}
+
+export interface ResearchSectorDirection {
+  name: string
+  direction: number | null
+  turnover: number | null
+  amount_covered: number
+  up: number
+  covered: number
+  change: number
+  leader: string
+}
+
+export interface ResearchBoardContext {
+  themes: string[]
+  turnover: number | null
+  previous_turnover: number | null
+}
+
+export interface ResearchDipCandidate {
+  symbol: string
+  name: string | null
+  close: number
+  change: number
+  recent_boards: number
+  ma10: number
+  ma20: number
+  ma30: number
+  distance10: number
+  distance20: number
+}
+
+export type ResearchClosingTier = 'active' | 'confirm' | 'retreat' | 'insufficient'
+export interface ResearchClosingItem {
+  symbol: string
+  name: string | null
+  tier: ResearchClosingTier
+  score: number | null
+  baseline: number | null
+  latest: number | null
+  at: string | null
+  high: number | null
+  low: number | null
+  tail_return: number | null
+  late_return: number | null
+  close_position: number | null
+  volume_pace: number | null
+  drawdown: number | null
+  efficiency: number | null
+  day_open: number | null
+  previous_close: number | null
+  minutes: number
+  continuous: number
+  final_bar: boolean
+  dimensions: Record<'direction' | 'position' | 'volume' | 'path' | 'levels', number | null>
+  curve: [string, number][]
+}
+
+export type ResearchFirstYinState = 'divergence' | 'waiting' | 'confirmed' | 'failed' | 'insufficient'
+export interface ResearchFirstYinItem {
+  symbol: string
+  name: string | null
+  themes: string[]
+  peak_date: string
+  peak_boards: number
+  divergence_date: string
+  confirm_line: number | null
+  failure_line: number | null
+  divergence_close: number | null
+  yin: boolean | null
+  state: ResearchFirstYinState
+  reason: string
+  result_date: string | null
+  sessions: number
+  latest_close: number | null
+  repair: number | null
+  turnover: number | null
+  turnover_ratio: number | null
+}
+
+const researchSessionQuery = (date?: string) => date ? `?trade_date=${encodeURIComponent(date)}` : ''
+
 export const api = {
   health: () => request<{ status: string; version: string; mode: string }>('/health'),
 
@@ -3912,6 +4050,47 @@ export const api = {
     request<{ events: TrendEvent[] }>('/api/custom/research-flow/trend-event-archive'),
   archiveResearchTrendEvents: () =>
     request<{ added: number }>('/api/custom/research-flow/trend-event-archive', { method: 'POST' }),
+  researchMarketSession: (date?: string, samples = false) => {
+    const params = new URLSearchParams(date ? { trade_date: date } : {})
+    if (samples) params.set('include_constituent_samples', 'true')
+    const query = params.toString()
+    return request<ResearchMarketSession>(`/api/custom/research-flow/market-session${query ? `?${query}` : ''}`)
+  },
+  researchBenchmark: (symbol: string, date: string, acquire = false) =>
+    request<ResearchBenchmark>(
+      `/api/custom/research-flow/resonance-benchmark?${new URLSearchParams({ symbol, trade_date: date })}`,
+      { method: acquire ? 'POST' : 'GET', timeoutMs: acquire ? 25_000 : undefined },
+    ),
+  researchIndustryIndices: (date?: string) =>
+    request<ResearchIndustryIndices>(`/api/custom/research-flow/resonance-industries${researchSessionQuery(date)}`),
+  acquireResearchIndustryIndices: (date: string) =>
+    request<ResearchIndustryAcquisition>(`/api/custom/research-flow/resonance-industries${researchSessionQuery(date)}`, { method: 'POST' }),
+  acquireResearchConstituentMinutes: (date: string) =>
+    request<ResearchIndustryAcquisition>(`/api/custom/research-flow/resonance-constituents${researchSessionQuery(date)}`, { method: 'POST' }),
+  researchSectorDirection: (scope: 'industry' | 'concept', date?: string) =>
+    request<{ date: string; scope: string; items: ResearchSectorDirection[] }>(
+      `/api/custom/research-flow/sector-direction?${new URLSearchParams(date ? { scope, trade_date: date } : { scope })}`,
+    ),
+  researchBoardContext: (date: string) =>
+    request<{ date: string; items: Record<string, ResearchBoardContext> }>(
+      `/api/custom/research-flow/board-context${researchSessionQuery(date)}`,
+    ),
+  researchDipBuy: (date?: string) =>
+    request<{ date: string; status: 'ok' | 'missing' | 'insufficient'; items: ResearchDipCandidate[] }>(
+      `/api/custom/research-flow/dip-buy${researchSessionQuery(date)}`,
+    ),
+  researchIndustryMembers: (industry: string, date: string) =>
+    request<{ items: { symbol: string; name: string | null; change: number | null }[] }>(
+      `/api/custom/research-flow/industry-members?${new URLSearchParams({ industry, trade_date: date })}`,
+    ),
+  researchClosingSession: (date?: string) =>
+    request<{ date: string; mode: 'closed' | 'live' | 'waiting'; minute_dates: string[]; universe: number; items: ResearchClosingItem[] }>(
+      `/api/custom/research-flow/closing-session${researchSessionQuery(date)}`,
+    ),
+  researchFirstYin: (date?: string) =>
+    request<{ date: string; trading_dates: string[]; status: string; items: ResearchFirstYinItem[] }>(
+      `/api/custom/research-flow/first-yin${researchSessionQuery(date)}`,
+    ),
   watchlistEnriched: (extColumns?: string) =>
     request<{
       rows: any[]

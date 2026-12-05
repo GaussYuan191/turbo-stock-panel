@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -348,6 +349,8 @@ def build_sector_rotation(
     exclude_sectors: list[str] | None = None,
     auto_rows: int | None = None,
     sort_by: str = "activity",
+    trade_date: date | None = None,
+    all_industries: bool = False,
 ) -> dict:
     """计算盘中板块切换走势 (概念/行业二选一)。
 
@@ -399,15 +402,18 @@ def build_sector_rotation(
 
     data_dir: Path = repo.store.data_dir
     cache_key = (
-        kind, flow_field or "", top, bucket_minutes, tuple(series_names or ()),
-        exclude_effective, rows_limit, sort_by,
+        data_dir, kind, flow_field or "", top, bucket_minutes, tuple(series_names or ()),
+        exclude_effective, rows_limit, sort_by, trade_date, all_industries,
     )
     now = time.monotonic()
     hit = _cache.get(cache_key)
     if hit is not None and (now - _cache_ts.get(cache_key, 0.0)) < _CACHE_TTL:
         return hit
 
-    result = _compute(repo, data_dir, kind, flow_field, top, bucket_minutes, series_names, exclude_effective, rows_limit, sort_by)
+    result = _compute(
+        repo, data_dir, kind, flow_field, top, bucket_minutes, series_names,
+        exclude_effective, rows_limit, sort_by, trade_date=trade_date, all_industries=all_industries,
+    )
     _cache[cache_key] = result
     _cache_ts[cache_key] = time.monotonic()
     while len(_cache) > _CACHE_MAX_ENTRIES:
@@ -419,11 +425,15 @@ def build_sector_rotation(
     return result
 
 
-def _compute(repo, data_dir: Path, kind: str, flow_field: str | None, top: int, bucket_minutes: int, series_names: list[str] | None, exclude_sectors: tuple[str, ...], auto_rows: int, sort_by: str) -> dict:
+def _compute(
+    repo, data_dir: Path, kind: str, flow_field: str | None, top: int,
+    bucket_minutes: int, series_names: list[str] | None, exclude_sectors: tuple[str, ...],
+    auto_rows: int, sort_by: str, *, trade_date: date | None = None, all_industries: bool = False,
+) -> dict:
     minute_dir = data_dir / "kline_minute"
-    target = _latest_minute_partition(minute_dir)
-    if not target:
-        return {"status": "no_data", "reason": "minute_missing", "kind": kind}
+    target = trade_date.isoformat() if trade_date else _latest_minute_partition(minute_dir)
+    if not target or not (minute_dir / f"date={target}" / "part.parquet").is_file():
+        return {"status": "no_data", "reason": "minute_missing", "kind": kind, **({"date": target} if target else {})}
 
     map_df, member_count = _load_concept_map_df(repo, kind)
     if map_df.is_empty() or member_count == 0:
@@ -616,7 +626,9 @@ def _compute(repo, data_dir: Path, kind: str, flow_field: str | None, top: int, 
     # 展示板块与分钟桶涨幅矩阵 (前端热力图/走势线共用): 自定义监控板块 (≤20,
     # 剔除当日无行情的, 不过滤) 或活跃榜 (sort_by 维度降序, 先剔除排除名单与
     # 超成员数上限的板块, 不足展示行数时回退不过滤)
-    if series_names:
+    if all_industries:
+        display_names = sorted(all_names)
+    elif series_names:
         known = set(all_names)
         display_names = [n for n in series_names if n in known]
     else:
