@@ -52,7 +52,7 @@ export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
   {
     id: 'group:monitor-portfolio',
     label: '监控与持仓',
-    pages: ['/monitor', '/research/portfolio', '/lots', '/review'],
+    pages: ['/monitor', '/research/portfolio', '/lots', '/review', '/journal'],
   },
   KNOWLEDGE_GROUP_SPEC,
   {
@@ -69,6 +69,7 @@ const ANCHORED_AFTER: Record<string, string> = {
   '/event-calendar': '/stock-analysis',
   '/kline-training': '/research/engines',
   '/national-team': '/regime',
+  '/journal': '/review',
 }
 
 /** 根据当前可用页面生成按交易工作流分组的推荐布局，同时保留已有布局中的离线引用。 */

@@ -14,7 +14,7 @@ export const DAILY_DATA_QUERY_PREFIXES = new Set([
   'regime-history', 'regime-latest', 'regime-states', 'regime-coverage', 'regime-phases', 'regime-mainline',
   'research-observation-trends', 'research-trend-workbench', 'limit-ladder',
   'research-market-session', 'research-industry-members', 'research-closing-session', 'research-first-yin',
-  'research-sector-direction', 'research-board-context', 'research-dip-buy',
+  'research-sector-direction', 'research-board-context', 'research-dip-buy', 'research-portfolio-pnl-history',
 ])
 
 /** 分钟落盘补拉后的体检与直接消费查询, 不影响日K/财务或独立的指数分钟数据。 */
@@ -86,6 +86,8 @@ export const QK = {
   observationLabels:    ['research-observation-labels'] as const,
   trendEventArchive:    ['research-trend-event-archive'] as const,
   portfolioQuotes:      (symbols: string[]) => ['research-portfolio-quotes', symbols] as const,
+  portfolioAccounts:    ['research-portfolio-accounts'] as const,
+  portfolioPnlHistory:  (days = 30) => ['research-portfolio-pnl-history', days] as const,
   researchMarketSessionRoot: ['research-market-session'] as const,
   researchMarketSession: (date?: string, samples = false) => ['research-market-session', date ?? 'latest', samples] as const,
   researchBenchmark: (symbol: string, date: string) => ['research-benchmark', symbol, date] as const,
@@ -93,7 +95,8 @@ export const QK = {
   researchIndustryIndices: (date?: string) => ['research-industry-indices', date ?? 'latest'] as const,
   researchSectorDirection: (scope: string, date?: string) => ['research-sector-direction', scope, date ?? 'latest'] as const,
   researchBoardContext: (date: string) => ['research-board-context', date] as const,
-  researchDipBuy: (date?: string) => ['research-dip-buy', date ?? 'latest'] as const,
+  researchDipBuy: (date?: string, minBoards = 2, tolerance = 0.02) =>
+    ['research-dip-buy', date ?? 'latest', minBoards, tolerance] as const,
   researchIndustryMembers: (industry: string, date: string) => ['research-industry-members', industry, date] as const,
   researchClosingSession: (date?: string) => ['research-closing-session', date ?? 'latest'] as const,
   researchFirstYin: (date?: string) => ['research-first-yin', date ?? 'latest'] as const,
@@ -236,6 +239,12 @@ export const QK = {
   reviewReports:        ['review-reports'] as const,
   reviewContext:        (asOf?: string, slot?: string, groupId?: string | null) =>
                           ['review-context', asOf ?? 'latest', slot ?? 'auto', groupId ?? ''] as const,
+
+  // 每日复盘总结与交易日志
+  journalMeta:          ['journal-meta'] as const,
+  journalSnapshot:      (date?: string) => ['journal-snapshot', date ?? 'latest'] as const,
+  journalEntries:       (limit = 90) => ['journal-entries', limit] as const,
+  journalStats:         (days = 30) => ['journal-stats', days] as const,
 
   // 概念涨幅轮动矩阵
   rpsRotation:          (days: number) => ['rps-rotation', days] as const,

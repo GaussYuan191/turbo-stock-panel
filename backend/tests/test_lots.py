@@ -105,6 +105,13 @@ def test_normalize_lot_defaults():
     assert n["qty"] == 0 and n["lead_days"] == 1
     assert n["created_at"]
     assert n["symbol"] == "600519.SH"
+    assert n["account"] == lots_domain.DEFAULT_ACCOUNT
+
+    custom = lots_domain.normalize_lot({"id": "lot_y", "symbol": "600519.SH", "cost_price": 10, "account": " 华泰主账户 "})
+    assert custom["account"] == "华泰主账户"
+
+    with pytest.raises(ValueError):
+        lots_domain.validate_lot({**_lot(), "account": "A" * 41})
 
 
 # ── sync_lot 一致性 (校验先行 / 级联 / 单次重载) ─────────

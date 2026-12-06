@@ -28,10 +28,12 @@ def _isolated(tmp_path, monkeypatch):
     preferences._invalidate_cache()
     market_news.reset_cache()
     market_recap_context.reset_global_cache()
+    market_recap_context.reset_basis_cache()
     yield tmp_path
     preferences._invalidate_cache()
     market_news.reset_cache()
     market_recap_context.reset_global_cache()
+    market_recap_context.reset_basis_cache()
 
 
 # ---------------------------------------------------------------- 1. 实时快讯获取与切换
@@ -431,3 +433,80 @@ def test_preferences_slots_migration_and_scheduler_sync(monkeypatch):
         assert called["stream"] == 0
 
     asyncio.run(_exercise())
+
+
+# ---------------------------------------------------------------- 6. 宏观/量价/盘面结构/基差提示词与期指基差获取
+def test_prompts_cover_macro_volume_structure_and_basis():
+    for slot_id in ("pre_open", "morning", "midday", "late_session", "post_close"):
+        prompt = market_recap.effective_system_prompt(slot_id)
+        for keyword in ("宏观", "量价", "盘面结构", "基差"):
+            assert keyword in prompt, f"{slot_id} prompt missing {keyword}"
+
+    user_msg = market_recap._build_user_prompt(
+        overview={
+            "as_of": "2026-12-06",
+            "indices": [{"name": "上证指数", "last_price": 3420.0, "change_pct": 0.85}],
+            "breadth": {"up": 3200, "down": 1800, "flat": 150, "up_pct": 62.1, "median_pct": 0.48, "avg_pct": 0.65, "strong_up": 410, "strong_down": 85},
+            "amount": {"total": 1.65e12},
+            "limit": {"limit_up": 72, "broken": 18, "limit_down": 4, "seal_rate": 80, "max_boards": 5},
+            "trend": {"above_ma5_pct": 66, "above_ma20_pct": 54, "above_ma60_pct": 48, "new_high": 120, "new_low": 35},
+            "activity": {"avg_turnover": 2.35, "high_turnover": 820, "vol_ratio": 1.18, "high_vol_ratio": 22.4},
+            "boards": [{"board": "创业板", "avg_pct": 1.45}],
+            "emotion": {"score": 68, "label": "偏暖"},
+        },
+        news=[],
+        focus="",
+        slot="post_close",
+        context_bundle={
+            "global": {"items": []},
+            "news": {"items": []},
+            "futures_basis": {
+                "items": [
+                    {
+                        "code": "IF",
+                        "spot_name": "沪深300",
+                        "futures_price": 3950.2,
+                        "spot_price": 3962.5,
+                        "basis": -12.3,
+                        "basis_pct": -0.31,
+                        "state": "贴水",
+                    }
+                ]
+            },
+        },
+    )
+    assert "股指期货基差 (IF/IH/IC/IM)" in user_msg
+    assert "基差 -12.30 点 (-0.310%, 贴水)" in user_msg
+    assert "中位数 +0.48%" in user_msg
+    assert "分板块盘面结构: 创业板(+1.45%)" in user_msg
+
+    # 历史日期严格零前瞻: 不返回实时基差
+    hist = market_recap_context.fetch_futures_basis(as_of=date(2020, 1, 2))
+    assert hist["historical"] is True
+    assert hist["items"] == []
+    assert "暂缺" in market_recap_context.format_futures_basis_block(hist)
+
+
+def test_fetch_futures_basis_parses_sina_payload(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(market_recap_context, "cn_now", lambda: datetime(2026, 12, 6, 14, 0, tzinfo=CN_TZ))
+
+    raw = (
+        'var hq_str_nf_IF0="沪深300,3950,3955,3940.0,3960,3930,0,0,3942";\n'
+        'var hq_str_sh000300="沪深300,3950,3952,3955.0,3965,3940";\n'
+    ).encode("gb18030")
+
+    class _FakeResp:
+        content = raw
+
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: _FakeResp())
+    res = market_recap_context.fetch_futures_basis(refresh=True)
+    assert len(res["items"]) == 1
+    if_item = res["items"][0]
+    assert if_item["code"] == "IF"
+    assert if_item["basis"] == -15.0
+    assert if_item["state"] == "贴水"

@@ -222,4 +222,23 @@ describe('nav layout', () => {
     const keptFlat = resolveNavLayout(withSavedFlat, sampleEntries, [], { defaultGrouped: true })
     expect(keptFlat.items.some(x => x.type === 'group')).toBe(false)
   })
+  it('places /journal right after /review in monitor-portfolio group and saved layouts', () => {
+    const routes = ['/', '/monitor', '/review', '/journal', '/data'].map(id => ({ id, visible: true }))
+    const built = buildRecommendedNavLayout(routes)
+    const monitorGroup = built.items.find(x => x.type === 'group' && x.id === 'group:monitor-portfolio')
+    expect(monitorGroup && monitorGroup.type === 'group' ? monitorGroup.children.map(c => c.id) : []).toEqual([
+      '/monitor', '/review', '/journal',
+    ])
+
+    const savedGroup: NavLayout = {
+      v: 1,
+      items: [
+        { type: 'page', id: '/' },
+        { type: 'group', id: 'group:monitor-portfolio', label: '监控与持仓', children: [{ type: 'page', id: '/review' }] },
+      ],
+    }
+    const upgraded = resolveNavLayout(savedGroup, routes)
+    const g = upgraded.items.find(x => x.type === 'group' && x.id === 'group:monitor-portfolio')
+    expect(g && g.type === 'group' ? g.children.map(c => c.id) : []).toEqual(['/review', '/journal'])
+  })
 })

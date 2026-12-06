@@ -15,7 +15,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   BookOpenCheck, RefreshCw, Sparkles, Trash2, History, ChevronRight, AlertTriangle,
-  Database, Wand2, Copy, Download, Clock, X, Check, Trophy, ChevronDown, ChevronUp,
+  Database, Wand2, Copy, Download, Clock, X, Check, Trophy, ChevronDown, ChevronUp, NotebookPen, Search,
 } from 'lucide-react'
 
 import {
@@ -433,6 +433,13 @@ export function ReviewPage() {
               <Clock className="h-3 w-3" />
               {enabledSlotsCount > 0 ? `定时 · ${enabledSlotsCount}段` : '定时'}
             </button>
+            <Link
+              to={activeDate ? `/journal?date=${encodeURIComponent(activeDate)}` : '/journal'}
+              className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:border-accent/40 hover:text-accent"
+              title="基于当日走势写个人复盘总结"
+            >
+              <NotebookPen className="h-3 w-3" />写总结
+            </Link>
             <button
               onClick={generate}
               disabled={isGenerating}
@@ -536,6 +543,7 @@ export function ReviewPage() {
                   isGenerating={isGenerating}
                   viewing={viewing}
                   selectedSlot={selectedSlot}
+                  activeDate={activeDate}
                   meta={meta}
                   onCopy={copyContent}
                   onDownload={downloadContent}
@@ -1025,7 +1033,7 @@ function MarketSummaryBar({ data }: { data: OverviewMarket }) {
 // 报告面板(流式 + 错误 + 历史/完成态)
 // ================================================================
 function ReportPanel({
-  phase, content, error, isGenerating, viewing, selectedSlot, meta, onCopy, onDownload, onRegenerate, reportEndRef,
+  phase, content, error, isGenerating, viewing, selectedSlot, activeDate, meta, onCopy, onDownload, onRegenerate, reportEndRef,
 }: {
   phase: ReviewPhase
   content: string
@@ -1033,6 +1041,7 @@ function ReportPanel({
   isGenerating: boolean
   viewing: AiReviewReport | null
   selectedSlot: ReviewSlot
+  activeDate?: string
   meta: ReviewMeta | null
   onCopy: () => void
   onDownload: () => void
@@ -1123,6 +1132,13 @@ function ReportPanel({
         </div>
         {showActions && (
           <div className="flex items-center gap-1">
+            <Link
+              to={(viewing?.as_of ?? activeDate) ? `/journal?date=${encodeURIComponent(viewing?.as_of ?? activeDate ?? '')}` : '/journal'}
+              className="inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-1 text-[11px] text-accent transition-colors hover:bg-accent/20"
+              title="基于本报告写今日个人总结"
+            >
+              <NotebookPen className="h-3 w-3" />基于此写总结
+            </Link>
             <button onClick={onCopy} className="inline-flex items-center gap-1 rounded-btn bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground hover:bg-elevated/70" title="复制全文">
               <Copy className="h-3 w-3" />复制
             </button>
@@ -1550,57 +1566,240 @@ function _DtStockTable({ items, tab, onOpenStock }: {
   )
 }
 
+type _SeatDirFilter = 'all' | 'net_buy' | 'net_sell' | 'big'
+type _SeatTypeFilter = 'all' | 'hot_money' | 'northbound'
+type _SeatSortBy = 'buying' | 'abs_buying' | 'stock_count'
+
 function _DtSeatList({ seats, onOpenStock }: {
   seats: { name?: string | null; buying?: number | null; rows?: DragonTigerStockItem[] | null }[]
   onOpenStock: (s: string) => void
 }) {
+  const [query, setQuery] = useState('')
+  const [dirFilter, setDirFilter] = useState<_SeatDirFilter>('all')
+  const [seatType, setSeatType] = useState<_SeatTypeFilter>('all')
+  const [sortBy, setSortBy] = useState<_SeatSortBy>('buying')
+
+  const q = query.trim().toLowerCase()
+  const isFiltered = Boolean(q || dirFilter !== 'all' || seatType !== 'all' || sortBy !== 'buying')
+
+  const filtered = useMemo(() => {
+    const out = seats.filter((s) => {
+      const name = String(s.name ?? '')
+      const buying = s.buying ?? 0
+      if (dirFilter === 'net_buy' && buying <= 0) return false
+      if (dirFilter === 'net_sell' && buying >= 0) return false
+      if (dirFilter === 'big' && Math.abs(buying) < 1e8) return false
+
+      const isNorthbound = /股通/.test(name)
+      const isOrg = /机构专用/.test(name)
+      if (seatType === 'northbound' && !isNorthbound) return false
+      if (seatType === 'hot_money' && (isNorthbound || isOrg)) return false
+
+      if (q) {
+        const seatMatch = name.toLowerCase().includes(q)
+        const stockMatch = (s.rows ?? []).some((r) => {
+          const lbl = _dtLabel(r).toLowerCase()
+          const ticker = String(r.ticker ?? '').toLowerCase()
+          const code = String(r.thscode ?? '').toLowerCase()
+          return lbl.includes(q) || ticker.includes(q) || code.includes(q)
+        })
+        if (!seatMatch && !stockMatch) return false
+      }
+      return true
+    })
+
+    if (sortBy === 'abs_buying') {
+      out.sort((a, b) => Math.abs(b.buying ?? 0) - Math.abs(a.buying ?? 0))
+    } else if (sortBy === 'stock_count') {
+      out.sort((a, b) => (b.rows?.length ?? 0) - (a.rows?.length ?? 0) || (b.buying ?? 0) - (a.buying ?? 0))
+    }
+    return out
+  }, [seats, q, dirFilter, seatType, sortBy])
+
+  const resetFilters = () => {
+    setQuery('')
+    setDirFilter('all')
+    setSeatType('all')
+    setSortBy('buying')
+  }
+
   if (!seats.length) {
     return <p className="py-4 text-center text-[11px] text-muted">本期无游资上榜数据</p>
   }
+
   return (
-    <div className="grid gap-1.5">
-      {seats.map((s, idx) => (
-        <div
-          key={`${s.name}-${idx}`}
-          className="flex items-start gap-2.5 rounded-btn border border-border/50 bg-elevated/30 px-2.5 py-2 transition-colors hover:border-accent/25"
-        >
-          <span className={cn('grid h-5 w-5 shrink-0 place-items-center rounded-full font-mono text-[9px] font-bold leading-none', _rankCls(idx))}>
-            {idx + 1}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-              <span className="text-[11px] font-medium text-foreground" title={s.name ?? ''}>{s.name ?? '—'}</span>
-              <span className={cn('font-mono text-[10px] tabular-nums', priceColorClass(s.buying ?? null))}>
-                {fmtVolume(s.buying ?? null)}
-              </span>
-            </div>
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-              {(s.rows ?? []).map((r, ri) => {
-                const code = _dtCode(r)
-                return (
-                <button
-                  key={`${s.name}-${code}-${ri}`}
-                  type="button"
-                  onClick={() => code && onOpenStock(code)}
-                  className="inline-flex items-baseline gap-1.5 rounded-full border border-border/60 bg-surface/60 px-2 py-0.5 text-[10px] transition-all hover:border-accent/40 hover:text-accent"
-                  title={`查看 ${_dtLabel(r)} 详情`}
-                >
-                  <span>{_dtLabel(r)}</span>
-                  {(() => { const b = boardTag(code); return b && (
-                    <span className={`inline-flex items-center self-center rounded border px-1 text-[8px] font-bold leading-tight ${b.color}`}>
-                      {b.label}
-                    </span>
-                  ) })()}
-                  <span className={cn('font-mono text-[9px] tabular-nums', priceColorClass(r.hot_money_item_net_value ?? r.net_value ?? null))}>
-                    {fmtVolume(r.hot_money_item_net_value ?? r.net_value ?? null)}
-                  </span>
-                </button>
-                )
-              })}
-            </div>
-          </div>
+    <div className="space-y-2.5">
+      {/* 筛选与排序工具条 */}
+      <div className="flex flex-wrap items-center gap-2 rounded-btn border border-border/60 bg-elevated/35 px-2.5 py-2">
+        <div className="relative min-w-[190px] flex-1 sm:max-w-[260px]">
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+          <input
+            type="text"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="筛选营业部 / 股票 / 代码…"
+            aria-label="筛选游资营业部或上榜股票"
+            className="w-full rounded border border-border/70 bg-surface py-1 pl-7 pr-6 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-foreground"
+              aria-label="清空游资搜索"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
-      ))}
+
+        <div className="flex flex-wrap items-center gap-1">
+          {([
+            { key: 'all', label: '全部方向' },
+            { key: 'net_buy', label: '净买入' },
+            { key: 'net_sell', label: '净卖出' },
+            { key: 'big', label: '≥1亿' },
+          ] as const).map(opt => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setDirFilter(opt.key)}
+              className={cn(
+                'rounded border px-2 py-0.5 text-[10px] transition-colors',
+                dirFilter === opt.key
+                  ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                  : 'border-border/70 bg-surface/60 text-secondary hover:text-foreground',
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          {([
+            { key: 'all', label: '全部席位' },
+            { key: 'hot_money', label: '营业部游资' },
+            { key: 'northbound', label: '沪深股通' },
+          ] as const).map(opt => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setSeatType(opt.key)}
+              className={cn(
+                'rounded border px-2 py-0.5 text-[10px] transition-colors',
+                seatType === opt.key
+                  ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                  : 'border-border/70 bg-surface/60 text-secondary hover:text-foreground',
+              )}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="ml-auto flex items-center gap-2 text-[10px] text-secondary">
+          <select
+            value={sortBy}
+            onChange={e => setSortBy(e.target.value as _SeatSortBy)}
+            aria-label="游资席位排序"
+            className="rounded border border-border/70 bg-surface px-1.5 py-0.5 text-[10px] text-foreground focus:border-accent focus:outline-none"
+          >
+            <option value="buying">按净买降序</option>
+            <option value="abs_buying">按体量降序</option>
+            <option value="stock_count">按上榜股数</option>
+          </select>
+          <span className="font-mono text-muted">
+            {filtered.length}/{seats.length} 家
+          </span>
+          {isFiltered && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="text-accent hover:underline"
+            >
+              重置
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 固定高度可滚动列表 */}
+      {filtered.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-btn border border-dashed border-border/70 py-8 text-xs text-muted">
+          <span>未找到符合当前筛选条件的游资席位</span>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="rounded border border-border bg-elevated px-2.5 py-1 text-[11px] text-accent hover:border-accent/40"
+          >
+            清空筛选
+          </button>
+        </div>
+      ) : (
+        <div
+          data-testid="hot-money-scroll"
+          className="max-h-[30rem] space-y-1.5 overflow-y-auto pr-1"
+        >
+          {filtered.map((s, idx) => (
+            <div
+              key={`${s.name}-${idx}`}
+              className="flex items-start gap-2.5 rounded-btn border border-border/50 bg-elevated/30 px-2.5 py-2 transition-colors hover:border-accent/25"
+            >
+              <span className={cn('grid h-5 w-5 shrink-0 place-items-center rounded-full font-mono text-[9px] font-bold leading-none', _rankCls(idx))}>
+                {idx + 1}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-[11px] font-medium text-foreground" title={s.name ?? ''}>{s.name ?? '—'}</span>
+                  <span className={cn('font-mono text-[10px] tabular-nums', priceColorClass(s.buying ?? null))}>
+                    {fmtVolume(s.buying ?? null)}
+                  </span>
+                  <span className="text-[10px] text-muted">{s.rows?.length ?? 0} 只</span>
+                </div>
+                <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+                  {(s.rows ?? []).map((r, ri) => {
+                    const code = _dtCode(r)
+                    const label = _dtLabel(r)
+                    const hit = Boolean(q && (
+                      label.toLowerCase().includes(q)
+                      || String(r.ticker ?? '').toLowerCase().includes(q)
+                      || code.toLowerCase().includes(q)
+                    ))
+                    return (
+                    <button
+                      key={`${s.name}-${code}-${ri}`}
+                      type="button"
+                      onClick={() => code && onOpenStock(code)}
+                      className={cn(
+                        'inline-flex items-baseline gap-1.5 rounded-full border px-2 py-0.5 text-[10px] transition-all',
+                        hit
+                          ? 'border-accent/60 bg-accent/15 text-accent'
+                          : 'border-border/60 bg-surface/60 hover:border-accent/40 hover:text-accent',
+                      )}
+                      title={`查看 ${label} 详情`}
+                    >
+                      <span>{label}</span>
+                      {(() => { const b = boardTag(code); return b && (
+                        <span className={`inline-flex items-center self-center rounded border px-1 text-[8px] font-bold leading-tight ${b.color}`}>
+                          {b.label}
+                        </span>
+                      ) })()}
+                      {r.range_days === 3 && (
+                        <span className="rounded bg-sky-500/15 px-1 text-[8px] text-sky-400">3日</span>
+                      )}
+                      <span className={cn('font-mono text-[9px] tabular-nums', priceColorClass(r.hot_money_item_net_value ?? r.net_value ?? null))}>
+                        {fmtVolume(r.hot_money_item_net_value ?? r.net_value ?? null)}
+                      </span>
+                    </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

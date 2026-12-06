@@ -441,14 +441,38 @@ export interface ObservationTrend {
   delta_5d: number | null
 }
 
+export interface TrendWorkbenchDimensions {
+  ma_alignment: number | null
+  above_ma60: number | null
+  relative_strength: number | null
+  drawdown_control: number | null
+  activity: number | null
+  macd_momentum: number | null
+  above_ma20: number | null
+}
+
+export interface TrendWorkbenchMetrics {
+  close: number
+  ma20: number | null
+  ma60: number | null
+  dist_ma20: number | null
+  dist_ma60: number | null
+  drawdown_20d: number
+  turnover_ratio: number | null
+}
+
 export interface TrendWorkbenchItem extends ObservationTrend {
   symbol: string
   name: string | null
   held: boolean
   observed: boolean
+  category?: string
+  track?: string
   delta_20d: number | null
   excess_20d: number | null
   history: Array<{ date: string; score: number | null }>
+  dimensions?: TrendWorkbenchDimensions | null
+  metrics?: TrendWorkbenchMetrics | null
 }
 
 export interface TrendEvent {
@@ -963,6 +987,206 @@ export interface AiReviewReport {
   created_at: string
 }
 
+// ===== 每日复盘总结与交易日志 (/journal) =====
+export type PlanVerdict = 'pending' | 'matched' | 'exceeded' | 'missed' | 'untriggered'
+
+export interface JournalMeta {
+  emotion_cycles: string[]
+  mindset_options: string[]
+  difficulty_options: string[]
+  plan_verdict_options: { id: PlanVerdict; label: string }[]
+  mistake_tags: string[]
+  good_tags: string[]
+}
+
+export interface JournalSections {
+  market_read: string
+  trade_attribution: string
+  lessons: string
+  tomorrow_outlook: string
+}
+
+export interface JournalTomorrowPlan {
+  id: string
+  target: string
+  condition: string
+  action: string
+}
+
+export interface JournalPlanVerdict {
+  plan_id: string
+  target: string
+  condition: string
+  action: string
+  verdict: PlanVerdict
+  note: string
+}
+
+export interface JournalTradeNote {
+  id: string
+  symbol: string
+  name: string
+  side: 'buy' | 'sell' | 'hold' | 'observe'
+  quality: 'good' | 'bad' | 'neutral'
+  pnl_pct?: number | null
+  note: string
+}
+
+export interface JournalKnowledgeLink {
+  article_id: string
+  category: string
+  title: string
+}
+
+export interface JournalMarketSnapshot {
+  as_of?: string | null
+  indices: {
+    symbol: string
+    name: string
+    last_price: number | null
+    /** 已是百分点 (如 1.25 表示 +1.25%) */
+    change_pct: number | null
+  }[]
+  breadth: {
+    total: number
+    up: number
+    down: number
+    flat: number
+    up_pct: number | null
+    median_pct: number | null
+  }
+  amount_total: number | null
+  limit: {
+    limit_up: number
+    limit_down: number
+    broken: number
+    max_boards: number
+    seal_rate: number | null
+  }
+  emotion: {
+    score: number | null
+    label: string
+  }
+  top_industries: { name: string; change_pct: number | null; up_count?: number; limit_up_count?: number }[]
+  bottom_industries: { name: string; change_pct: number | null; up_count?: number; limit_up_count?: number }[]
+  top_concepts: { name: string; change_pct: number | null; up_count?: number; limit_up_count?: number }[]
+}
+
+export interface JournalEntry {
+  trade_date: string
+  title: string
+  market_cycle: string
+  market_difficulty: string
+  mindset: string
+  discipline_score: number
+  behavior_tags: string[]
+  sections: JournalSections
+  tomorrow_plans: JournalTomorrowPlan[]
+  prev_plan_date: string | null
+  prev_plan_verdicts: JournalPlanVerdict[]
+  trade_notes: JournalTradeNote[]
+  knowledge_links: JournalKnowledgeLink[]
+  market_snapshot: JournalMarketSnapshot | null
+  created_at: string
+  updated_at: string
+}
+
+export type JournalUpsertBody = Omit<JournalEntry, 'trade_date' | 'created_at' | 'updated_at'>
+
+export interface JournalSnapshotPayload {
+  trade_date: string
+  prev_trade_date: string | null
+  snapshot: {
+    market: JournalMarketSnapshot
+    recaps: {
+      id: string
+      slot: ReviewSlot
+      summary: string
+      emotion_score?: number | null
+      emotion_label?: string
+      created_at: string
+      excerpt: string
+      content?: string
+    }[]
+    holdings: {
+      symbol: string
+      name: string
+      batches: number
+      qty: number
+      avg_cost: number | null
+      price: number | null
+      day_change_pct: number | null
+      pnl_pct: number | null
+      unrealized_pnl: number | null
+    }[]
+    paper_fills: {
+      account_id: string
+      symbol: string
+      name: string
+      side: string
+      qty: number
+      price: number | null
+      amount: number | null
+      fee: number | null
+      realized_pnl: number | null
+    }[]
+    watchlist: {
+      total: number
+      top_up: { symbol: string; name: string; price: number | null; change_pct: number | null }[]
+      top_down: { symbol: string; name: string; price: number | null; change_pct: number | null }[]
+    }
+  }
+  prev_plan_source: {
+    trade_date: string
+    tomorrow_outlook: string
+    tomorrow_plans: JournalTomorrowPlan[]
+  } | null
+  entry: JournalEntry | null
+}
+
+export interface JournalStats {
+  total_entries: number
+  window_days: number
+  window_entries: number
+  streak_days: number
+  avg_discipline_score: number
+  mistake_counts: {
+    tag: string
+    count: number
+    pct: number
+    avg_emotion_score: number | null
+    dates: string[]
+  }[]
+  good_tag_counts: { tag: string; count: number; pct: number }[]
+  cycle_distribution: { cycle: string; count: number; avg_discipline: number }[]
+  mindset_distribution: { mindset: string; count: number; avg_discipline: number }[]
+  plan_verdict_summary: {
+    matched: number
+    exceeded: number
+    missed: number
+    untriggered: number
+    pending: number
+    total: number
+    hit_rate_pct: number | null
+  }
+  trend_series: {
+    trade_date: string
+    discipline_score: number
+    emotion_score: number | null
+    mistake_count: number
+  }[]
+  calendar_days: {
+    trade_date: string
+    title: string
+    discipline_score: number
+    emotion_score: number | null
+    emotion_label: string
+    market_cycle: string
+    mistake_count: number
+    good_count: number
+  }[]
+}
+
 // ===== 龙虎榜 (fuyao 专有, 复盘页) =====
 export interface DragonTigerStockItem {
   /** 后端已归一 (缺失时由 ticker 推导); 旧缓存/异常数据源可能为 null, 消费方需兜底 */
@@ -1376,6 +1600,7 @@ export interface MonitorRule {
 export interface Lot {
   id: string
   symbol: string
+  account?: string
   qty: number
   cost_price: number
   buy_date?: string | null
@@ -1384,6 +1609,50 @@ export interface Lot {
   remind_date?: string | null
   lead_days: number
   created_at?: string
+}
+
+export interface PortfolioAccount {
+  name: string
+  note: string
+  color: string
+  lot_count?: number
+  symbol_count?: number
+  is_default?: boolean
+}
+
+export interface PortfolioPnlPoint {
+  date: string
+  market_value: number | null
+  cost_value: number | null
+  floating_pnl: number | null
+  return_pct: number | null
+  daily_pnl_change: number | null
+  active_lots: number
+}
+
+export interface PortfolioAccountPnlSeries {
+  account: string
+  color: string
+  note: string
+  lot_count: number
+  symbol_count: number
+  latest_pnl: number | null
+  latest_daily_change: number | null
+  latest_return_pct: number | null
+  latest_market_value: number | null
+  latest_cost_value: number | null
+  max_pnl: number | null
+  min_pnl: number | null
+  series: PortfolioPnlPoint[]
+}
+
+export interface PortfolioPnlHistory {
+  as_of: string | null
+  days: number
+  price_basis: 'raw_close' | 'close_fallback'
+  dates: string[]
+  total: PortfolioPnlPoint[]
+  accounts: PortfolioAccountPnlSeries[]
 }
 
 // ===== Paper (虚拟账户/模拟盘) =====
@@ -3117,17 +3386,43 @@ export interface ResearchBoardContext {
   previous_turnover: number | null
 }
 
+export interface ResearchDipScoreBreakdown {
+  volume: number
+  risk_reward: number
+  structure: number
+  candle: number
+  pedigree: number
+}
+
 export interface ResearchDipCandidate {
   symbol: string
   name: string | null
   close: number
   change: number
   recent_boards: number
+  last_board_date?: string | null
+  ma5?: number | null
   ma10: number
   ma20: number
   ma30: number
+  high_20d?: number | null
+  distance5?: number | null
   distance10: number
   distance20: number
+  vol_ratio_5d?: number | null
+  turnover_rate?: number | null
+  amount?: number | null
+  pullback_from_high?: number | null
+  stop_buffer_ma30?: number | null
+  lower_shadow_ratio?: number | null
+  is_bullish_candle?: boolean | null
+  ma_bullish?: boolean
+  support_line?: 'ma10' | 'ma20'
+  industry?: string | null
+  themes?: string[]
+  setup_score?: number
+  score_breakdown?: ResearchDipScoreBreakdown
+  setup_tags?: string[]
 }
 
 export type ResearchClosingTier = 'active' | 'confirm' | 'retreat' | 'insufficient'
@@ -3157,25 +3452,39 @@ export interface ResearchClosingItem {
 }
 
 export type ResearchFirstYinState = 'divergence' | 'waiting' | 'confirmed' | 'failed' | 'insufficient'
+export interface ResearchFirstYinDailyPoint {
+  date: string
+  close: number
+  high: number | null
+  low: number | null
+}
+
 export interface ResearchFirstYinItem {
   symbol: string
   name: string | null
   themes: string[]
   peak_date: string
   peak_boards: number
+  peak_close?: number | null
   divergence_date: string
   confirm_line: number | null
   failure_line: number | null
   divergence_close: number | null
+  divergence_change?: number | null
+  amplitude?: number | null
   yin: boolean | null
   state: ResearchFirstYinState
   reason: string
   result_date: string | null
   sessions: number
   latest_close: number | null
+  dist_to_confirm?: number | null
+  dist_to_failure?: number | null
   repair: number | null
   turnover: number | null
   turnover_ratio: number | null
+  volume_pattern?: 'shrink' | 'moderate' | 'surge' | 'extreme' | null
+  daily_closes?: ResearchFirstYinDailyPoint[]
 }
 
 const researchSessionQuery = (date?: string) => date ? `?trade_date=${encodeURIComponent(date)}` : ''
@@ -4162,6 +4471,22 @@ export const api = {
     request<{ items: Record<string, ObservationTrend> }>('/api/custom/research-flow/observation-trends'),
   researchPortfolioQuotes: () =>
     request<{ quotes: WatchlistQuote[] }>('/api/custom/research-flow/portfolio-quotes', { quiet: true }),
+  researchPortfolioAccounts: () =>
+    request<{ accounts: PortfolioAccount[] }>('/api/custom/research-flow/portfolio-accounts'),
+  saveResearchPortfolioAccount: (body: { name: string; note?: string; color?: string }) =>
+    request<{ accounts: PortfolioAccount[] }>('/api/custom/research-flow/portfolio-accounts', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteResearchPortfolioAccount: (name: string, reassignTo?: string) => {
+    const query = reassignTo ? `?reassign_to=${encodeURIComponent(reassignTo)}` : ''
+    return request<{ accounts: PortfolioAccount[] }>(
+      `/api/custom/research-flow/portfolio-accounts/${encodeURIComponent(name)}${query}`,
+      { method: 'DELETE' },
+    )
+  },
+  researchPortfolioPnlHistory: (days = 30) =>
+    request<PortfolioPnlHistory>(`/api/custom/research-flow/portfolio-pnl-history?days=${days}`, { quiet: true }),
   researchTrendWorkbench: () =>
     request<TrendWorkbenchSnapshot>('/api/custom/research-flow/trend-workbench'),
   researchObservationLabels: () =>
@@ -4199,10 +4524,16 @@ export const api = {
     request<{ date: string; items: Record<string, ResearchBoardContext> }>(
       `/api/custom/research-flow/board-context${researchSessionQuery(date)}`,
     ),
-  researchDipBuy: (date?: string) =>
-    request<{ date: string; status: 'ok' | 'missing' | 'insufficient'; items: ResearchDipCandidate[] }>(
-      `/api/custom/research-flow/dip-buy${researchSessionQuery(date)}`,
-    ),
+  researchDipBuy: (date?: string, params?: { minBoards?: number; tolerance?: number }) => {
+    const query = new URLSearchParams()
+    if (date) query.set('trade_date', date)
+    if (params?.minBoards != null) query.set('min_boards', String(params.minBoards))
+    if (params?.tolerance != null) query.set('tolerance', String(params.tolerance))
+    const qs = query.toString()
+    return request<{ date: string; trading_dates?: string[]; status: 'ok' | 'missing' | 'insufficient'; items: ResearchDipCandidate[] }>(
+      `/api/custom/research-flow/dip-buy${qs ? `?${qs}` : ''}`,
+    )
+  },
   researchIndustryMembers: (industry: string, date: string) =>
     request<{ items: { symbol: string; name: string | null; change: number | null }[] }>(
       `/api/custom/research-flow/industry-members?${new URLSearchParams({ industry, trade_date: date })}`,
@@ -5338,6 +5669,128 @@ export const api = {
     }
     if (!res.body) throw new Error('响应无 body')
 
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (!s) continue
+        try { yield JSON.parse(s) } catch { /* ignore */ }
+      }
+    }
+    if (buf.trim()) {
+      try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
+    }
+  },
+
+  // ===== 每日复盘总结 (/api/journal) =====
+  journalMeta: () =>
+    request<JournalMeta>('/api/journal/meta'),
+
+  journalSnapshot: (date?: string) =>
+    request<JournalSnapshotPayload>(
+      `/api/journal/snapshot${date ? `?date=${encodeURIComponent(date)}` : ''}`,
+    ),
+
+  journalEntries: (limit = 90) =>
+    request<{ entries: JournalEntry[] }>(`/api/journal/entries?limit=${limit}`),
+
+  journalSave: (tradeDate: string, body: JournalUpsertBody) =>
+    request<{ ok: boolean; entry: JournalEntry }>(`/api/journal/entries/${encodeURIComponent(tradeDate)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  journalDelete: (tradeDate: string) =>
+    request<{ ok: boolean }>(`/api/journal/entries/${encodeURIComponent(tradeDate)}`, {
+      method: 'DELETE',
+    }),
+
+  journalStats: (days = 30) =>
+    request<JournalStats>(`/api/journal/stats?days=${days}`),
+
+  journalExport: (opts?: { date?: string; days?: number }) => {
+    const q = new URLSearchParams()
+    if (opts?.date) q.set('date', opts.date)
+    if (opts?.days != null) q.set('days', String(opts.days))
+    const qs = q.toString()
+    return request<{ filename: string; markdown: string }>(`/api/journal/export${qs ? `?${qs}` : ''}`)
+  },
+
+  async *journalDraftStream(req: {
+    trade_date?: string
+    raw_notes?: string
+    mindset?: string
+    discipline_score?: number
+    behavior_tags?: string[]
+    prev_plan_verdicts?: JournalPlanVerdict[]
+  }): AsyncGenerator<{
+    type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
+    trade_date?: string
+    emotion_score?: number | null
+    emotion_label?: string
+    content?: string
+    message?: string
+  }> {
+    const res = await fetch('/api/journal/draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    })
+    if (!res.ok) {
+      let detail = ''
+      try { const j = JSON.parse(await res.text()); detail = j.detail ?? j.message ?? '' } catch { /* ignore */ }
+      const msg = detail || `${res.status} ${res.statusText}`
+      toast(msg, 'error')
+      throw new Error(msg)
+    }
+    if (!res.body) throw new Error('响应无 body')
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (!s) continue
+        try { yield JSON.parse(s) } catch { /* ignore */ }
+      }
+    }
+    if (buf.trim()) {
+      try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
+    }
+  },
+
+  async *journalPeriodSummaryStream(days = 20): AsyncGenerator<{
+    type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
+    window_days?: number
+    window_entries?: number
+    content?: string
+    message?: string
+  }> {
+    const res = await fetch('/api/journal/period-summary', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days }),
+    })
+    if (!res.ok) {
+      let detail = ''
+      try { const j = JSON.parse(await res.text()); detail = j.detail ?? j.message ?? '' } catch { /* ignore */ }
+      const msg = detail || `${res.status} ${res.statusText}`
+      toast(msg, 'error')
+      throw new Error(msg)
+    }
+    if (!res.body) throw new Error('响应无 body')
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buf = ''

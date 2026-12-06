@@ -59,3 +59,61 @@ def archive_events(data_dir: Path, events: list[dict]) -> int:
         if added:
             _write(path, archive)
     return added
+
+
+DEFAULT_PORTFOLIO_ACCOUNT = "默认账户"
+_MAX_ACCOUNT_LEN = 40
+
+
+def _accounts_path(data_dir: Path) -> Path:
+    return data_dir / "user_data" / "portfolio_accounts.json"
+
+
+def _format_accounts(raw: dict) -> list[dict]:
+    items = []
+    for name, meta in raw.items():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        meta_dict = meta if isinstance(meta, dict) else {}
+        items.append({
+            "name": name.strip(),
+            "note": str(meta_dict.get("note") or ""),
+            "color": str(meta_dict.get("color") or "blue"),
+        })
+    items.sort(key=lambda item: (item["name"] != DEFAULT_PORTFOLIO_ACCOUNT, item["name"]))
+    return items
+
+
+def read_portfolio_accounts(data_dir: Path) -> list[dict]:
+    return _format_accounts(_read(_accounts_path(data_dir)))
+
+
+def save_portfolio_account(data_dir: Path, name: str, note: str = "", color: str = "blue") -> list[dict]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("账户名称不能为空")
+    if len(clean_name) > _MAX_ACCOUNT_LEN:
+        raise ValueError(f"账户名称不能超过 {_MAX_ACCOUNT_LEN} 个字符")
+    clean_note = (note or "").strip()[:120]
+    clean_color = (color or "").strip()[:24] or "blue"
+    path = _accounts_path(data_dir)
+    with _LOCK:
+        accounts = _read(path)
+        accounts[clean_name] = {"note": clean_note, "color": clean_color}
+        _write(path, accounts)
+        return _format_accounts(accounts)
+
+
+def delete_portfolio_account(data_dir: Path, name: str) -> list[dict]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("账户名称不能为空")
+    if clean_name == DEFAULT_PORTFOLIO_ACCOUNT:
+        raise ValueError("默认账户不可删除")
+    path = _accounts_path(data_dir)
+    with _LOCK:
+        accounts = _read(path)
+        if clean_name in accounts:
+            accounts.pop(clean_name, None)
+            _write(path, accounts)
+        return _format_accounts(accounts)

@@ -42,6 +42,7 @@ def _resolve_asset_type(request: Request, symbol: str) -> str:
 class LotModel(BaseModel):
     id: str | None = None
     symbol: str
+    account: str | None = None
     qty: float = 0
     cost_price: float = 0
     buy_date: str | None = None

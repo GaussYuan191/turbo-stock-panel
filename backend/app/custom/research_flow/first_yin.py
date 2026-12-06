@@ -48,21 +48,83 @@ def first_yin_event(peak: dict, sessions: list[date], bars: dict[date, dict]) ->
             state, reason, result_day = "failed", "三个交易日修复窗口结束", days[-1]
     previous_turnover = peak.get("turnover_rate")
     turnover = first.get("turnover_rate") if first else None
+    turnover_ratio = (
+        turnover / previous_turnover
+        if turnover is not None and isfinite(turnover) and _finite_price(previous_turnover)
+        else None
+    )
     current = bars.get(sessions[-1], {}).get("close")
     first_close = first.get("close") if first else None
     first_open = first.get("open") if first else None
+    peak_close = peak.get("close") if _finite_price(peak.get("close")) else None
+    divergence_change = (
+        first_close / peak_close - 1
+        if _finite_price(first_close) and _finite_price(peak_close)
+        else None
+    )
+    amplitude = (
+        (high - low) / peak_close
+        if _finite_price(high) and _finite_price(low) and _finite_price(peak_close) and high >= low
+        else None
+    )
+    dist_to_confirm = (
+        (high - current) / current
+        if _finite_price(high) and _finite_price(current)
+        else None
+    )
+    dist_to_failure = (
+        (current - low) / current
+        if _finite_price(low) and _finite_price(current)
+        else None
+    )
+    if turnover_ratio is None:
+        volume_pattern = None
+    elif turnover_ratio < 0.85:
+        volume_pattern = "shrink"
+    elif turnover_ratio <= 1.5:
+        volume_pattern = "moderate"
+    elif turnover_ratio <= 2.3:
+        volume_pattern = "surge"
+    else:
+        volume_pattern = "extreme"
+
+    daily_closes: list[dict] = []
+    if _finite_price(peak_close):
+        daily_closes.append({
+            "date": peak["date"].isoformat(),
+            "close": peak_close,
+            "high": peak.get("high") if _finite_price(peak.get("high")) else None,
+            "low": peak.get("low") if _finite_price(peak.get("low")) else None,
+        })
+    for session_day in [first_day, *days]:
+        bar = bars.get(session_day) or {}
+        bar_close = bar.get("close")
+        if _finite_price(bar_close):
+            daily_closes.append({
+                "date": session_day.isoformat(),
+                "close": bar_close,
+                "high": bar.get("high") if _finite_price(bar.get("high")) else None,
+                "low": bar.get("low") if _finite_price(bar.get("low")) else None,
+            })
+
     return {
         "peak_date": peak["date"].isoformat(), "peak_boards": peak["consecutive_limit_ups"],
+        "peak_close": peak_close,
         "divergence_date": first_day.isoformat(), "confirm_line": high, "failure_line": low,
         "divergence_close": first_close,
+        "divergence_change": divergence_change,
+        "amplitude": amplitude,
         "yin": first_close < first_open if _finite_price(first_close) and _finite_price(first_open) else None,
         "state": state, "reason": reason, "result_date": result_day.isoformat() if result_day else None,
         "sessions": len(days), "latest_close": current,
+        "dist_to_confirm": dist_to_confirm,
+        "dist_to_failure": dist_to_failure,
         "repair": (current - low) / (high - low)
         if _finite_price(current) and _finite_price(high) and _finite_price(low) and high > low else None,
         "turnover": turnover / 100 if turnover is not None and isfinite(turnover) else None,
-        "turnover_ratio": turnover / previous_turnover
-        if turnover is not None and isfinite(turnover) and _finite_price(previous_turnover) else None,
+        "turnover_ratio": turnover_ratio,
+        "volume_pattern": volume_pattern,
+        "daily_closes": daily_closes,
     }
 
 

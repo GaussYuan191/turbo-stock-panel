@@ -17,6 +17,8 @@ from app.strategy.monitor import MonitorRuleEngine  # 复用条件文本拼装 (
 # id 需满足规则 id 同款正则, 且为后缀留位: 派生规则 {id}_p/_d 不得超过 40 字符
 _ID = monitor_rules.ID_RE
 _MAX_ID_LEN = 40 - 2  # 派生规则 id 后缀 "_p" / "_d"
+DEFAULT_ACCOUNT = "默认账户"
+_MAX_ACCOUNT_LEN = 40
 
 
 def _now_iso() -> str:
@@ -52,12 +54,19 @@ def validate_lot(lot: dict) -> None:
                 raise ValueError(f"{label} 必须是 YYYY-MM-DD: {raw!r}") from None
     if not (lot.get("target_pct", 0) > 0 or lot.get("stop_pct", 0) > 0 or lot.get("remind_date")):
         raise ValueError("止盈% / 止损% / 到期日 至少设置一项 (否则无监控点)")
+    account = lot.get("account")
+    if account is not None:
+        if not isinstance(account, str):
+            raise ValueError("account 必须是字符串")
+        if len(account.strip()) > _MAX_ACCOUNT_LEN:
+            raise ValueError(f"账户名称不能超过 {_MAX_ACCOUNT_LEN} 个字符")
 
 
 def normalize_lot(lot: dict) -> dict:
     """补全默认字段, 返回规范化后的批次 (不校验)。"""
     d = dict(lot)
     d["symbol"] = (d.get("symbol") or "").strip()
+    d["account"] = (d.get("account") or "").strip() or DEFAULT_ACCOUNT
     d.setdefault("qty", 0)
     d.setdefault("cost_price", 0)
     d.setdefault("buy_date", None)

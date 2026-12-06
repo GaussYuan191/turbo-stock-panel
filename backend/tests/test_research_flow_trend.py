@@ -77,6 +77,21 @@ def test_workbench_uses_same_date_benchmark_and_keeps_missing_points():
     assert snapshot["delta_20d"] is not None
     assert len(snapshot["history"]) == 30
     assert snapshot["history"][-1]["score"] == snapshot["score"]
+    assert set(snapshot["dimensions"]) == {
+        "ma_alignment",
+        "above_ma60",
+        "relative_strength",
+        "drawdown_control",
+        "activity",
+        "macd_momentum",
+        "above_ma20",
+    }
+    assert snapshot["metrics"]["close"] == 169
+    assert snapshot["metrics"]["ma20"] == 159
+    assert snapshot["metrics"]["ma60"] == 139
+    assert snapshot["metrics"]["dist_ma20"] == pytest.approx(169 / 159 - 1)
+    assert snapshot["metrics"]["dist_ma60"] == pytest.approx(169 / 139 - 1)
+    assert snapshot["metrics"]["drawdown_20d"] == pytest.approx(0.0)
     del benchmark[bars[-21]["date"]]
     assert workbench_trend(bars, benchmark, supported=True)["excess_20d"] is None
 

@@ -92,6 +92,18 @@ _GLOBAL_LOCK = threading.Lock()
 _GLOBAL_CACHE_TS = 0.0
 _GLOBAL_CACHE_DATA: dict[str, Any] | None = None
 
+_BASIS_CACHE_TTL_S = 60.0
+_BASIS_LOCK = threading.Lock()
+_BASIS_CACHE_TS = 0.0
+_BASIS_CACHE_DATA: dict[str, Any] | None = None
+
+_FUTURES_BASIS_PAIRS: tuple[tuple[str, str, str, str], ...] = (
+    ("IF", "沪深300", "nf_IF0", "sh000300"),
+    ("IH", "上证50", "nf_IH0", "sh000016"),
+    ("IC", "中证500", "nf_IC0", "sh000905"),
+    ("IM", "中证1000", "nf_IM0", "sh000852"),
+)
+
 _CODE6_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 
 # A 股经验日内累计成交额 U 型分布曲线: (已开盘交易分钟, 占全天总成交比例)
@@ -115,6 +127,14 @@ def reset_global_cache() -> None:
     with _GLOBAL_LOCK:
         _GLOBAL_CACHE_TS = 0.0
         _GLOBAL_CACHE_DATA = None
+
+
+def reset_basis_cache() -> None:
+    """清空股指期货基差缓存 (主要供单元测试使用)。"""
+    global _BASIS_CACHE_TS, _BASIS_CACHE_DATA
+    with _BASIS_LOCK:
+        _BASIS_CACHE_TS = 0.0
+        _BASIS_CACHE_DATA = None
 
 
 def normalize_slot(slot: str | None, default: str = "post_close") -> str:
@@ -228,6 +248,88 @@ def fetch_global_markets(*, as_of: date | None = None, refresh: bool = False) ->
         _GLOBAL_CACHE_DATA = {
             **payload,
             "items": [dict(x) for x in normalized],
+        }
+    return payload
+
+
+def _parse_sina_hq_map(raw_text: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for code, body in re.findall(r'hq_str_(\w+)="([^"]*)"', raw_text):
+        out[code] = body.split(",")
+    return out
+
+
+def fetch_futures_basis(*, as_of: date | None = None, refresh: bool = False) -> dict[str, Any]:
+    """获取四大股指期货主力(IF/IH/IC/IM)与对应现货指数基差 (fail-closed, 历史日零前瞻)。"""
+    global _BASIS_CACHE_TS, _BASIS_CACHE_DATA
+    now = cn_now()
+    if as_of is not None and as_of < now.date():
+        return {
+            "items": [],
+            "fetched_at": now.isoformat(timespec="seconds"),
+            "error": "历史日期暂未归档期指基差切片",
+            "historical": True,
+        }
+
+    now_mono = time.monotonic()
+    if not refresh:
+        with _BASIS_LOCK:
+            if _BASIS_CACHE_DATA is not None and (now_mono - _BASIS_CACHE_TS) < _BASIS_CACHE_TTL_S:
+                return {
+                    **_BASIS_CACHE_DATA,
+                    "items": [dict(x) for x in _BASIS_CACHE_DATA.get("items", [])],
+                }
+
+    codes = ",".join(c for _, _, fut_c, spot_c in _FUTURES_BASIS_PAIRS for c in (fut_c, spot_c))
+    try:
+        import httpx
+
+        resp = httpx.get(
+            f"https://hq.sinajs.cn/list={codes}",
+            headers={"Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"},
+            timeout=3.5,
+        )
+        resp.raise_for_status()
+        fields = _parse_sina_hq_map(resp.content.decode("gb18030", errors="replace"))
+        items: list[dict[str, Any]] = []
+        for code, spot_name, fut_c, spot_c in _FUTURES_BASIS_PAIRS:
+            f_parts = fields.get(fut_c) or []
+            s_parts = fields.get(spot_c) or []
+            fut_px = _finite(f_parts[3] if len(f_parts) > 3 else None) or _finite(f_parts[8] if len(f_parts) > 8 else None)
+            spot_px = _finite(s_parts[3] if len(s_parts) > 3 else None) or _finite(s_parts[2] if len(s_parts) > 2 else None)
+            if fut_px is None or fut_px <= 0 or spot_px is None or spot_px <= 0:
+                continue
+            basis = round(fut_px - spot_px, 2)
+            basis_pct = round((fut_px - spot_px) / spot_px * 100, 3)
+            items.append({
+                "code": code,
+                "spot_name": spot_name,
+                "futures_price": round(fut_px, 2),
+                "spot_price": round(spot_px, 2),
+                "basis": basis,
+                "basis_pct": basis_pct,
+                "state": "升水" if basis > 0.01 else "贴水" if basis < -0.01 else "平水",
+            })
+        payload = {
+            "items": items,
+            "fetched_at": now.isoformat(timespec="seconds"),
+            "error": None if items else "股指期货基差行情返回为空",
+            "historical": False,
+        }
+    except Exception as exc:  # noqa: BLE001 — 期指基差采集失败安全降级, 不阻断主复盘
+        logger.warning("获取股指期货基差失败(已降级): %s", exc)
+        return {
+            "items": [],
+            "fetched_at": now.isoformat(timespec="seconds"),
+            "error": f"基差行情暂不可用: {exc}",
+            "historical": False,
+        }
+
+    with _BASIS_LOCK:
+        _BASIS_CACHE_TS = time.monotonic()
+        _BASIS_CACHE_DATA = {
+            **payload,
+            "items": [dict(x) for x in payload["items"]],
         }
     return payload
 
@@ -623,11 +725,13 @@ def build_recap_context_bundle(
     now = cn_now()
     rec_slot = recommend_slot(now)
 
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="recap-ctx") as pool:
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="recap-ctx") as pool:
         f_global = pool.submit(fetch_global_markets, as_of=as_of, refresh=refresh)
         f_news = pool.submit(market_news.fetch_latest_news, refresh=refresh)
+        f_basis = pool.submit(fetch_futures_basis, as_of=as_of, refresh=refresh)
         global_payload = f_global.result()
         news_payload = f_news.result()
+        basis_payload = f_basis.result()
 
     # 先读自选名单用于快讯相关性加分
     wl_symbols_for_news: set[str] = set()
@@ -688,6 +792,7 @@ def build_recap_context_bundle(
             "error": news_payload.get("error"),
         },
         "watchlist": wl_context,
+        "futures_basis": basis_payload,
         "intraday_volume": volume_ctx,
         "prior_chain": prior_chain,
         "generated_at": now.isoformat(timespec="seconds"),
@@ -797,4 +902,18 @@ def format_prior_chain_block(chain: list[dict[str, Any]] | None) -> str:
         lines.append(head)
         if item.get("excerpt"):
             lines.append(f"  前序要点: {item['excerpt']}")
+    return "\n".join(lines)
+
+
+def format_futures_basis_block(basis_payload: dict[str, Any] | None) -> str:
+    items = (basis_payload or {}).get("items") or []
+    if not items:
+        return "(当日/历史日股指期货基差切片暂缺，请在分析中如实注明基差数据暂缺，严禁编造基差数值)"
+    lines: list[str] = []
+    for it in items:
+        lines.append(
+            f"- {it.get('code')} ({it.get('spot_name')}主连): "
+            f"期指 {it.get('futures_price'):.2f} / 现货 {it.get('spot_price'):.2f} | "
+            f"基差 {it.get('basis'):+.2f} 点 ({it.get('basis_pct'):+.3f}%, {it.get('state')})"
+        )
     return "\n".join(lines)

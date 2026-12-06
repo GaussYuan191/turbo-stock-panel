@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import polars as pl
+import pytest
 
 from app.custom.research_flow import first_yin, market
 from app.custom.research_flow.closing import closing_evidence
@@ -56,6 +57,26 @@ def test_first_yin_first_crossing_wins_and_equal_is_not_crossing():
     assert first_yin.first_yin_event(peak, sessions, {**bars, next_day: {}})["state"] == "insufficient"
     assert first_yin.first_yin_event(peak, sessions, {**bars, third: {"close": 10}, fourth: {"close": 11}})["result_date"] == fourth.isoformat()
     assert first_yin.first_yin_event(peak, sessions, {initial: {"consecutive_limit_ups": 5}}) is None
+
+
+def test_first_yin_enhanced_trader_fields():
+    sessions = [DAY + timedelta(days=i) for i in range(4)]
+    initial, next_day, third, fourth = sessions
+    peak = {"date": DAY - timedelta(days=1), "consecutive_limit_ups": 4, "close": 10.0, "high": 10.0, "low": 9.5, "turnover_rate": 10.0}
+    bars = {
+        initial: {"consecutive_limit_ups": 0, "open": 10.6, "close": 10.2, "high": 10.8, "low": 9.6, "turnover_rate": 7.5},
+        next_day: {"close": 10.4},
+        third: {"close": 10.6},
+        fourth: {"close": 10.9},
+    }
+    res = first_yin.first_yin_event(peak, sessions, bars)
+    assert res["divergence_change"] == pytest.approx(0.02)
+    assert res["amplitude"] == pytest.approx(0.12)
+    assert res["volume_pattern"] == "shrink"
+    assert res["dist_to_confirm"] == pytest.approx((10.8 - 10.9) / 10.9)
+    assert res["dist_to_failure"] == pytest.approx((10.9 - 9.6) / 10.9)
+    assert len(res["daily_closes"]) == 5
+    assert res["daily_closes"][0]["date"] == peak["date"].isoformat()
 
 
 def test_first_yin_replay_uses_market_calendar_and_expires_old_events(monkeypatch):

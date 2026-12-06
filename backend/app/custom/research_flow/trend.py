@@ -29,9 +29,9 @@ def relative_return(bars: list[dict], benchmark: dict[date, float]) -> float | N
     return None
 
 
-def _score(bars: list[dict], benchmark: dict[date, float]) -> tuple[int | None, int, bool | None]:
+def _score_detail(bars: list[dict], benchmark: dict[date, float]) -> tuple[int | None, int, bool | None, dict | None, dict | None]:
     if len(bars) < 20:
-        return None, 0, None
+        return None, 0, None, None, None
     last = bars[-1]
     close = last["close"]
     ma5, ma10, ma20, ma60 = (last.get(key) for key in ("ma5", "ma10", "ma20", "ma60"))
@@ -49,29 +49,56 @@ def _score(bars: list[dict], benchmark: dict[date, float]) -> tuple[int | None, 
     for price in window:
         peak = max(peak, price)
         drawdown = max(drawdown, 1 - price / peak)
+    dd_score = max(0, 100 * (1 - drawdown / 0.20))
 
     turnover = [bar.get("turnover_rate") for bar in bars[-30:]]
     recent = list(filter(_positive, turnover[-10:]))
     prior = list(filter(_positive, turnover[:-10]))
     activity = None
+    turnover_ratio = None
     if len(recent) >= 5 and len(prior) >= 10:
-        ratio = fmean(recent) / fmean(prior)
-        activity = max(0, min(ratio * 100, 150 - ratio * 50))
+        turnover_ratio = fmean(recent) / fmean(prior)
+        activity = max(0, min(turnover_ratio * 100, 150 - turnover_ratio * 50))
 
     dea = last.get("macd_dea")
+    dea_ok = len(bars) >= 26 and dea is not None and isfinite(dea)
+    ma20_ok = _positive(ma20)
     measures = (
         aligned_ma,
         100 * above_ma60 if above_ma60 is not None else None,
         strength,
-        max(0, 100 * (1 - drawdown / 0.20)),
+        dd_score,
         activity,
-        100 * (dea > 0) if len(bars) >= 26 and dea is not None and isfinite(dea) else None,
-        100 * (close > ma20) if _positive(ma20) else None,
+        100 * (dea > 0) if dea_ok else None,
+        100 * (close > ma20) if ma20_ok else None,
     )
     used = [(value, weight) for value, weight in zip(measures, WEIGHTS, strict=True) if value is not None]
     weight = sum(weight for _, weight in used)
     score = floor(sum(value * size for value, size in used) / weight + 0.5) if weight >= TOTAL_WEIGHT * 0.7 else None
-    return score, round(weight * 100 / TOTAL_WEIGHT), above_ma60
+    dimensions = {
+        "ma_alignment": round(aligned_ma) if aligned_ma is not None else None,
+        "above_ma60": 100 if above_ma60 else (0 if above_ma60 is False else None),
+        "relative_strength": round(strength) if strength is not None else None,
+        "drawdown_control": round(dd_score),
+        "activity": round(activity) if activity is not None else None,
+        "macd_momentum": 100 if (dea_ok and dea > 0) else (0 if dea_ok else None),
+        "above_ma20": 100 if (ma20_ok and close > ma20) else (0 if ma20_ok else None),
+    }
+    metrics = {
+        "close": close,
+        "ma20": ma20 if ma20_ok else None,
+        "ma60": ma60 if _positive(ma60) else None,
+        "dist_ma20": (close / ma20 - 1) if ma20_ok and _positive(close) else None,
+        "dist_ma60": (close / ma60 - 1) if _positive(ma60) and _positive(close) else None,
+        "drawdown_20d": drawdown,
+        "turnover_ratio": turnover_ratio,
+    }
+    return score, round(weight * 100 / TOTAL_WEIGHT), above_ma60, dimensions, metrics
+
+
+def _score(bars: list[dict], benchmark: dict[date, float]) -> tuple[int | None, int, bool | None]:
+    score, coverage, above_ma60, _, _ = _score_detail(bars, benchmark)
+    return score, coverage, above_ma60
 
 
 def _classify(score: int | None, above_ma60: bool | None, change_5: int | None) -> str:
@@ -121,6 +148,7 @@ def workbench_trend(bars: list[dict], benchmark: dict[date, float], *, supported
     item = _trend(bars, benchmark, supported=supported)
     previous, _, _ = _score(bars[:-20], benchmark)
     score = item["score"]
+    _, _, _, dimensions, metrics = _score_detail(bars, benchmark)
     history = []
     for index in range(max(0, len(bars) - 30), len(bars)):
         point, _, _ = _score(bars[: index + 1], benchmark)
@@ -130,6 +158,8 @@ def workbench_trend(bars: list[dict], benchmark: dict[date, float], *, supported
         "delta_20d": score - previous if score is not None and previous is not None else None,
         "excess_20d": relative_return(bars, benchmark),
         "history": history,
+        "dimensions": dimensions,
+        "metrics": metrics,
     }
 
 

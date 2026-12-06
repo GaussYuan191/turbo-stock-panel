@@ -15,9 +15,13 @@ import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { toNavItems } from '@/lib/listNav'
 import { boardTag } from '@/components/stock-table/primitives'
 
+const DEFAULT_ACCOUNT = '默认账户'
+const normalizeAcc = (account?: string | null) => (account ?? '').trim() || DEFAULT_ACCOUNT
+
 const emptyDraft = (): Lot => ({
   id: '',
   symbol: '',
+  account: DEFAULT_ACCOUNT,
   qty: 0,
   cost_price: 0,
   buy_date: '',
@@ -49,12 +53,20 @@ export function Lots() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [editing, setEditing] = useState<Lot | null>(null) // null=关闭
+  const [accountFilter, setAccountFilter] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const lotsQuery = useQuery({ queryKey: QK.lots, queryFn: api.lotsList })
+  const accountsQuery = useQuery({ queryKey: QK.portfolioAccounts, queryFn: api.researchPortfolioAccounts, staleTime: 60_000 })
   const lots = lotsQuery.data?.lots ?? []
+  const accountOptions = useMemo(() => {
+    const names = new Set<string>([DEFAULT_ACCOUNT])
+    for (const acc of accountsQuery.data?.accounts ?? []) names.add(acc.name)
+    for (const l of lots) names.add(normalizeAcc(l.account))
+    return Array.from(names).sort((a, b) => (a === DEFAULT_ACCOUNT ? -1 : b === DEFAULT_ACCOUNT ? 1 : a.localeCompare(b, 'zh')))
+  }, [accountsQuery.data?.accounts, lots])
 
   const allSymbols = useMemo(() => Array.from(new Set(lots.map(l => l.symbol))), [lots])
   const namesQuery = useQuery({
@@ -67,8 +79,10 @@ export function Lots() {
 
   // 9999 哨兵: 未记买入日期的排最后
   const sortedLots = useMemo(() => {
-    return [...lots].sort((a, b) => (a.buy_date ?? '9999-12-31').localeCompare(b.buy_date ?? '9999-12-31'))
-  }, [lots])
+    return lots
+      .filter(l => !accountFilter || normalizeAcc(l.account) === accountFilter)
+      .sort((a, b) => (a.buy_date ?? '9999-12-31').localeCompare(b.buy_date ?? '9999-12-31'))
+  }, [lots, accountFilter])
   const lotsNavItems = useMemo(
     () => toNavItems(sortedLots.map(l => ({ symbol: l.symbol, name: symbolNames[l.symbol] }))),
     [sortedLots, symbolNames],
@@ -95,6 +109,8 @@ export function Lots() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: QK.lots })
       qc.invalidateQueries({ queryKey: QK.monitorRules })
+      qc.invalidateQueries({ queryKey: QK.portfolioAccounts })
+      qc.invalidateQueries({ queryKey: ['research-portfolio-pnl-history'] })
       setConfirmId(null)
     },
   })
@@ -117,10 +133,23 @@ export function Lots() {
       <PageHeader title="持仓提醒" subtitle="记录个股 / ETF 买入批次, 自动生成止盈止损 / 到期监控规则" />
       <div className="flex-1 min-h-0 px-5 py-4">
         <div className="mx-auto max-w-5xl space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="text-xs text-secondary">{lots.length} 个批次</div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="text-xs text-secondary">{sortedLots.length} 个批次</div>
+              <select
+                aria-label="筛选账户"
+                value={accountFilter}
+                onChange={e => setAccountFilter(e.target.value)}
+                className="h-8 rounded-input border border-border bg-surface px-2 text-xs text-foreground"
+              >
+                <option value="">全部账户 ({lots.length})</option>
+                {accountOptions.map(acc => (
+                  <option key={acc} value={acc}>{acc}</option>
+                ))}
+              </select>
+            </div>
             <button
-              onClick={() => setEditing(emptyDraft())}
+              onClick={() => setEditing({ ...emptyDraft(), account: accountFilter || DEFAULT_ACCOUNT })}
               className="inline-flex h-9 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent transition-colors hover:bg-accent/15 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />新增批次
@@ -151,6 +180,7 @@ export function Lots() {
                   <thead>
                     <tr className="border-b border-border/60 bg-surface/60 text-[10px] uppercase tracking-wide text-muted">
                       <th className="px-4 py-2 font-medium">标的</th>
+                      <th className="px-2 py-2 font-medium">所属账户</th>
                       <th className="px-2 py-2 font-medium text-right">数量(参考)</th>
                       <th className="px-2 py-2 font-medium text-right">成本价</th>
                       <th className="px-2 py-2 font-medium text-right">现价</th>
@@ -176,6 +206,11 @@ export function Lots() {
                             {(() => { const b = boardTag(lot.symbol); return b && <span className={`inline-flex items-center justify-center rounded px-1 text-[9px] font-bold leading-tight border ${b.color}`}>{b.label}</span> })()}
                             {symbolNames[lot.symbol] && <span className="text-secondary truncate max-w-28">{symbolNames[lot.symbol]}</span>}
                           </button>
+                        </td>
+                        <td className="px-2 py-2.5 whitespace-nowrap">
+                          <span className="rounded border border-border bg-elevated/50 px-1.5 py-0.5 text-[11px] text-secondary">
+                            {normalizeAcc(lot.account)}
+                          </span>
                         </td>
                         <td className="px-2 py-2.5 text-right font-mono text-secondary">{lot.qty}</td>
                         <td className="px-2 py-2.5 text-right font-mono text-foreground">{lot.cost_price}</td>
@@ -239,7 +274,7 @@ export function Lots() {
         </div>
       </div>
 
-      {editing && <LotDialog lot={editing} onClose={() => setEditing(null)} />}
+      {editing && <LotDialog lot={editing} accountOptions={accountOptions} onClose={() => setEditing(null)} />}
 
       <StockPreviewDialog
         symbol={previewSymbol}
@@ -252,9 +287,9 @@ export function Lots() {
   )
 }
 
-function LotDialog({ lot, onClose }: { lot: Lot; onClose: () => void }) {
+function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions: string[]; onClose: () => void }) {
   const qc = useQueryClient()
-  const [draft, setDraft] = useState<Lot>(() => ({ ...lot }))
+  const [draft, setDraft] = useState<Lot>(() => ({ ...lot, account: normalizeAcc(lot.account) }))
   const [symbolQuery, setSymbolQuery] = useState('')
   const [error, setError] = useState('')
 
@@ -280,10 +315,13 @@ function LotDialog({ lot, onClose }: { lot: Lot; onClose: () => void }) {
   })
 
   const save = useMutation({
-    mutationFn: (vals: Partial<Lot>) => api.lotSave({ ...draft, ...vals, symbol: draft.symbol.trim() }),
+    mutationFn: (vals: Partial<Lot>) =>
+      api.lotSave({ ...draft, ...vals, symbol: draft.symbol.trim(), account: normalizeAcc(draft.account) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: QK.lots })
       qc.invalidateQueries({ queryKey: QK.monitorRules })
+      qc.invalidateQueries({ queryKey: QK.portfolioAccounts })
+      qc.invalidateQueries({ queryKey: ['research-portfolio-pnl-history'] })
       onClose()
     },
     onError: err => setError(String((err as any)?.message ?? err)),
@@ -356,6 +394,39 @@ function LotDialog({ lot, onClose }: { lot: Lot; onClose: () => void }) {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="text-[11px] text-muted">所属账户</span>
+          <input
+            value={draft.account ?? DEFAULT_ACCOUNT}
+            list="lot-account-list"
+            maxLength={40}
+            onChange={e => setDraft(d => ({ ...d, account: e.target.value }))}
+            placeholder={DEFAULT_ACCOUNT}
+            className="h-9 w-full rounded-btn border border-border bg-base px-3 text-xs text-foreground focus:outline-none focus:border-accent/50"
+          />
+          <datalist id="lot-account-list">
+            {accountOptions.map(acc => <option key={acc} value={acc} />)}
+          </datalist>
+          {accountOptions.length > 1 && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {accountOptions.map(acc => (
+                <button
+                  key={acc}
+                  type="button"
+                  onClick={() => setDraft(d => ({ ...d, account: acc }))}
+                  className={`rounded border px-2 py-0.5 text-[10px] cursor-pointer ${
+                    normalizeAcc(draft.account) === acc
+                      ? 'border-accent bg-accent/10 text-accent'
+                      : 'border-border text-secondary hover:text-foreground'
+                  }`}
+                >
+                  {acc}
+                </button>
+              ))}
             </div>
           )}
         </div>

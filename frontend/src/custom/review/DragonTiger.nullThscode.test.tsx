@@ -22,8 +22,9 @@ const _payload = {
   trade_date: '2026-10-29',
   all: { trade_date: '2026-10-29', stock_count: _items.length, count: _items.length, stock_items: _items },
   org: { trade_date: '2026-10-29', stock_count: 1, count: 1, stock_items: [_items[3]] },
-  hot_money: { trade_date: '2026-10-29', count: 1, hot_money_items: [
-    { name: 'T王', buying: 5000000, rows: [_items[0], _items[1]] },
+  hot_money: { trade_date: '2026-10-29', count: 2, hot_money_items: [
+    { name: '国泰江苏路营业部', buying: 5000000, rows: [_items[0], _items[1]] },
+    { name: '深股通专用', buying: -2000000, rows: [_items[3]] },
   ] },
 }
 
@@ -95,4 +96,40 @@ it('点击 thscode=null 的行用 ticker 兜底回调, 不崩溃', async () => {
 
   expect(errors.some(e => String(e).includes('TypeError'))).toBe(false)
   expect(onOpenStock).toHaveBeenCalledWith('002731')
+})
+
+it('游资 tab 具备固定滚动容器与关键词/方向/席位类型筛选能力', async () => {
+  await renderCard()
+  await expand()
+
+  const hotMoneyTab = [...host.querySelectorAll('button')].find(b => b.textContent === '游资')
+  expect(hotMoneyTab).toBeDefined()
+  await act(async () => { hotMoneyTab!.click() })
+
+  const scrollBox = host.querySelector('[data-testid="hot-money-scroll"]')
+  expect(scrollBox).toBeTruthy()
+  expect(scrollBox!.className).toContain('overflow-y-auto')
+  expect(host.textContent).toContain('国泰江苏路营业部')
+  expect(host.textContent).toContain('深股通专用')
+
+  // 净卖出筛选只保留深股通专用
+  const netSellBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '净卖出')
+  expect(netSellBtn).toBeDefined()
+  await act(async () => { netSellBtn!.click() })
+  expect(host.textContent).not.toContain('国泰江苏路营业部')
+  expect(host.textContent).toContain('深股通专用')
+
+  // 重置后按股票名称搜索过滤
+  const resetBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '重置')
+  expect(resetBtn).toBeDefined()
+  await act(async () => { resetBtn!.click() })
+  const searchInput = host.querySelector('input[aria-label="筛选游资营业部或上榜股票"]') as HTMLInputElement
+  expect(searchInput).toBeTruthy()
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(searchInput, '贵州茅台')
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(host.textContent).toContain('深股通专用')
+  expect(host.textContent).not.toContain('国泰江苏路营业部')
 })
