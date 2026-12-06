@@ -4,6 +4,48 @@ export type NavPage = { type: 'page'; id: string }
 export type NavGroup = { type: 'group'; id: string; label: string; children: NavPage[] }
 export type NavNode = NavPage | NavGroup
 export type NavLayout = { v: 1; items: NavNode[] }
+export type RecommendedNavGroupSpec = { id: string; label: string; pages: readonly string[] }
+export type ResolveNavLayoutOptions = { defaultGrouped?: boolean }
+
+export const RECOMMENDED_NAV_TOP_PAGES: readonly string[] = ['/', '/watchlist']
+
+export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
+  {
+    id: 'group:market-pulse',
+    label: '盘面与情绪',
+    pages: ['/indices', '/regime', '/research/market-resonance', '/research/morning-auction', '/research/closing-behavior', '/abnormal'],
+  },
+  {
+    id: 'group:sectors-themes',
+    label: '板块与题材',
+    pages: ['/limit-ladder', '/research/board-leaders', '/research/limit-board-monitor', '/concept-analysis', '/industry-analysis', '/research/industry-heatmap', '/research/sector-flow'],
+  },
+  {
+    id: 'group:research-picking',
+    label: '选股与研究',
+    pages: ['/screener', '/factors', '/signals', '/stock-analysis', '/financials', '/event-calendar', '/national-team'],
+  },
+  {
+    id: 'group:trend-tactics',
+    label: '趋势战法',
+    pages: ['/research/observation', '/research/trend-radar', '/research/trend-events', '/research/first-yin', '/research/dip-buy'],
+  },
+  {
+    id: 'group:backtest-training',
+    label: '回测与训练',
+    pages: ['/backtest', '/research/engines', '/kline-training', '/paper'],
+  },
+  {
+    id: 'group:monitor-portfolio',
+    label: '监控与持仓',
+    pages: ['/monitor', '/research/portfolio', '/lots', '/review'],
+  },
+  {
+    id: 'group:system-tools',
+    label: '系统与工具',
+    pages: ['/data', '/desktop-pet-workshop'],
+  },
+]
 
 export const canonicalNavId = (id: string) => id.startsWith('/') ? id : `/analysis/${id}`
 export const navPageIds = (node: NavNode) => node.type === 'group' ? node.children.map(x => x.id) : [node.id]
@@ -14,10 +56,63 @@ const ANCHORED_AFTER: Record<string, string> = {
   '/national-team': '/regime',
 }
 
+/** 根据当前可用页面生成按交易工作流分组的推荐布局，同时保留已有布局中的离线引用。 */
+export function buildRecommendedNavLayout(
+  entries: readonly { id: string }[],
+  existingLayout?: NavLayout | null,
+): NavLayout {
+  const available = new Set(entries.map(x => x.id).filter(id => id !== '/' && id !== '/settings'))
+  const seen = new Set<string>(['/', '/settings'])
+  const items: NavNode[] = [{ type: 'page', id: '/' }]
+
+  for (const id of RECOMMENDED_NAV_TOP_PAGES) {
+    if (available.has(id) && !seen.has(id)) {
+      seen.add(id)
+      items.push({ type: 'page', id })
+    }
+  }
+
+  for (const spec of RECOMMENDED_NAV_GROUPS) {
+    const children: NavPage[] = []
+    for (const id of spec.pages) {
+      if (available.has(id) && !seen.has(id)) {
+        seen.add(id)
+        children.push({ type: 'page', id })
+      }
+    }
+    if (children.length > 0) {
+      items.push({ type: 'group', id: spec.id, label: spec.label, children })
+    }
+  }
+
+  const remaining = entries.filter(x => !seen.has(x.id)).sort((a, b) => compareByDefaultNav(a.id, b.id))
+  for (const entry of remaining) {
+    if (seen.has(entry.id)) continue
+    seen.add(entry.id)
+    items.push({ type: 'page', id: entry.id })
+  }
+
+  if (existingLayout?.v === 1 && Array.isArray(existingLayout.items)) {
+    for (const id of existingLayout.items.flatMap(navPageIds)) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      items.push({ type: 'page', id })
+    }
+  }
+
+  return { v: 1, items }
+}
+
 /** 保留离线插件引用，运行时显隐另行过滤；新页面补在顶层。 */
 export function resolveNavLayout(
-  layout: NavLayout | null | undefined, entries: readonly { id: string }[], legacyOrder: readonly string[] = [],
+  layout: NavLayout | null | undefined,
+  entries: readonly { id: string }[],
+  legacyOrder: readonly string[] = [],
+  options?: ResolveNavLayoutOptions,
 ): NavLayout {
+  if (!layout && legacyOrder.length === 0 && options?.defaultGrouped) {
+    return buildRecommendedNavLayout(entries)
+  }
   // 设置由侧栏底部固定入口承载，兼容忽略旧布局里的可移动引用。
   const seen = new Set<string>(['/', '/settings'])
   const items: NavNode[] = []

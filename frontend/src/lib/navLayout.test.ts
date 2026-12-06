@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { dissolveNavGroup, moveNavPage, navPageIds, resolveNavLayout, visibleNavLayout, type NavLayout } from './navLayout'
+import {
+  RECOMMENDED_NAV_GROUPS,
+  buildRecommendedNavLayout,
+  dissolveNavGroup,
+  moveNavPage,
+  navPageIds,
+  resolveNavLayout,
+  visibleNavLayout,
+  type NavLayout,
+} from './navLayout'
 
 const entries = ['/', '/watchlist', '/screener', '/analysis/auction'].map(id => ({ id, visible: true }))
 const layout: NavLayout = { v: 1, items: [
@@ -104,5 +113,47 @@ describe('nav layout', () => {
   it('dissolves a group at its original position without deleting its children', () => {
     expect(dissolveNavGroup(layout, 'group:research').items.map(x => x.id))
       .toEqual(['/', '/analysis/auction', '/company/offline', '/watchlist', '/screener'])
+  })
+  it('builds recommended workflow groups, omits empty groups, excludes settings, and preserves offline refs', () => {
+    const sampleEntries = [
+      '/', '/watchlist', '/indices', '/screener', '/backtest', '/data',
+      '/analysis/custom', '/settings',
+    ].map(id => ({ id, visible: true }))
+    const existing: NavLayout = {
+      v: 1,
+      items: [
+        { type: 'page', id: '/' },
+        { type: 'group', id: 'group:old', label: '旧组', children: [{ type: 'page', id: '/company/offline' }] },
+      ],
+    }
+    const built = buildRecommendedNavLayout(sampleEntries, existing)
+    expect(built.items[0]).toEqual({ type: 'page', id: '/' })
+    expect(built.items[1]).toEqual({ type: 'page', id: '/watchlist' })
+    expect(built.items.flatMap(navPageIds)).not.toContain('/settings')
+    const groupIds = built.items.filter(x => x.type === 'group').map(x => x.id)
+    expect(groupIds).toEqual([
+      'group:market-pulse',
+      'group:research-picking',
+      'group:backtest-training',
+      'group:system-tools',
+    ])
+    expect(groupIds).not.toContain('group:trend-tactics')
+    expect(built.items.slice(-2)).toEqual([
+      { type: 'page', id: '/analysis/custom' },
+      { type: 'page', id: '/company/offline' },
+    ])
+    expect(RECOMMENDED_NAV_GROUPS.length).toBe(7)
+  })
+  it('applies defaultGrouped only when both saved nav_layout and legacy nav_order are empty', () => {
+    const sampleEntries = ['/', '/watchlist', '/screener', '/data'].map(id => ({ id, visible: true }))
+    const grouped = resolveNavLayout(null, sampleEntries, [], { defaultGrouped: true })
+    expect(grouped.items.some(x => x.type === 'group' && x.id === 'group:research-picking')).toBe(true)
+
+    const withLegacy = resolveNavLayout(null, sampleEntries, ['/watchlist', '/screener'], { defaultGrouped: true })
+    expect(withLegacy.items.some(x => x.type === 'group')).toBe(false)
+
+    const withSavedFlat: NavLayout = { v: 1, items: [{ type: 'page', id: '/' }, { type: 'page', id: '/screener' }] }
+    const keptFlat = resolveNavLayout(withSavedFlat, sampleEntries, [], { defaultGrouped: true })
+    expect(keptFlat.items.some(x => x.type === 'group')).toBe(false)
   })
 })

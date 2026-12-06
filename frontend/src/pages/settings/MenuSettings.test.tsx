@@ -134,3 +134,41 @@ it('creates groups on HTTP installations without crypto.randomUUID', async () =>
   await mount()
   expect(await createGroup()).toMatch(/^group:[a-zA-Z0-9_-]+$/)
 })
+
+it('applies the recommended grouping preset while preserving offline references and saves v1 layout', async () => {
+  const existing: NavLayout = {
+    v: 1,
+    items: [
+      { type: 'page', id: '/' },
+      { type: 'page', id: '/watchlist' },
+      { type: 'group', id: 'group:offline', label: '离线', children: [{ type: 'page', id: '/company/offline' }] },
+    ],
+  }
+  client.setQueryData(QK.preferences, { nav_layout: existing, nav_hidden: [], nav_order: [] })
+  client.setQueryData(QK.analysisMenus, { items: [] })
+  await mount()
+  await click('应用推荐分组')
+  await click('保存布局')
+  expect(api.saveNavLayout).toHaveBeenCalledOnce()
+  const saved = vi.mocked(api.saveNavLayout).mock.calls[0][0]!
+  expect(saved.v).toBe(1)
+  expect(saved.items[0]).toEqual({ type: 'page', id: '/' })
+  expect(saved.items[1]).toEqual({ type: 'page', id: '/watchlist' })
+  expect(saved.items.some(x => x.type === 'group' && x.id === 'group:research-picking')).toBe(true)
+  expect(saved.items.some(x => x.type === 'page' && x.id === '/company/offline')).toBe(true)
+})
+
+it('toggles accordion mode and dispatches immediate sync event', async () => {
+  localStorage.clear()
+  const events: boolean[] = []
+  const handler = (e: Event) => events.push((e as CustomEvent<boolean>).detail)
+  window.addEventListener('tsp:nav-accordion-change', handler)
+  await mount()
+  const checkbox = host.querySelector<HTMLInputElement>('input[aria-label="展开分组时自动折叠其他分组"]')!
+  expect(checkbox.checked).toBe(true)
+  await act(async () => checkbox.click())
+  expect(checkbox.checked).toBe(false)
+  expect(localStorage.getItem('tf-nav-accordion')).toBe('0')
+  expect(events).toEqual([false])
+  window.removeEventListener('tsp:nav-accordion-change', handler)
+})

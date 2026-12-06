@@ -378,8 +378,29 @@ export function Layout() {
 
   const allNav = getNavigationEntries(analysisMenus?.items ?? [])
   const navById = new Map(allNav.map(item => [item.id, item]))
-  const layout = resolveNavLayout(prefs?.nav_layout, allNav, prefs?.nav_order)
+  const layout = resolveNavLayout(prefs?.nav_layout, allNav, prefs?.nav_order, { defaultGrouped: true })
   const visibleLayout = visibleNavLayout(layout, allNav, prefs?.nav_hidden ?? [])
+  const [navAccordion, setNavAccordion] = useState<boolean>(() => {
+    try { return localStorage.getItem('tf-nav-accordion') !== '0' } catch { return true }
+  })
+  const navAccordionRef = useRef(navAccordion)
+  navAccordionRef.current = navAccordion
+  const accordionEdited = useRef(false)
+  const accordionRestored = useRef(false)
+  const savedAccordion = prefs?.ui_prefs?.nav_accordion
+  useEffect(() => {
+    if (accordionRestored.current || accordionEdited.current || typeof savedAccordion !== 'boolean') return
+    accordionRestored.current = true
+    setNavAccordion(savedAccordion)
+  }, [savedAccordion])
+  useEffect(() => {
+    const onAccordionChange = (event: Event) => {
+      accordionEdited.current = true
+      setNavAccordion(Boolean((event as CustomEvent<boolean>).detail))
+    }
+    window.addEventListener('tsp:nav-accordion-change', onAccordionChange)
+    return () => window.removeEventListener('tsp:nav-accordion-change', onAccordionChange)
+  }, [])
   const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>(() => {
     try {
       const value = JSON.parse(localStorage.getItem('tf-nav-groups') || '{}')
@@ -394,7 +415,13 @@ export function Layout() {
     location.pathname === page.id || (page.id !== '/' && location.pathname.startsWith(`${page.id}/`))))?.id
   useEffect(() => {
     setRailGroupId(null)
-    if (activeGroupId) setGroupOpen(previous => ({ ...previous, [activeGroupId]: true }))
+    if (!activeGroupId) return
+    setGroupOpen(previous => {
+      if (!navAccordionRef.current) return { ...previous, [activeGroupId]: true }
+      const next = Object.fromEntries(Object.keys(previous).map(id => [id, false]))
+      next[activeGroupId] = true
+      return next
+    })
   }, [location.pathname, location.search, activeGroupId])
   const savedGroupOpen = prefs?.ui_prefs?.nav_groups
   useEffect(() => {
@@ -409,9 +436,15 @@ export function Layout() {
     } catch { /* 非法展开偏好不影响页面入口 */ }
   }, [savedGroupOpen])
   const isGroupOpen = (group: NavGroup) => groupOpen[group.id] ?? group.id === activeGroupId
+  const visibleGroupIds = visibleLayout.items
+    .filter((node): node is NavGroup => node.type === 'group')
+    .map(node => node.id)
   const toggleGroup = (group: NavGroup) => {
     groupEdited.current = true
-    const next = { ...groupOpen, [group.id]: !isGroupOpen(group) }
+    const willOpen = !isGroupOpen(group)
+    const next = navAccordion && willOpen
+      ? Object.fromEntries(visibleGroupIds.map(id => [id, id === group.id]))
+      : { ...groupOpen, [group.id]: willOpen }
     setGroupOpen(next)
     setUiPref('tf-nav-groups', JSON.stringify(next))
   }
@@ -861,6 +894,7 @@ export function Layout() {
               return <NavFolder key={node.id} label={node.label} active={node.id === activeGroupId}
                 expanded={isGroupOpen(node)} rail={railMode} popupOpen={railGroupId === node.id}
                 onToggle={() => toggleGroup(node)} onPopupChange={open => setRailGroupId(open ? node.id : null)}
+                count={node.children.length}
                 indicators={<>
                   {ids.includes('/data') && isDataSyncing && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-label="数据同步中" />}
                   {ids.includes('/monitor') && <MonitorBadge active={location.pathname === '/monitor'} />}

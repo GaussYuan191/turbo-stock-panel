@@ -168,3 +168,18 @@ def test_theme_rejects_invalid_modes(prefs_file, value):
     with pytest.raises(ValueError, match="theme"):
         preferences.set_ui_prefs({"theme": value})
     assert preferences.get_ui_prefs()["theme"] == "light"
+
+
+def test_nav_accordion_persists_across_preferences_reload(prefs_file):
+    from app.api.settings import UiPrefsIn, get_preferences, update_ui_prefs
+
+    assert update_ui_prefs(UiPrefsIn(nav_accordion=False))["ui_prefs"]["nav_accordion"] is False
+    preferences._invalidate_cache()
+    assert get_preferences()["ui_prefs"]["nav_accordion"] is False
+
+    assert update_ui_prefs(UiPrefsIn(nav_accordion=True))["ui_prefs"]["nav_accordion"] is True
+    preferences._invalidate_cache()
+    assert get_preferences()["ui_prefs"]["nav_accordion"] is True
+
+    preferences.set_ui_prefs({"nav_accordion": None})
+    assert "nav_accordion" not in preferences.get_ui_prefs()

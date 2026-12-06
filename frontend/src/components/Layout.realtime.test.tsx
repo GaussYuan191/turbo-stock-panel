@@ -374,3 +374,70 @@ it.each(['succeeded', 'failed'] as const)('离开数据页后, 分钟补拉 %s �
   keys.filter(key => key[0] !== 'minute-batch').forEach(key => expect(client.getQueryState(key)?.isInvalidated).toBe(true))
   expect(client.getQueryState(unaffected)?.isInvalidated).toBe(false)
 })
+
+it('applies default recommended grouping with item counts when nav_layout and nav_order are unset', async () => {
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/']}><QueryClientProvider client={client}><Layout /></QueryClientProvider></MemoryRouter>,
+  ))
+  const researchFolder = host.querySelector<HTMLButtonElement>('button[aria-label="选股与研究"]')!
+  expect(researchFolder).not.toBeNull()
+  expect(researchFolder.getAttribute('aria-expanded')).toBe('false')
+  expect(researchFolder.querySelector('.tsp-nav-tag')?.textContent).toBe('2')
+  expect(host.querySelector('nav a[href="/watchlist"]')).not.toBeNull()
+  expect(host.querySelector('nav a[href="/screener"]')).toBeNull()
+})
+
+it('collapses other groups automatically in accordion mode and allows multi-open when disabled', async () => {
+  layoutMocks.prefs.nav_layout = {
+    v: 1,
+    items: [
+      { type: 'page', id: '/' },
+      { type: 'group', id: 'group:a', label: '分组A', children: [{ type: 'page', id: '/screener' }] },
+      { type: 'group', id: 'group:b', label: '分组B', children: [{ type: 'page', id: '/backtest' }] },
+    ],
+  }
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/screener']}><QueryClientProvider client={client}><Layout /></QueryClientProvider></MemoryRouter>,
+  ))
+  const folderA = host.querySelector<HTMLButtonElement>('button[aria-label="分组A"]')!
+  const folderB = host.querySelector<HTMLButtonElement>('button[aria-label="分组B"]')!
+  expect(folderA.getAttribute('aria-expanded')).toBe('true')
+  expect(folderB.getAttribute('aria-expanded')).toBe('false')
+
+  await act(async () => folderB.click())
+  expect(folderB.getAttribute('aria-expanded')).toBe('true')
+  expect(folderA.getAttribute('aria-expanded')).toBe('false')
+
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('tsp:nav-accordion-change', { detail: false }))
+  })
+  await act(async () => folderA.click())
+  expect(folderA.getAttribute('aria-expanded')).toBe('true')
+  expect(folderB.getAttribute('aria-expanded')).toBe('true')
+})
+
+it('collapses previously open group when navigating to a page in another group under accordion mode', async () => {
+  layoutMocks.prefs.nav_layout = {
+    v: 1,
+    items: [
+      { type: 'page', id: '/' },
+      { type: 'group', id: 'group:a', label: '分组A', children: [{ type: 'page', id: '/screener' }] },
+      { type: 'group', id: 'group:b', label: '分组B', children: [{ type: 'page', id: '/backtest' }] },
+    ],
+  }
+  await act(async () => root.render(
+    <MemoryRouter initialEntries={['/screener']}><QueryClientProvider client={client}><Layout /></QueryClientProvider></MemoryRouter>,
+  ))
+  const folderA = host.querySelector<HTMLButtonElement>('button[aria-label="分组A"]')!
+  const folderB = host.querySelector<HTMLButtonElement>('button[aria-label="分组B"]')!
+  expect(folderA.getAttribute('aria-expanded')).toBe('true')
+
+  await act(async () => folderB.click())
+  expect(folderA.getAttribute('aria-expanded')).toBe('false')
+  expect(folderB.getAttribute('aria-expanded')).toBe('true')
+
+  await act(async () => host.querySelector<HTMLAnchorElement>('a[href="/backtest"]')!.click())
+  await act(async () => folderA.click())
+  expect(folderA.getAttribute('aria-expanded')).toBe('true')
+  expect(folderB.getAttribute('aria-expanded')).toBe('false')
+})

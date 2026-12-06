@@ -11,7 +11,7 @@ import { toast } from '@/components/Toast'
 import { QK } from '@/lib/queryKeys'
 import { usePreferences } from '@/lib/useSharedQueries'
 import { getNavigationEntries, type NavigationEntry } from '@/lib/navigation'
-import { canonicalNavId, dissolveNavGroup, moveNavPage, navPageIds, resolveNavLayout, type NavGroup, type NavLayout, type NavNode } from '@/lib/navLayout'
+import { buildRecommendedNavLayout, canonicalNavId, dissolveNavGroup, moveNavPage, navPageIds, resolveNavLayout, type NavGroup, type NavLayout, type NavNode } from '@/lib/navLayout'
 import { cn } from '@/lib/cn'
 
 function SortableMenuRow({ node, entry, parentId, groups, hidden, busy, focusNew, onMove, onHide, onRename, onDissolve,
@@ -85,7 +85,23 @@ export function SettingsMenuSettingsPanel() {
   const [newGroupId, setNewGroupId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
-  const layout = resolveNavLayout(draft ?? prefs?.nav_layout, entries, prefs?.nav_order)
+  const layout = resolveNavLayout(draft ?? prefs?.nav_layout, entries, prefs?.nav_order, { defaultGrouped: true })
+  const [navAccordion, setNavAccordion] = useState<boolean>(() => {
+    try { return localStorage.getItem('tf-nav-accordion') !== '0' } catch { return true }
+  })
+  const [accordionEdited, setAccordionEdited] = useState(false)
+  const effectiveAccordion = accordionEdited
+    ? navAccordion
+    : typeof prefs?.ui_prefs?.nav_accordion === 'boolean'
+      ? prefs.ui_prefs.nav_accordion
+      : navAccordion
+  const toggleAccordion = () => {
+    const next = !effectiveAccordion
+    setAccordionEdited(true)
+    setNavAccordion(next)
+    setUiPref('tf-nav-accordion', next ? '1' : '0')
+    window.dispatchEvent(new CustomEvent('tsp:nav-accordion-change', { detail: next }))
+  }
   const hidden = hiddenDraft ?? (prefs?.nav_hidden ?? []).map(canonicalNavId).filter(id => id !== '/' && id !== '/settings')
   const dirty = draft !== null || hiddenDraft !== null
   const groups = layout.items.filter((x): x is NavGroup => x.type === 'group')
@@ -182,6 +198,19 @@ export function SettingsMenuSettingsPanel() {
         className="h-9 min-w-0 flex-1 basis-48 rounded-lg border border-border bg-base px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-accent/30" />
       <button type="button" onClick={addGroup} disabled={busy || !newGroupName.trim()} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-xs text-foreground hover:bg-elevated disabled:opacity-40"><Plus className="h-4 w-4" />新建分类</button>
     </div>
+    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-sm text-foreground">
+      <div>
+        <div className="font-medium">展开分组时自动折叠其他分组</div>
+        <div className="text-xs text-muted">手风琴模式，同时只展开一个菜单分类，减少侧栏滚动</div>
+      </div>
+      <input
+        type="checkbox"
+        aria-label="展开分组时自动折叠其他分组"
+        checked={effectiveAccordion}
+        onChange={toggleAccordion}
+        className="h-4 w-4 accent-accent"
+      />
+    </label>
     {menus.isError && <p role="alert" className="text-sm text-danger">菜单加载失败，请刷新后重试。现有布局保持不变。</p>}
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <div className="rounded-xl border border-border bg-surface">
@@ -196,6 +225,8 @@ export function SettingsMenuSettingsPanel() {
     {error && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{error}</p>}
     <div className="sticky bottom-0 flex flex-wrap items-center gap-2 border-t border-border bg-base py-3">
       <span role="status" className="mr-auto text-xs text-muted">{!prefs || menus.isLoading ? '正在读取菜单…' : save.isPending ? '正在保存…' : dirty ? '有未保存的修改' : saved ? '布局已保存' : '修改后点击保存，侧栏立即更新'}</span>
+      <button type="button" disabled={busy} onClick={() => change(buildRecommendedNavLayout(entries, layout))}
+        className="rounded-lg border border-border px-3 py-2 text-xs text-secondary hover:bg-elevated disabled:opacity-40">应用推荐分组</button>
       <button type="button" disabled={busy} onClick={() => change({ v: 1, items: layout.items.flatMap<NavNode>(node => node.type === 'group' ? node.children : [node]) })}
         className="rounded-lg px-3 py-2 text-xs text-secondary hover:bg-elevated disabled:opacity-40">恢复平铺</button>
       <button type="button" disabled={busy || !dirty} onClick={() => { setDraft(null); setHiddenDraft(null); setError('') }}
