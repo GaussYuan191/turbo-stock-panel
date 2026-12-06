@@ -1,8 +1,9 @@
-"""AI 大盘复盘 API — 流式复盘 + 报告持久化 + 龙虎榜 + 盘前风向标。
+"""AI 大盘复盘 API — 多时段流式复盘 + 上下文装配 + 报告持久化 + 龙虎榜 + 盘前风向标。
 
 路由前缀: /api/market-recap
 
 端点:
+  GET  /context                多时段上下文(外围市场 / 实时快讯 / 自选股联动 / 推荐时段)
   POST /analyze                AI 流式大盘复盘(NDJSON)
   GET  /reports                历史复盘列表
   POST /reports                保存一条复盘报告
@@ -21,6 +22,11 @@ from pydantic import BaseModel
 
 from app.services import auction_benchmark, dragon_tiger, market_recap_reports, preferences
 from app.services.market_recap import recap_market_stream
+from app.services.market_recap_context import (
+    VALID_REVIEW_SLOTS,
+    build_recap_context_bundle,
+    recommend_slot,
+)
 from app.services.ndjson_heartbeat import with_heartbeat
 
 logger = logging.getLogger(__name__)
@@ -30,8 +36,47 @@ router = APIRouter(prefix="/api/market-recap", tags=["market-recap"])
 
 class AnalyzeRequest(BaseModel):
     """AI 大盘复盘请求。"""
-    as_of: str | None = None  # 可选:复盘日期(YYYY-MM-DD),缺省取最新有数据日
-    focus: str = ""           # 可选:用户追加的复盘关注点
+    as_of: str | None = None              # 可选:复盘日期(YYYY-MM-DD),缺省取最新有数据日
+    focus: str = ""                       # 可选:用户追加的复盘关注点
+    slot: str = "post_close"              # 复盘时段: pre_open/morning/midday/late_session/post_close
+    watchlist_group_id: str | None = None # 可选:自选分组 id
+    include_watchlist: bool = True        # 是否注入自选股联动上下文
+
+
+@router.get("/context")
+def get_review_context(
+    request: Request,
+    as_of: str | None = Query(default=None, description="复盘目标日 YYYY-MM-DD, 缺省取最新"),
+    slot: str | None = Query(default=None, description="复盘时段, 缺省按当前北京时间自动推荐"),
+    watchlist_group_id: str | None = Query(default=None, description="自选分组 id"),
+    refresh: bool = Query(default=False, description="是否跳过 60s 缓存强制刷新外围与快讯"),
+):
+    """获取复盘上下文(外围市场走势 + 实时财经快讯 + 自选股联动 + 推荐时段)。"""
+    target_date: date_cls | None = None
+    if as_of:
+        try:
+            target_date = date_cls.fromisoformat(as_of)
+        except ValueError as err:
+            raise HTTPException(400, f"as_of 格式应为 YYYY-MM-DD, 收到: {as_of}") from err
+
+    if slot is not None:
+        if slot not in VALID_REVIEW_SLOTS:
+            raise HTTPException(400, f"slot 无效: {slot}")
+        active_slot = slot
+    else:
+        active_slot = recommend_slot()
+
+    repo = request.app.state.repo
+    quote_service = getattr(request.app.state, "quote_service", None)
+    return build_recap_context_bundle(
+        repo,
+        quote_service,
+        as_of=target_date,
+        slot=active_slot,
+        watchlist_group_id=watchlist_group_id,
+        include_watchlist=True,
+        refresh=refresh,
+    )
 
 
 @router.get("/dragon-tiger")
@@ -76,22 +121,17 @@ def get_auction_benchmark(
 
 @router.post("/analyze")
 async def analyze_market(request: Request, req: AnalyzeRequest):
-    """AI 大盘复盘 — NDJSON 流式返回。
+    """AI 大盘复盘 — 按时段流式返回(NDJSON)。
 
-    装配市场总览(指数/涨跌/连板/封板/板块/情绪雷达)→ 复盘提示词 →
-    流式调用 LLM → 逐 chunk 以 NDJSON 推给前端(每行一个 JSON)。
-
-    协议:
-      {"type":"meta","as_of","emotion_score","emotion_label","summary"}
-      {"type":"delta","content":"..."}
-      {"type":"error","message":"..."}
-      {"type":"done"}
+    装配市场总览(指数/涨跌/连板/封板/板块/情绪雷达) + 外围 + 实时快讯 + 自选联动 →
+    分时段复盘提示词 → 流式调用 LLM → 逐 chunk 以 NDJSON 推给前端。
     """
-    from datetime import date as date_cls
-
     repo = request.app.state.repo
     quote_service = getattr(request.app.state, "quote_service", None)
     depth_service = getattr(request.app.state, "depth_service", None)
+
+    if req.slot not in VALID_REVIEW_SLOTS:
+        raise HTTPException(400, f"slot 无效: {req.slot}")
 
     as_of = None
     if req.as_of:
@@ -102,7 +142,16 @@ async def analyze_market(request: Request, req: AnalyzeRequest):
 
     async def stream_gen():
         async for chunk in with_heartbeat(
-            recap_market_stream(repo, quote_service, depth_service, as_of, req.focus),
+            recap_market_stream(
+                repo,
+                quote_service,
+                depth_service,
+                as_of,
+                req.focus,
+                slot=req.slot,
+                watchlist_group_id=req.watchlist_group_id,
+                include_watchlist=req.include_watchlist,
+            ),
         ):
             yield chunk + "\n"
 
@@ -120,6 +169,7 @@ async def analyze_market(request: Request, req: AnalyzeRequest):
 class SaveReportRequest(BaseModel):
     """保存一条 AI 大盘复盘报告。"""
     as_of: str
+    slot: str | None = None
     focus: str = ""
     content: str
     summary: str = ""
@@ -137,8 +187,10 @@ def list_reports(request: Request):
 @router.post("/reports")
 def save_report(request: Request, req: SaveReportRequest):
     """保存一条复盘报告。req.push=True 或 review_push_mode=auto 时才推送到外部渠道。"""
+    slot_val = req.slot if req.slot in VALID_REVIEW_SLOTS else "post_close"
     report = market_recap_reports.save_report({
         "as_of": req.as_of,
+        "slot": slot_val,
         "focus": req.focus,
         "content": req.content,
         "summary": req.summary,
@@ -149,10 +201,13 @@ def save_report(request: Request, req: SaveReportRequest):
     # 内部 try/except 静默降级, 不影响归档返回值。
     if req.push or preferences.get_review_push_mode() == "auto":
         from app.jobs.daily_pipeline import _maybe_push_review
-        _maybe_push_review(req.content, {
+        push_meta = {
             "as_of": req.as_of,
             "emotion_label": req.emotion_label,
-        })
+        }
+        if req.slot in VALID_REVIEW_SLOTS:
+            push_meta["slot"] = req.slot
+        _maybe_push_review(req.content, push_meta)
     return {"ok": True, "report": report}
 
 

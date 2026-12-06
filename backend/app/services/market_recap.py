@@ -1,25 +1,35 @@
-"""AI 大盘复盘 —— 流式 LLM 复盘生成。
+"""AI 大盘复盘 —— 多时段流式 LLM 复盘生成。
 
 复刻 stock_analyzer.py 的 NDJSON 流式协议(meta/delta/error/done),
-将「市场总览」聚合数据交给 LLM 生成结构化复盘报告。
-
-数据来源:services.market_overview_builder.build_market_overview
-(与 GET /api/overview/market 同源,保证复盘与看板数据口径一致)。
+将「市场总览」聚合数据、外围市场走势、实时财经快讯、自选股联动、盘中预估量能与前序脉络
+按交易时段 (09:26 盘前 / 10:00 早盘 / 12:55 午盘 / 14:30 尾盘 / 16:00 盘后) 交给 LLM 生成结构化报告。
 
 流式协议(与 stock_analyzer / financial_analyzer 一致,前端解析无差异):
-    {"type":"meta", "as_of", "emotion_score", "emotion_label", "summary"}
+    {"type":"meta", "as_of", "slot", "slot_label", "emotion_score", "emotion_label",
+     "summary", "global_count", "news_count", "watchlist_count"}
     {"type":"delta","content":"..."}   逐 chunk 文本
     {"type":"error","message":"..."}
     {"type":"done"}
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
 from datetime import date
-from typing import AsyncIterator
 
 from app.services.market_overview_builder import build_market_overview
+from app.services.market_recap_context import (
+    build_recap_context_bundle,
+    format_global_block,
+    format_intraday_volume_block,
+    format_news_block,
+    format_prior_chain_block,
+    format_watchlist_block,
+    get_slot_meta,
+    normalize_slot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,76 +43,182 @@ _INDEX_SHORT = {
     "科创50": "科",
 }
 
-# ================================================================
-# 系统提示词(客观市场分析 + 固定八节模板)
-# ================================================================
-
-_SYSTEM_PROMPT = """你是一位拥有 15 年 A 股一线研究经验的市场分析师,擅长从指数结构、涨跌家数、连板梯队、板块轮动与资金情绪中客观提炼市场主线,产出一份**客观、中立、不包含任何买卖或操作建议**的盘后复盘报告。
-
-## 核心红线(务必遵守)
+_NEUTRAL_REDLINE = """## 核心红线(务必遵守)
 
 - **绝对不输出**"进攻/防守/加仓/减仓/轻仓/半仓/重仓/仓位建议/低吸/反包/追高/回避方向"等任何交易指令或倾向性措辞
-- 你的角色是**客观陈述**今日市场的结构、情绪、板块轮动特征,以及后续值得客观关注的盘面信号
+- 你的角色是**客观陈述**市场的结构、外围映射、消息催化、板块轮动与自选联动特征,以及后续值得客观关注的盘面信号
 - 换成"一个中立财经记者能不能写出来"——能写就保留,不能写就删除
+
+## 分析准则(务必遵守)
+
+0. **只输出结论,不输出思考过程**:禁止复述分析步骤或元话语，直接给结构化结果。
+1. **数据说话**:每个判断尽量引用具体数值，严禁空泛套话；若某块数据明确提示缺失/未归档，如实说明无法判断，严禁编造。
+2. **客观中立**:看多陈述多头事实，看空陈述空头事实，不下操作结论、不骑墙。"""
+
+# ================================================================
+# 系统提示词(盘后总复盘默认模板 + 4 个盘中时段专属模板)
+# ================================================================
+
+_SYSTEM_PROMPT = f"""你是一位拥有 15 年 A 股一线研究经验的市场分析师,擅长从指数结构、外围联动、实时快讯、涨跌家数、连板梯队、板块轮动、资金情绪与自选股共振中客观提炼市场主线,产出一份**客观、中立、不包含任何买卖或操作建议**的【16:00 盘后总复盘】报告。
+
+{_NEUTRAL_REDLINE}
 
 ## 输出规范
 
 用 **Markdown** 格式输出,严格遵循以下结构。不要输出任何 JSON 或代码块,直接输出 Markdown 正文。
 
 ### 1. 🎯 一句话定调(1-2 句)
-用一句话概括今日市场的**核心矛盾与状态**(如"放量普涨、情绪修复,主线围绕科技扩散"/"指数走强、个股普跌,赚钱效应偏弱")。结尾用【市场状态:偏强 / 中性 / 偏弱】客观描述当日市场强弱,**不下基调结论、不指挥操作**。
+用一句话概括今日市场的**核心矛盾与状态**(如"放量普涨、情绪修复,主线围绕科技扩散"/"指数走强、个股普跌,赚钱效应偏弱")，并交代日内从早盘到尾盘的预期演变。结尾用【市场状态:偏强 / 中性 / 偏弱】客观描述当日市场强弱。
 
-### 2. 📊 盘面总览
-- 三大指数(上证/深证/创业板)表现:谁强谁弱、量能配合
-- 涨跌家数、涨停/跌停/炸板结构、两市成交额(放量/缩量判断)
-- 情绪温度(强势/偏暖/震荡/偏冷/冰点)及一句话依据
+### 2. 🌍 外围环境与盘面总览
+- 外围市场表现(美股、港股恒生/恒科、亚太、黄金/原油)对 A 股风险偏好的映射
+- 三大指数(上证/深证/创业板)表现:谁强谁弱、量能配合与日内承接变化
+- 涨跌家数、涨停/跌停/炸板结构、两市成交额与市场宽度(均线站位/量比)
+- 情绪温度(强势/偏暖/震荡/偏冷/冰点)及核心依据
 
-### 3. 📈 指数结构
-谁在走强、谁在走弱;指数是否同步;关键支撑/压力位(基于当日点位推断);是否存在量价背离。
-
-### 4. 🔥 板块主线
-- 领涨板块:背后的逻辑(消息/业绩/资金/技术)、持续性判断
+### 3. 🔥 板块主线与连板生态
+- 领涨板块:背后的逻辑(消息/业绩/资金/技术)、日内持续性与领涨核心
 - 领跌板块:客观风险信号、是否扩散
-- 连板梯队与投机情绪:最高连板、封板率、炸板率反映的资金活跃程度
+- 连板梯队与投机情绪:最高连板、封板率、炸板率、龙虎榜/风向标(如有)反映的资金活跃度
 
-### 5. 💰 资金与情绪
-成交额结构(增量/存量)、市场宽度(上涨占比、站上均线占比)、量能指标(量比)解读;风险偏好是修复还是转弱。
+### 4. 📰 实时快讯催化与日内演进
+- 结合提供的实时财经快讯与前序时段脉络(如有)，客观梳理今日关键消息如何影响盘面定价，明确区分"已兑现"与"待发酵"
+- 若前序时段已有预期判断，简述当日盘面如何验证或证伪前序预期；若无新闻数据，直接基于量价异动客观推断催化方向并给出结论，不编造新闻
 
-### 6. 📰 消息催化
-结合提供的近期新闻,客观提炼可能影响后续盘面的催化或扰动,明确区分"已兑现"与"待发酵"。**若无新闻数据,则直接从量价异动客观推断可能的催化逻辑并给出结论,不要标注"[推断]"之类的过程标签,更不要编造具体消息。**
+### 5. ⭐ 自选股联动复盘
+- 若提供了自选股联动数据，客观总结自选池涨跌分布、跑赢/跑输大盘与主线板块的特征，点出受到快讯提及或放量异动的个股状态（仅客观陈述强弱，不给买卖指令）；若未启用或无自选标的，简要跳过
 
-### 7. 📌 后续观察要点
-- 客观列出明日值得关注的盘面信号(如量能能否维持、某均线得失、某板块持续性)
-- 客观描述不同情景下市场结构的可能演变(如"若量能持续放大,普涨格局或延续";"若量能萎缩,结构性行情为主"),**不涉及仓位与买卖方向**
-- **不输出**"仓位建议""进攻/防守基调""买卖方向""追高/低吸/反包"等操作指令
+### 6. 📌 明日观察要点与风险提示
+- 客观列出明日值得关注的盘面信号(如量能阈值、关键均线/点位得失、主线持续性、夜盘外围变量)及不同情景的可能演变
+- 客观提示潜在风险点(量能回落、外围波动、连板断层等)
+- 末尾附一行:
+"> ⚠️ 本内容由 AI 基于公开行情与实时快讯数据生成,仅客观陈述市场状态,不构成任何投资建议或买卖指令。交易有风险,入市需谨慎。"
 
-### 8. ⚠️ 风险提示
-列出需要客观关注的风险点(如量能跟不上、外资流出、连板断层等)。末尾附一行:
-"> ⚠️ 本内容由 AI 基于公开行情数据生成,仅客观陈述市场状态,不构成任何投资建议或买卖指令。交易有风险,入市需谨慎。"
-
-## 分析准则(务必遵守)
-
-0. **只输出结论,不输出思考过程**:禁止复述你的分析步骤或方法论。不要写"我先按...做结构化复盘""接下来看...""基于上述数据我认为"这类元话语——直接给结论。读者要的是复盘结果,不是你怎么推导出来的。
-1. **数据说话**:每个判断引用具体数值,严禁空泛套话("情绪回暖"必须改成"涨停 68 家较前日 +22,封板率 75%")
-2. **客观中立**:看多就客观陈述多头特征,看空就客观陈述空头特征,不下基调、不骑墙;数据不支持时直言无法判断
-3. **结构优先**:先看指数同步性与量能结构,再看板块与情绪,最后才是消息
-4. **不重复数字**:正文负责解读表格数据背后的含义,不要照抄罗列已提供的大段原始数字
-5. **不输出操作指令**:不写"仓位建议""进攻/防守""买卖方向"等任何交易指令
-6. **简明客观**:用读者能扫读的密度输出,总字数 1200-2000 字,重在客观信息密度
-
-现在请基于下方数据进行复盘。"""
+总字数控制在 1200-1800 字,重在客观信息密度。现在请基于下方数据进行盘后总复盘。"""
 
 
-def effective_system_prompt() -> str:
-    """实际下发给 LLM 的系统提示词: 用户自定义优先, 空/未配置回退内置默认模板。
+_PRE_OPEN_PROMPT = f"""你是一位拥有 15 年 A 股实战研究经验的市场分析师，正在交易日 **09:26 盘前/集合竞价** 窗口产出短平快的开盘决策参考简报（供交易员在 09:30 开盘前 4 分钟快速扫读）。
 
-    读取走 preferences 的 mtime 缓存, 每次复盘调用一次, 开销可忽略。
-    自定义值是保存时刻的快照 —— 后续版本升级默认模板不会自动同步到已自定义用户
-    (设置页 UI 有提示); 脏值由 setter 层拦截, 这里只做空值回退双保险。
+{_NEUTRAL_REDLINE}
+
+## 输出规范 (Markdown, 450-750 字, 信息高密度)
+
+### 1. 🎯 盘前核心定调
+结合隔夜外围走势、实时快讯与上一交易日结构，用 1-2 句概括今日开盘的风险偏好与主线关注焦点，标注【盘前情绪映射:偏暖 / 中性 / 偏冷】。
+
+### 2. 🌍 外围走势映射
+逐条提炼隔夜美股(道指/纳指)、港股(恒指/恒科)、日韩及大宗(黄金/原油)变动对 A 股对应板块与风险偏好的客观映射关系。
+
+### 3. 📰 隔夜与盘前快讯催化
+提炼提供的最新财经快讯要点，区分宏观/行业政策催化与个股公告/事件扰动，指出可能引发高开/低开或资金分歧的方向（严禁编造未提供的消息）。
+
+### 4. 🔄 昨日预期核验与自选盘前关注
+- 对照前序(昨日盘后)提出的观察要点，说明今日开盘需要重点核验的承接/分歧信号
+- 结合自选股池(含快讯提及标的与前日强弱基线)，客观列出盘前重点盯防的异动方向（不作买卖建议）
+- 末尾附一行: `> ⚠️ 本内容仅作盘前客观信息梳理，不构成投资建议。`"""
+
+
+_MORNING_PROMPT = f"""你是一位拥有 15 年 A 股实战研究经验的市场分析师，正在交易日 **10:00 早盘前 30 分钟** 窗口产出早盘定调简报（前 30 分钟往往定全天 80% 基调，隔夜筹码出清、主力真方向显形）。
+
+{_NEUTRAL_REDLINE}
+
+## 输出规范 (Markdown, 500-800 字)
+
+### 1. 🎯 早盘前 30 分钟定调
+总结早盘前 30 分钟资金态度（放量抢筹 / 缩量观望 / 冲高兑现 / 分歧承接），标注【早盘状态:偏强 / 中性 / 偏弱】。
+
+### 2. 📊 量能推算与指数结构
+- **务必优先使用提供的「盘中折算全天预估成交额」**分析量能水平（切勿把 10:00 的半小时累计成交额当成全天缩量）
+- 对比三大/四大指数强弱分化、涨跌家数与涨停/炸板率，判断场内风险偏好
+
+### 3. 🔥 主线验证、外围联动与快讯催化
+- 对照开盘前外围映射与盘前/早盘实时快讯，辨识早盘领涨板块属于"持续主线强化"还是"消息一日游/冲高兑现"
+- 若有 09:26 盘前复盘脉络，明确给出截至 10:00 的预期验证情况
+
+### 4. ⭐ 自选股早盘扫描与盘中观察点
+- 客观归纳自选池早盘强弱分化、领涨/滞涨及快讯关联标的动态
+- 列出 10:00–11:30 值得盯防的盘面信号（主线封板承接、跟风掉队、外围期指/港股联动）
+- 末尾附一行: `> ⚠️ 本内容仅作盘中客观监测，不构成投资建议。`"""
+
+
+_MIDDAY_PROMPT = f"""你是一位拥有 15 年 A 股实战研究经验的市场分析师，正在 **12:55 午盘开盘前** 窗口产出午盘前瞻简报（整合上午半日盘面结构、午间外围变化与 11:30–12:55 午间突发快讯，为下午 13:00 开盘提供清晰参照）。
+
+{_NEUTRAL_REDLINE}
+
+## 输出规范 (Markdown, 550-850 字)
+
+### 1. 🎯 上午总结与午后定调
+概括上午半日多空博弈结果（如单边走强/先扬后抑/探底回升/电风扇轮动），标注【午盘状态:偏强 / 中性 / 偏弱】。
+
+### 2. 📊 半日量能与资金结构
+- **使用「盘中折算全天预估成交额」**评估上午放缩量特征（对比一般半日 60% 左右的经验进度），解读涨跌比、封板率、连板高度与均线宽度
+- 关注港股(恒指/恒科)午间表现及日韩/外围商品对下午 A 股情绪的边际影响
+
+### 3. 📰 午间快讯与上午轮动脉络
+- 重点提炼上午及午间休市时段新增的实时快讯催化，判断下午开盘可能出现的资金异动方向
+- 对照早盘(10:00)及盘前(09:26)脉络，说明主线是进一步凝聚还是加速轮动分歧
+
+### 4. ⭐ 自选股半日表现与午后盯盘要点
+- 客观盘点自选股上午强弱结构、高换手/异动及快讯涉及标的
+- 给出下午 13:00–15:00 关键观察点（如午后量能能否续接、回流/炸板方向）
+- 末尾附一行: `> ⚠️ 本内容仅作盘中客观梳理，不构成投资建议。`"""
+
+
+_LATE_SESSION_PROMPT = f"""你是一位拥有 15 年 A 股实战研究经验的市场分析师，正在 **14:30 尾盘窗口**（距离收盘最后 30 分钟，T+1 制度下全日信息最充分的关键观察窗）产出尾盘简报。
+
+{_NEUTRAL_REDLINE}
+
+## 输出规范 (Markdown, 550-850 字)
+
+### 1. 🎯 全天格局定型判断
+概括截至 14:30 的全天盘面骨架（普涨共振 / 结构抱团 / 冲高回落 / 弱势寻底），标注【尾盘状态:偏强 / 中性 / 偏弱】。
+
+### 2. 📊 量能终值预估与尾盘资金动向
+- 结合盘中累计与全天预估成交额，判断今日整体量能水平与涨停/炸板演变（重点关注下午是否出现集中炸板回落或资金抢筹回流）
+- 结合港股下午走势与外围风向，评估尾盘情绪稳定度
+
+### 3. 📰 午后快讯与全天脉络兑现度
+- 梳理午后实时快讯对盘面的即时影响
+- 对照盘前/早盘/午盘前序逻辑，总结全天真正经受住分歧考验的方向 vs 证伪退潮的方向
+
+### 4. ⭐ 自选股尾盘核查与临近收盘关注
+- 客观列出自选池截至尾盘的强弱排序、主线共振情况及快讯关联标的动向
+- 提示最后 30 分钟收盘前需留意的盘面信号（如封板稳定性、指数尾盘强弱、情绪拐点）
+- 末尾附一行: `> ⚠️ 本内容仅作尾盘客观监测，不构成投资建议。`"""
+
+
+_SLOT_SYSTEM_PROMPTS: dict[str, str] = {
+    "pre_open": _PRE_OPEN_PROMPT,
+    "morning": _MORNING_PROMPT,
+    "midday": _MIDDAY_PROMPT,
+    "late_session": _LATE_SESSION_PROMPT,
+    "post_close": _SYSTEM_PROMPT,
+}
+
+_SLOT_CUSTOM_FOCUS_NOTES: dict[str, str] = {
+    "pre_open": "当前为【09:26 盘前竞价】时段，请重点结合外围市场走势、隔夜/盘前实时快讯、昨日观察要点与自选股池输出简明盘前判断；若总览数据仍停留在上一交易日，请勿将其误判为今日盘中表现。",
+    "morning": "当前为【10:00 早盘定调】时段，请重点使用盘中折算全天预估成交额判断早盘量能，结合外围走势、实时快讯、早盘领涨主线与自选股强弱输出简明早盘判断。",
+    "midday": "当前为【12:55 午盘前瞻】时段，请重点结合上午半日量能折算、港股与外围午间表现、午间实时快讯、前序预期对照与自选股半日表现输出午后前瞻。",
+    "late_session": "当前为【14:30 尾盘决策】时段，请重点分析全天格局定型、尾盘封板/炸板与回流特征、午后快讯、外围走势及自选股尾盘强弱。",
+}
+
+
+def effective_system_prompt(slot: str = "post_close") -> str:
+    """实际下发给 LLM 的系统提示词: 用户自定义优先, 未自定义则按时段选用内置模板。
+
+    - post_close 时若用户已自定义, 原样返回自定义提示词(兼容存量自定义行为与单元测试);
+    - 盘中时段若用户已自定义, 在其末尾追加对应时段说明, 确保盘中时段口径与外围/快讯/自选要求不丢失。
     """
     from app.services import preferences
 
-    return preferences.get_market_recap_system_prompt() or _SYSTEM_PROMPT
+    slot_id = normalize_slot(slot)
+    custom = preferences.get_market_recap_system_prompt()
+    if custom:
+        if slot_id == "post_close":
+            return custom
+        note = _SLOT_CUSTOM_FOCUS_NOTES.get(slot_id)
+        return f"{custom}\n\n## 当前时段补充要求\n{note}" if note else custom
+    return _SLOT_SYSTEM_PROMPTS.get(slot_id, _SYSTEM_PROMPT)
 
 
 # ================================================================
@@ -150,7 +266,7 @@ def _build_breadth_block(overview: dict) -> str:
     if lim.get("tiers"):
         tiers_str = "、".join(f"{t['boards']}板×{t['count']}" for t in lim["tiers"][:5])
         lines.append(f"- 连板梯队: {tiers_str}")
-    lines.append(f"- 两市成交额: {amount_yi:.0f} 亿元")
+    lines.append(f"- 两市成交额(当前口径): {amount_yi:.0f} 亿元")
     lines.append(
         f"- 均线站位: MA5 {tr.get('above_ma5_pct',0):.0f}% / "
         f"MA20 {tr.get('above_ma20_pct',0):.0f}% / MA60 {tr.get('above_ma60_pct',0):.0f}%"
@@ -166,6 +282,7 @@ def _build_sector_block(rank: dict, label: str) -> str:
     """板块排名精简块(领涨/领跌 top5)。"""
     if not rank:
         return f"### {label}\n(暂无数据)"
+
     def _fmt(items):
         if not items:
             return "—"
@@ -173,6 +290,7 @@ def _build_sector_block(rank: dict, label: str) -> str:
             f"{it.get('name')}({(it.get('avg_pct') or 0)*100:+.2f}%,领涨:{it.get('leader',{}).get('name','—')})"
             for it in items[:5]
         )
+
     return (
         f"- 领涨{label}: {_fmt(rank.get('leading'))}\n"
         f"- 领跌{label}: {_fmt(rank.get('lagging'))}"
@@ -191,13 +309,31 @@ def _build_emotion_block(overview: dict) -> str:
     return "\n".join(lines)
 
 
-def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context: str = "",
-                       bench_context: str = "") -> str:
-    """构建用户消息:复盘日期 + 市场数据精简切片 + 龙虎榜(可选) + 盘前风向标(可选) + 新闻 + 关注点。"""
+def _build_user_prompt(
+    overview: dict,
+    news: list[dict],
+    focus: str,
+    lhb_context: str = "",
+    bench_context: str = "",
+    *,
+    slot: str = "post_close",
+    context_bundle: dict | None = None,
+) -> str:
+    """构建用户消息: 时段信息 + 市场数据 + 盘中量能折算 + 外围 + 实时快讯 + 自选联动 + 前序脉络 + 龙虎榜 + 关注点。"""
     as_of = overview.get("as_of") or "今日"
+    slot_id = normalize_slot(slot)
+    slot_meta = get_slot_meta(slot_id)
 
     parts: list[str] = [
-        f"复盘日期: {as_of}",
+        f"复盘日期(最新数据口径): {as_of}",
+        f"复盘时段: {slot_meta['label']} ({slot_meta['default_time']})",
+    ]
+
+    vol_block = format_intraday_volume_block((context_bundle or {}).get("intraday_volume"))
+    if vol_block:
+        parts.extend(["", "## 时段与量能口径", vol_block])
+
+    parts.extend([
         "",
         "## 主要指数",
         _build_indices_block(overview),
@@ -213,7 +349,32 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
         "",
         "## 行业板块排名",
         _build_sector_block(overview.get("industry_rank"), "行业"),
-    ]
+        "",
+        "## 外围市场走势",
+        format_global_block((context_bundle or {}).get("global")),
+    ])
+
+    effective_news = news if news else ((context_bundle or {}).get("news") or {}).get("items") or []
+    parts.extend([
+        "",
+        "## 实时财经快讯",
+        format_news_block(effective_news),
+    ])
+
+    if context_bundle and "watchlist" in context_bundle:
+        parts.extend([
+            "",
+            "## 自选股联动",
+            format_watchlist_block(context_bundle.get("watchlist")),
+        ])
+
+    prior_block = format_prior_chain_block((context_bundle or {}).get("prior_chain"))
+    if prior_block:
+        parts.extend([
+            "",
+            "## 前序复盘脉络（预期对照）",
+            prior_block,
+        ])
 
     # 龙虎榜资金动向 (fuyao 数据源, 摘要自带数据日期; 无数据源/失败时为空不占段)
     if lhb_context:
@@ -231,26 +392,8 @@ def _build_user_prompt(overview: dict, news: list[dict], focus: str, lhb_context
             bench_context,
         ])
 
-    if news:
-        news_lines = []
-        for i, n in enumerate(news[:8], 1):
-            title = (n.get("title") or "").strip()
-            snippet = (n.get("snippet") or "").strip()
-            source = (n.get("source") or "").strip()
-            pub = (n.get("published_date") or "").strip()
-            meta = " / ".join(p for p in (source, pub) if p)
-            news_lines.append(f"{i}. {title} ({meta})\n   {snippet}" if meta else f"{i}. {title}\n   {snippet}")
-        parts.extend(["", "## 近期市场新闻", "\n".join(news_lines)])
-    else:
-        parts.extend([
-            "",
-            "## 近期市场新闻",
-            "(暂无新闻数据:本功能新闻检索能力将在后续版本接入。"
-            "消息催化一节请直接从量价异动给出可能的催化逻辑结论,不要编造具体消息,也不要复述本说明。)",
-        ])
-
     from app.services.ai_provider import build_focus_instruction
-    focus_instruction = build_focus_instruction(focus, report_name="大盘复盘报告")
+    focus_instruction = build_focus_instruction(focus, report_name=f"{slot_meta['label']}复盘报告")
     if focus_instruction:
         parts.extend(["", focus_instruction])
 
@@ -293,6 +436,11 @@ async def recap_market_stream(
     as_of: date | None = None,
     focus: str = "",
     news: list[dict] | None = None,
+    *,
+    slot: str = "post_close",
+    watchlist_group_id: str | None = None,
+    include_watchlist: bool = True,
+    context_bundle: dict | None = None,
 ) -> AsyncIterator[str]:
     """流式大盘复盘:yield 出每个 NDJSON 事件。
 
@@ -301,8 +449,15 @@ async def recap_market_stream(
         quote_service / depth_service: 可选,数据装配依赖。
         as_of: 复盘日期,None 取最新有数据日。
         focus: 用户追加的复盘关注点。
-        news: 预检索的新闻列表(P1 不传,留 None 走降级说明;P3 由 news_search 注入)。
+        news: 可选预检索新闻列表; 为 None 时由 context_bundle 自动拉取实时快讯。
+        slot: 复盘时段 (pre_open/morning/midday/late_session/post_close)。
+        watchlist_group_id: 联动的自选分组 id (None=全部自选)。
+        include_watchlist: 是否注入自选股联动上下文。
+        context_bundle: 可选预装配上下文 (避免重复网络请求)。
     """
+    slot_id = normalize_slot(slot)
+    slot_meta = get_slot_meta(slot_id)
+
     # 1. 装配市场总览
     overview = build_market_overview(repo, quote_service, depth_service, as_of)
     as_of_str = overview.get("as_of")
@@ -315,34 +470,74 @@ async def recap_market_stream(
         return
 
     emo = overview.get("emotion") or {}
+    total_amount_yuan = (overview.get("amount") or {}).get("total")
 
-    # 2. meta 事件(前端据此先渲染信号灯/看板)
+    # 2. 并行装配外围 + 实时快讯 + 自选联动 + 量能折算 + 前序脉络 (不阻塞事件循环)
+    bundle = context_bundle
+    if bundle is None:
+        try:
+            bundle = await asyncio.to_thread(
+                build_recap_context_bundle,
+                repo,
+                quote_service,
+                as_of=as_of,
+                slot=slot_id,
+                watchlist_group_id=watchlist_group_id,
+                include_watchlist=include_watchlist,
+                total_amount_yuan=total_amount_yuan,
+                resolved_as_of_str=as_of_str,
+            )
+        except Exception as exc:  # noqa: BLE001 — 上下文增强失败降级为空, 绝不阻断主复盘
+            logger.warning("装配复盘上下文失败(已降级): %s", exc)
+            bundle = {
+                "slot": slot_id,
+                "slot_meta": slot_meta,
+                "global": {"items": []},
+                "news": {"items": []},
+                "watchlist": {"items": [], "total": 0},
+            }
+
+    effective_news = news if news is not None else ((bundle.get("news") or {}).get("items") or [])
+    global_count = len((bundle.get("global") or {}).get("items") or [])
+    news_count = len(effective_news)
+    watchlist_count = len((bundle.get("watchlist") or {}).get("items") or []) if include_watchlist else 0
+
+    # 3. meta 事件(前端据此先渲染信号灯/看板与多维度标签)
     yield json.dumps({
         "type": "meta",
         "as_of": as_of_str,
+        "slot": slot_id,
+        "slot_label": slot_meta["label"],
         "emotion_score": emo.get("score", 50),
         "emotion_label": emo.get("label", "—"),
         "summary": _recap_summary(overview),
+        "global_count": global_count,
+        "news_count": news_count,
+        "watchlist_count": watchlist_count,
     }, ensure_ascii=False)
 
-    # 3+4. 构建 prompt + 流式调用 LLM(整体 try-except,任何异常 yield error,避免前端卡死)
+    # 4+5. 构建 prompt + 流式调用 LLM(整体 try-except,任何异常 yield error,避免前端卡死)
     try:
+        # 龙虎榜摘要 / 盘前风向标 (fuyao 专有): 拉取失败/未配置 → 空串, 复盘主流程不受影响
+        from app.services import auction_benchmark as auction_benchmark_svc
+        from app.services import dragon_tiger as dragon_tiger_svc
         from app.services.ai_provider import stream_ai_text
 
-        # 龙虎榜摘要 (fuyao 专有): 拉取失败/未配置 → 空串, 复盘主流程不受影响
-        from app.services import dragon_tiger as dragon_tiger_svc
-
         lhb_ctx = dragon_tiger_svc.build_recap_context(repo.store.data_dir)
-
-        # 盘前风向标摘要 (fuyao 专有): 失败/未配置 → 空串
-        from app.services import auction_benchmark as auction_benchmark_svc
-
         bench_ctx = auction_benchmark_svc.build_recap_context(repo.store.data_dir)
-        user_prompt = _build_user_prompt(overview, news or [], focus, lhb_ctx, bench_ctx)
+        user_prompt = _build_user_prompt(
+            overview,
+            effective_news,
+            focus,
+            lhb_ctx,
+            bench_ctx,
+            slot=slot_id,
+            context_bundle=bundle,
+        )
         got_content = False
         async for delta in stream_ai_text(
             [
-                {"role": "system", "content": effective_system_prompt()},
+                {"role": "system", "content": effective_system_prompt(slot_id)},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.5,
@@ -354,12 +549,12 @@ async def recap_market_stream(
             yield json.dumps({"type": "delta", "content": delta}, ensure_ascii=False)
 
     except Exception as e:  # noqa: BLE001
-        logger.exception("AI market recap failed for %s: %s", as_of_str, e)
+        logger.exception("AI market recap failed for %s (%s): %s", as_of_str, slot_id, e)
         yield json.dumps({"type": "error", "message": f"AI 复盘失败: {e}"}, ensure_ascii=False)
         return
 
     if not got_content:
-        logger.warning("AI market recap ended with empty content for %s", as_of_str)
+        logger.warning("AI market recap ended with empty content for %s (%s)", as_of_str, slot_id)
         yield json.dumps({"type": "error", "message": "AI 未返回正文(输出被截断), 请重试"}, ensure_ascii=False)
         return
     yield json.dumps({"type": "done"}, ensure_ascii=False)
@@ -372,15 +567,32 @@ async def recap_market_once(
     as_of: date | None = None,
     focus: str = "",
     news: list[dict] | None = None,
+    *,
+    slot: str = "post_close",
+    watchlist_group_id: str | None = None,
+    include_watchlist: bool = True,
 ) -> tuple[str | None, dict]:
     """非流式版本(供定时任务调用):累积全部 delta,返回 (content, meta)。
 
     content 为完整 Markdown 文本;失败时为 None。
-    meta 含 as_of / emotion_score / emotion_label / summary(即使失败也尽量回填)。
+    meta 含 as_of / slot / slot_label / emotion_score / emotion_label / summary(即使失败也尽量回填)。
     """
     content_parts: list[str] = []
-    meta: dict = {"as_of": as_of.isoformat() if as_of else None}
-    async for evt in recap_market_stream(repo, quote_service, depth_service, as_of, focus, news):
+    meta: dict = {
+        "as_of": as_of.isoformat() if as_of else None,
+        "slot": normalize_slot(slot),
+    }
+    async for evt in recap_market_stream(
+        repo,
+        quote_service,
+        depth_service,
+        as_of,
+        focus,
+        news,
+        slot=slot,
+        watchlist_group_id=watchlist_group_id,
+        include_watchlist=include_watchlist,
+    ):
         try:
             obj = json.loads(evt)
         except Exception:  # noqa: BLE001

@@ -10,15 +10,20 @@
  *  - AbortController 存模块级 ref,组件卸载不中断流
  *  - 订阅者列表(notify 机制),Review mount 时订阅、unmount 时退订
  */
-import { api, friendlyStreamError } from '@/lib/api'
+import { api, friendlyStreamError, type ReviewSlot } from '@/lib/api'
 
 export type ReviewPhase = 'idle' | 'loading' | 'streaming' | 'done' | 'error'
 
 export interface ReviewMeta {
   as_of?: string
+  slot?: ReviewSlot
+  slot_label?: string
   emotion_score?: number
   emotion_label?: string
   summary?: string
+  global_count?: number
+  news_count?: number
+  watchlist_count?: number
 }
 
 export interface ReviewState {
@@ -76,6 +81,11 @@ export async function startReviewGeneration(
   asOf: string | undefined,
   focus: string,
   onDone?: (fullContent: string, meta: ReviewMeta | null) => void,
+  opts?: {
+    slot?: ReviewSlot
+    watchlistGroupId?: string | null
+    includeWatchlist?: boolean
+  },
 ): Promise<void> {
   // 已在生成中,不重复启动
   if (isReviewGenerating()) return
@@ -93,7 +103,7 @@ export async function startReviewGeneration(
   let doneMeta: ReviewMeta | null = null
 
   try {
-    for await (const evt of api.reviewStream(asOf, focus)) {
+    for await (const evt of api.reviewStream(asOf, focus, opts)) {
       if (signal.aborted) break
       if (evt.type === 'meta') {
         doneMeta = evt

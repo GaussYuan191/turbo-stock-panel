@@ -1102,66 +1102,77 @@ def _scheduled_pipeline_task(pipeline_fn) -> None:
 # ================================================================
 
 REVIEW_JOB_ID = "scheduled_review"
+REVIEW_SLOT_JOB_PREFIX = "scheduled_review_"
 
 
-async def _run_scheduled_review(repo) -> None:
-    """定时复盘 job: 流式生成复盘 → 实时推 SSE(开着页面可见) → 落盘归档 → 推飞书。
+async def _run_scheduled_review(
+    repo,
+    slot: str = "post_close",
+    *,
+    check_trading_day: bool = False,
+) -> None:
+    """定时复盘 job: 交易日检查 → 流式生成对应时段复盘 → 推 SSE → 落盘归档 → 按需推送。
 
     与手动「生成复盘」体验一致: 流式事件经 quote_service.push_review_event →
-    /api/intraday/stream 的 review_progress 事件 → 前端 reviewStore, 用户开着复盘页
-    即可看到报告边生成边显示, 切走再回来也能看到生成中/已生成。
-    LLM 偶发断流(peer closed connection)时自动重试最多 2 次。
-    任何异常都吞掉只记日志, 绝不影响调度器主循环。
+    /api/intraday/stream 的 review_progress 事件 → 前端 reviewStore。
     """
     import json
 
     try:
         from app import secrets_store as ss
-        from app.services import market_recap_reports
+        from app.services import market_recap_reports, trading_day
+        from app.services.market_recap_context import normalize_slot
+
+        slot_id = normalize_slot(slot)
+        if check_trading_day and trading_day.is_trading_day() is False:
+            logger.info("scheduled review(%s) skipped: non-trading day", slot_id)
+            return
 
         # AI Key 未配置时跳过(避免每日报错刷日志)
         if not ss.get_ai_key():
-            logger.info("scheduled review skipped: AI key not configured")
+            logger.info("scheduled review(%s) skipped: AI key not configured", slot_id)
             return
 
         app_state = _get_app_state()
         quote_service = getattr(app_state, "quote_service", None) if app_state else None
         depth_service = getattr(app_state, "depth_service", None) if app_state else None
+        wl_group = _prefs.get_review_watchlist_group_id()
 
-        content, meta = await _stream_review_with_retry(repo, quote_service, depth_service)
+        content, meta = await _stream_review_with_retry(
+            repo,
+            quote_service,
+            depth_service,
+            slot=slot_id,
+            watchlist_group_id=wl_group,
+        )
         if not content:
-            logger.warning("scheduled review produced no content (meta=%s)", meta)
-            # 通知前端进入 error 态(若有页面在听)
+            logger.warning("scheduled review(%s) produced no content (meta=%s)", slot_id, meta)
             if quote_service:
                 quote_service.push_review_event(json.dumps(
                     {"type": "error", "message": "复盘生成失败,请稍后手动重试"},
                     ensure_ascii=False))
             return
 
-        # 落盘: 与手动生成完全相同的归档格式
+        # 落盘: 与手动生成完全相同的归档格式, 附加时段标识
         market_recap_reports.save_report({
             "as_of": meta.get("as_of"),
+            "slot": slot_id,
             "focus": "",
             "content": content,
             "summary": meta.get("summary", ""),
             "emotion_score": meta.get("emotion_score"),
             "emotion_label": meta.get("emotion_label", ""),
         })
-        logger.info("scheduled review saved: as_of=%s", meta.get("as_of"))
+        logger.info("scheduled review(%s) saved: as_of=%s", slot_id, meta.get("as_of"))
 
-        # 通知前端: 生成完成且已归档(archived=true 让前端只刷新列表, 不重复归档)
         if quote_service:
             quote_service.push_review_event(json.dumps(
-                {"type": "done", "archived": True}, ensure_ascii=False))
+                {"type": "done", "archived": True, "slot": slot_id}, ensure_ascii=False))
 
-        # 推送门控: review_push_mode=manual 时定时复盘只归档不推送,
-        # 由用户对当日报告显式确认后才推; auto 时保持既有自动推送行为。
-        # 失败静默降级, 不影响已归档的报告。
         if _prefs.get_review_push_mode() == "auto":
             _maybe_push_review(content, meta)
     except Exception as e:  # noqa: BLE001
-        logger.exception("scheduled review failed: %s", e)
-        # 兜底: 异常时通知前端停止「生成中」状态, 避免页面卡在 streaming
+        logger.exception("scheduled review(%s) failed: %s", slot, e)
         try:
             app_state = _get_app_state()
             qs = getattr(app_state, "quote_service", None) if app_state else None
@@ -1174,12 +1185,15 @@ async def _run_scheduled_review(repo) -> None:
             pass
 
 
-async def _stream_review_with_retry(repo, quote_service, depth_service) -> tuple[str, dict]:
-    """流式生成复盘, 每个事件推 SSE + 累积内容。LLM 断流时最多重试 2 次。
-
-    返回 (content, meta)。重试时推一个 retry 事件让前端清空已累积内容重新开始。
-    成功(收到 done/无 error)或耗尽重试后返回。
-    """
+async def _stream_review_with_retry(
+    repo,
+    quote_service,
+    depth_service,
+    *,
+    slot: str = "post_close",
+    watchlist_group_id: str | None = None,
+) -> tuple[str, dict]:
+    """流式生成复盘, 每个事件推 SSE + 累积内容。LLM 断流时最多重试 2 次。"""
     import asyncio
     import json
 
@@ -1193,11 +1207,17 @@ async def _stream_review_with_retry(repo, quote_service, depth_service) -> tuple
         content_parts = []  # 每次重试重新累积
         failed = False
         try:
-            async for evt_json in recap_market_stream(repo, quote_service, depth_service):
+            async for evt_json in recap_market_stream(
+                repo,
+                quote_service,
+                depth_service,
+                slot=slot,
+                watchlist_group_id=watchlist_group_id,
+                include_watchlist=True,
+            ):
                 evt = json.loads(evt_json)
                 t = evt.get("type")
 
-                # 推给前端(让开着页面的用户实时看到, 与手动一致)
                 if quote_service:
                     quote_service.push_review_event(evt_json)
 
@@ -1207,31 +1227,25 @@ async def _stream_review_with_retry(repo, quote_service, depth_service) -> tuple
                     content_parts.append(evt["content"])
                 elif t == "error":
                     failed = True
-                    logger.warning("scheduled review stream error (attempt %d/%d): %s",
-                                   attempt, max_attempts, evt.get("message"))
+                    logger.warning("scheduled review(%s) stream error (attempt %d/%d): %s",
+                                   slot, attempt, max_attempts, evt.get("message"))
                     break  # 触发重试
                 elif t == "done":
-                    # 正常完成
                     return "".join(content_parts), last_meta
-            # 流自然结束(无 done 事件)且有内容, 视为成功
             if content_parts and not failed:
                 return "".join(content_parts), last_meta
         except Exception as e:  # noqa: BLE001
-            # LLM 断流等异常(httpx.RemoteProtocolError)落到这里
             failed = True
-            logger.warning("scheduled review stream exception (attempt %d/%d): %s",
-                           attempt, max_attempts, e)
+            logger.warning("scheduled review(%s) stream exception (attempt %d/%d): %s",
+                           slot, attempt, max_attempts, e)
 
-        # 失败: 决定是否重试
         if attempt < max_attempts:
-            logger.info("scheduled review retrying in 3s (attempt %d → %d)", attempt, attempt + 1)
-            # 通知前端: 即将重试, 清空已累积内容重新开始
+            logger.info("scheduled review(%s) retrying in 3s (attempt %d → %d)", slot, attempt, attempt + 1)
             if quote_service:
                 quote_service.push_review_event(json.dumps(
                     {"type": "retry", "attempt": attempt + 1}, ensure_ascii=False))
             await asyncio.sleep(3)
 
-    # 耗尽重试, 返回已累积内容(可能为空)和最后 meta
     return "".join(content_parts), last_meta
 
 
@@ -1245,6 +1259,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
     try:
         from app import secrets_store
         from app.services import email_adapter, preferences, webhook_adapter
+        from app.services.market_recap_context import VALID_REVIEW_SLOTS, get_slot_meta
 
         channels = preferences.get_review_push_channels()
         if not channels:
@@ -1253,6 +1268,12 @@ def _maybe_push_review(content: str, meta: dict) -> None:
         emotion = f"{meta.get('emotion_label') or ''}".strip()
         as_of = meta.get("as_of") or ""
         subtitle = as_of + (f" · 情绪 {emotion}" if emotion else "")
+        slot_id = meta.get("slot")
+        title = (
+            f"每日复盘 · {get_slot_meta(slot_id)['label']}"
+            if slot_id in VALID_REVIEW_SLOTS
+            else "每日复盘"
+        )
 
         for ch in channels:
             if ch == "feishu":
@@ -1262,7 +1283,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                     continue
                 secret = preferences.get_feishu_webhook_secret()
                 ok = webhook_adapter.send_feishu_card(
-                    url, "每日复盘", subtitle, content, secret
+                    url, title, subtitle, content, secret
                 )
                 logger.info("review push(feishu) %s", "sent" if ok else "failed")
             elif ch == "wecom":
@@ -1270,10 +1291,9 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                 if not url:
                     logger.info("review push(wecom) skipped: webhook not configured")
                     continue
-                # 企业微信 markdown 标题已含一级标题, subtitle 拼到正文首行
                 full_body = (f"**{subtitle}**\n\n{content}" if subtitle else content)
                 ok = webhook_adapter.send_wecom_markdown(
-                    url, "每日复盘", full_body
+                    url, title, full_body
                 )
                 logger.info("review push(wecom) %s", "sent" if ok else "failed")
             elif ch == "custom":
@@ -1283,7 +1303,7 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                     continue
                 ok = webhook_adapter.send_custom(
                     url,
-                    "每日复盘",
+                    title,
                     content,
                     "market_review",
                     meta,
@@ -1299,35 +1319,74 @@ def _maybe_push_review(content: str, meta: dict) -> None:
                 ok = email_adapter.send_email(
                     config,
                     secrets_store.get_email_smtp_password(),
-                    "每日复盘",
+                    title,
                     email_body,
                 )
                 logger.info("review push(email) %s", "sent" if ok else "failed")
-            # 未来更多渠道在此追加分支
     except Exception as e:  # noqa: BLE001
         logger.warning("review push error: %s", e)
 
 
-def _register_review_job(scheduler, repo, hour: int, minute: int) -> None:
-    """注册/更新定时复盘 job(工作日 mon-fri, Asia/Shanghai)。
+def _register_review_job(
+    scheduler,
+    repo,
+    hour: int,
+    minute: int,
+    *,
+    slot: str = "post_close",
+    job_id: str | None = None,
+) -> None:
+    """注册/更新定时复盘 job(工作日 mon-fri, Asia/Shanghai, 运行时校验法定节假日)。"""
+    from app.services.market_recap_context import normalize_slot
 
-    供 start_scheduler(启动时) 和 settings API(改时间时) 共用。
-    用 replace_existing=True, 重复注册只更新 trigger。
-
-    注意: _run_scheduled_review 是协程函数, 必须把函数对象本身(配合 args)传给
-    add_job, 而非用 lambda 包裹 —— 否则 APScheduler 会把 lambda 当同步函数在线程池
-    执行, 仅得到一个未 await 的协程对象, 复盘实际不会运行。
-    """
+    slot_id = normalize_slot(slot)
+    target_id = job_id or f"{REVIEW_SLOT_JOB_PREFIX}{slot_id}"
+    grace = 7200 if slot_id == "post_close" else 1800
     scheduler.add_job(
         _run_scheduled_review,
         args=[repo],
+        kwargs={"slot": slot_id, "check_trading_day": True},
         trigger=CronTrigger(day_of_week="mon-fri",
                             hour=hour, minute=minute,
                             timezone="Asia/Shanghai"),
-        id=REVIEW_JOB_ID,
-        misfire_grace_time=7200,  # 复盘非关键, 允许 2 小时内补跑
+        id=target_id,
+        misfire_grace_time=grace,
         replace_existing=True,
     )
+
+
+def sync_review_jobs(scheduler, repo) -> list[str]:
+    """按 preferences.get_review_slots_schedule() 重同步所有时段定时复盘 job。"""
+    from contextlib import suppress
+
+    from app.services.market_recap_context import REVIEW_SLOTS
+
+    # 先清理所有旧单槽与多槽 job
+    candidates = [REVIEW_JOB_ID, *[f"{REVIEW_SLOT_JOB_PREFIX}{s['id']}" for s in REVIEW_SLOTS]]
+    for jid in candidates:
+        with suppress(Exception):
+            scheduler.remove_job(jid)
+
+    active_ids: list[str] = []
+    for item in _prefs.get_review_slots_schedule():
+        if not item.get("enabled"):
+            continue
+        slot_id = item["slot"]
+        jid = f"{REVIEW_SLOT_JOB_PREFIX}{slot_id}"
+        _register_review_job(
+            scheduler,
+            repo,
+            item["hour"],
+            item["minute"],
+            slot=slot_id,
+            job_id=jid,
+        )
+        active_ids.append(jid)
+        logger.info(
+            "scheduled review(%s) enabled @%02d:%02d mon-fri",
+            slot_id, item["hour"], item["minute"],
+        )
+    return active_ids
 
 
 def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOScheduler:
@@ -1442,15 +1501,8 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         replace_existing=True,
     )
 
-    # 定时复盘 (AI 大盘复盘报告): 工作日到点自动生成并归档。
-    # 默认关闭 —— 仅当用户在复盘页开启时才注册 job。
-    # 复用 recap_market_once(非流式) + market_recap_reports.save_report(落盘)。
-    # quote_service / depth_service 通过 _get_app_state() 延迟取用。
-    review_sched = preferences.get_review_schedule()
-    if review_sched["enabled"]:
-        _register_review_job(scheduler, repo, review_sched["hour"], review_sched["minute"])
-        logger.info("scheduled_review enabled @%02d:%02d mon-fri",
-                    review_sched["hour"], review_sched["minute"])
+    # 定时复盘 (AI 大盘复盘报告): 多时段 (09:26 盘前 / 10:00 早盘 / 12:55 午盘 / 14:30 尾盘 / 16:00 盘后)。
+    sync_review_jobs(scheduler, repo)
 
     scheduler.start()
     logger.info("scheduler started; instruments@%02d:%02d, pipeline@%02d:%02d, depth@%02d:%02d mon-fri",

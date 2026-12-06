@@ -9,7 +9,7 @@
  * 归属: 扩展域消费页 (官方), 经 custom/review/extension.tsx 注册路由与导航;
  * 对核心能力均为只读 import (api/QK/组件/状态库), 不承载核心域语义。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -18,11 +18,20 @@ import {
   Database, Wand2, Copy, Download, Clock, X, Check, Trophy, ChevronDown, ChevronUp,
 } from 'lucide-react'
 
-import { api, type OverviewMarket, type AiReviewReport, type DragonTigerStockItem } from '@/lib/api'
+import {
+  api,
+  type OverviewMarket,
+  type AiReviewReport,
+  type DragonTigerStockItem,
+  type ReviewSlot,
+  type ReviewSlotScheduleItem,
+  type ReviewContextPayload,
+} from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
 import { fmtPct, fmtVolume, priceColorClass } from '@/lib/format'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
+import { DatePicker } from '@/components/DatePicker'
 import { boardTag } from '@/components/stock-table/primitives'
 import { fmtBigNum } from '@/lib/format'
 import { PageHeader } from '@/components/PageHeader'
@@ -32,8 +41,11 @@ import { usePreferences } from '@/lib/useSharedQueries'
 import { useReviewState } from '@/lib/useReviewStore'
 import {
   startReviewGeneration, resetReview, isReviewGenerating, cancelReviewGeneration,
-  type ReviewPhase,
+  type ReviewPhase, type ReviewMeta,
 } from '@/lib/reviewStore'
+import {
+  SlotTimelineBar, ReviewContextBar, SLOT_DEFS, getSlotDef,
+} from './ReviewContextBar'
 
 // ================================================================
 // 涨跌幅格式化(注意单位差异)
@@ -68,10 +80,45 @@ function fmtArchivedAt(iso: string): string {
 
 // Phase 类型复用 store 的定义(单一来源)
 
+// 时段徽章配色(区分盘中4段与盘后总复盘)
+const SLOT_BADGE_CLS: Record<ReviewSlot, string> = {
+  pre_open: 'border-sky-500/35 bg-sky-500/10 text-sky-400',
+  morning: 'border-amber-500/35 bg-amber-500/10 text-amber-400',
+  midday: 'border-violet-500/35 bg-violet-500/10 text-violet-400',
+  late_session: 'border-rose-500/35 bg-rose-500/10 text-rose-400',
+  post_close: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400',
+}
+
+function defaultSlotSchedules(): ReviewSlotScheduleItem[] {
+  return SLOT_DEFS.map(s => ({
+    slot: s.id,
+    label: s.label,
+    enabled: false,
+    hour: s.defaultHour,
+    minute: s.defaultMinute,
+  }))
+}
+
 export function ReviewPage() {
   const qc = useQueryClient()
-  // 复盘日期:当前固定取最新交易日(后续如需日期选择可改回 useState)
-  const asOf: string | undefined = undefined
+  const prefs = usePreferences()
+
+  // 复盘日期(缺省 undefined 表示自动取最新交易日; 选定后支持回看历史各时段)
+  const [asOf, setAsOf] = useState<string | undefined>(undefined)
+  const [selectedSlot, setSelectedSlot] = useState<ReviewSlot>('post_close')
+  const [slotUserSelected, setSlotUserSelected] = useState(false)
+  const [watchlistGroupId, setWatchlistGroupId] = useState<string | null>(null)
+  const [groupInitialized, setGroupInitialized] = useState(false)
+  const [includeWatchlist, setIncludeWatchlist] = useState(true)
+  const [forceCtxRefresh, setForceCtxRefresh] = useState(false)
+
+  useEffect(() => {
+    if (!groupInitialized && prefs.data) {
+      setWatchlistGroupId(prefs.data.review_watchlist_group_id ?? null)
+      setGroupInitialized(true)
+    }
+  }, [prefs.data, groupInitialized])
+
   const [focus, setFocus] = useState('')
   // 生成状态走全局 store:切走页面流不中断,回来可恢复
   const { phase, content, error, meta } = useReviewState()
@@ -85,6 +132,29 @@ export function ReviewPage() {
     staleTime: 5_000,
     placeholderData: (prev) => prev,
   })
+
+  // 多时段复盘上下文(外围市场 / 实时快讯 / 自选联动 / 推荐时段)
+  const contextQuery = useQuery<ReviewContextPayload>({
+    queryKey: QK.reviewContext(asOf, selectedSlot, watchlistGroupId),
+    queryFn: async () => {
+      const data = await api.reviewContext({
+        as_of: asOf,
+        slot: slotUserSelected ? selectedSlot : undefined,
+        watchlist_group_id: watchlistGroupId,
+        refresh: forceCtxRefresh,
+      })
+      if (forceCtxRefresh) setForceCtxRefresh(false)
+      return data
+    },
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  })
+
+  useEffect(() => {
+    if (!slotUserSelected && contextQuery.data?.recommended_slot) {
+      setSelectedSlot(contextQuery.data.recommended_slot)
+    }
+  }, [slotUserSelected, contextQuery.data?.recommended_slot])
 
   // 历史报告
   const historyQuery = useQuery<{ reports: AiReviewReport[] }>({
@@ -101,10 +171,14 @@ export function ReviewPage() {
     onError: () => { /* request() 已 toast */ },
   })
 
-  // ===== 定时复盘 =====
+  // ===== 定时复盘 (5时段调度) =====
   const [showSchedule, setShowSchedule] = useState(false)
-  const prefs = usePreferences()
-  const reviewSched = prefs.data?.review_schedule ?? { enabled: false, hour: 15, minute: 10 }
+  const reviewSlotsSched = useMemo(
+    () => (prefs.data?.review_slots_schedule?.length ? prefs.data.review_slots_schedule : defaultSlotSchedules()),
+    [prefs.data?.review_slots_schedule],
+  )
+  const enabledSlotsCount = reviewSlotsSched.filter(s => s.enabled).length
+
   const feishuConfigured = !!(prefs.data?.feishu_webhook_url)
   const wecomConfigured = !!(prefs.data?.wecom_webhook_url)
   const customConfigured = !!(prefs.data?.custom_webhook_url)
@@ -114,24 +188,29 @@ export function ReviewPage() {
     && prefs.data.email_smtp_config.to_addresses.length
     && (!prefs.data.email_smtp_config.username || prefs.data.email_smtp_password_set)
   )
-  // 推送渠道是独立的顶层偏好(多选), 与定时 / 实时行情无关, 常驻可单独设置
-  // []=不推送; 可多选飞书、企微、第三方 Webhook 和邮件。
   const reviewPushChannels = prefs.data?.review_push_channels ?? []
-  // 推送触发方式: auto=归档即推; manual=仅归档不自动外发。默认 manual。
   const reviewPushMode = prefs.data?.review_push_mode ?? 'manual'
-  // 弹窗内的本地草稿: 开关和时间都在本地改, 点「保存」才真正提交(避免开关一拨就关弹窗)
-  const [draft, setDraft] = useState(reviewSched)
+
+  const [slotDrafts, setSlotDrafts] = useState<ReviewSlotScheduleItem[]>(reviewSlotsSched)
+  const [schedWatchlistGroupId, setSchedWatchlistGroupId] = useState<string | null>(null)
   const openSchedule = useCallback(() => {
-    setDraft(reviewSched)  // 每次打开同步最新服务端值
+    setSlotDrafts(reviewSlotsSched.map(s => ({ ...s })))
+    setSchedWatchlistGroupId(prefs.data?.review_watchlist_group_id ?? null)
     setShowSchedule(true)
-  }, [reviewSched])
+  }, [reviewSlotsSched, prefs.data?.review_watchlist_group_id])
+
   const reviewMut = useMutation({
-    mutationFn: ({ enabled, hour, minute }: { enabled: boolean; hour: number; minute: number }) =>
-      api.updateReviewSchedule(enabled, hour, minute),
-    onSuccess: (_data, vars) => {
+    mutationFn: ({ slots, wlGroupId }: { slots: ReviewSlotScheduleItem[]; wlGroupId: string | null }) =>
+      api.updateReviewSlotsSchedule(
+        slots.map(({ slot, enabled, hour, minute }) => ({ slot, enabled, hour, minute })),
+        wlGroupId,
+        true,
+      ),
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: QK.preferences })
       setShowSchedule(false)
-      toast(vars.enabled ? '已开启定时复盘' : '已关闭定时复盘', 'success')
+      const activeCnt = data.review_slots_schedule.filter(s => s.enabled).length
+      toast(activeCnt > 0 ? `已开启 ${activeCnt} 个时段定时复盘` : '已关闭定时复盘', 'success')
     },
     onError: () => { /* request() 已 toast */ },
   })
@@ -192,20 +271,20 @@ export function ReviewPage() {
   }, [content, phase])
 
   // 当进入生成中(streaming)时, 清掉「查看历史」状态, 让主区域显示流内容。
-  // 手动 generate 已自带 setViewing(null), 这里主要补定时 SSE 流的场景:
-  // 用户若正看着历史报告, 定时触发生成时也要切回主区域显示流式内容。
   useEffect(() => {
     if (phase === 'streaming' && viewing) {
       setViewing(null)
     }
   }, [phase, viewing])
 
-  // 自动归档(生成完成后台静默保存)—— 通过回调注入 store,避免 store 直接依赖 qc/marketQuery
-  const onGenerationDone = useCallback(async (fullContent: string, doneMeta: { as_of?: string; summary?: string; emotion_score?: number; emotion_label?: string } | null) => {
+  // 自动归档(生成完成后台静默保存)
+  const onGenerationDone = useCallback(async (fullContent: string, doneMeta: ReviewMeta | null) => {
     const reportAsOf = doneMeta?.as_of ?? marketQuery.data?.as_of ?? asOf ?? new Date().toISOString().slice(0, 10)
+    const reportSlot = doneMeta?.slot ?? selectedSlot
     try {
       await api.reviewReportSave({
         as_of: reportAsOf,
+        slot: reportSlot,
         focus,
         content: fullContent,
         summary: doneMeta?.summary,
@@ -214,17 +293,26 @@ export function ReviewPage() {
       })
       qc.invalidateQueries({ queryKey: QK.reviewReports })
     } catch { /* 静默 */ }
-  }, [focus, asOf, marketQuery.data, qc])
+  }, [focus, asOf, selectedSlot, marketQuery.data, qc])
 
-  // 主流程:生成复盘(委托给全局 store,流在后台独立运行)
+  // 主流程:生成对应时段复盘(委托给全局 store,流在后台独立运行)
   const generate = useCallback(() => {
     if (isReviewGenerating()) return
     setViewing(null)
     resetReview()
-    startReviewGeneration(asOf, focus, (full, doneMeta) => {
-      onGenerationDone(full, doneMeta).catch(() => { /* 静默 */ })
-    })
-  }, [asOf, focus, onGenerationDone])
+    startReviewGeneration(
+      asOf,
+      focus,
+      (full, doneMeta) => {
+        onGenerationDone(full, doneMeta).catch(() => { /* 静默 */ })
+      },
+      {
+        slot: selectedSlot,
+        watchlistGroupId,
+        includeWatchlist,
+      },
+    )
+  }, [asOf, focus, selectedSlot, watchlistGroupId, includeWatchlist, onGenerationDone])
 
   // 复制全文到剪贴板(viewing 优先,与主区域显示一致)
   const copyContent = useCallback(async () => {
@@ -243,44 +331,92 @@ export function ReviewPage() {
     const text = viewing?.content ?? content
     if (!text) return
     const reportDate = viewing?.as_of ?? meta?.as_of ?? asOf ?? new Date().toISOString().slice(0, 10)
+    const slotDef = getSlotDef(viewing?.slot ?? meta?.slot ?? selectedSlot)
     const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `复盘_${reportDate}.md`
+    a.download = `复盘_${reportDate}_${slotDef.short}.md`
     a.click()
     URL.revokeObjectURL(url)
-  }, [content, viewing, meta, asOf])
+  }, [content, viewing, meta, asOf, selectedSlot])
 
-  // 查看历史报告(不中断后台生成:仅临时把 viewing 覆盖到主区域,
-  // 生成中的流仍在 store 里继续跑,点"生成中"项即可切回)
+  // 查看历史报告
   const viewReport = useCallback((r: AiReviewReport) => {
     setViewing(r)
+    if (r.slot) {
+      setSlotUserSelected(true)
+      setSelectedSlot(r.slot)
+    }
   }, [])
 
   const isGenerating = phase === 'loading' || phase === 'streaming'
+  const activeDate = asOf ?? marketQuery.data?.as_of ?? contextQuery.data?.as_of
+  const reports = historyQuery.data?.reports ?? []
+
+  // 当前日期已完成归档的时段集合 (用于时间轴打勾)
+  const completedSlots = useMemo(() => {
+    const set = new Set<ReviewSlot>()
+    if (!activeDate) return set
+    for (const r of reports) {
+      if (r.as_of === activeDate) {
+        set.add((r.slot ?? 'post_close') as ReviewSlot)
+      }
+    }
+    return set
+  }, [reports, activeDate])
+
+  // 切换时段: 若当前非生成中且当前日期该时段已有报告, 自动打开预览; 否则清空视图等待一键生成
+  const handleSelectSlot = useCallback((slot: ReviewSlot) => {
+    setSlotUserSelected(true)
+    setSelectedSlot(slot)
+    if (!isGenerating && activeDate) {
+      const hit = reports.find(r => r.as_of === activeDate && (r.slot ?? 'post_close') === slot)
+      setViewing(hit ?? null)
+    }
+  }, [isGenerating, activeDate, reports])
+
   const displayDate = viewing?.as_of ?? meta?.as_of ?? marketQuery.data?.as_of ?? asOf ?? '最新'
   // 龙虎榜跟随复盘目标日 (历史复盘联动当期榜单); 非 ISO 日期(如"最新")取最近一期
   const dtDate = /^\d{4}-\d{2}-\d{2}$/.test(displayDate ?? '') ? displayDate : undefined
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const data = marketQuery.data
-  // 主区域显示的内容:viewing(查看历史)优先于 store 的生成 content,
-  // 这样点历史报告不会覆盖后台生成中的流。
   const displayContent = viewing?.content ?? content
+  const activeSlotDef = getSlotDef(viewing?.slot ?? (isGenerating ? meta?.slot : undefined) ?? selectedSlot)
 
   return (
     <>
       <PageHeader
         title="AI 复盘"
         titleExtra={<Sparkles className="h-4 w-4 text-accent" />}
-        subtitle={`${displayDate}${data?.emotion ? ` · 情绪 ${data.emotion.label}` : ''}`}
+        subtitle={`${displayDate} · ${activeSlotDef.label}${data?.emotion ? ` · 情绪 ${data.emotion.label}` : ''}`}
         right={
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <DatePicker
+              value={asOf ?? marketQuery.data?.as_of ?? ''}
+              onChange={(v) => {
+                setAsOf(v || undefined)
+                setViewing(null)
+              }}
+              ariaLabel="选择复盘日期"
+              placeholder="复盘日期"
+              buttonClassName="h-7 text-[11px]"
+            />
+            {asOf && (
+              <button
+                type="button"
+                onClick={() => { setAsOf(undefined); setViewing(null) }}
+                className="rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground"
+                title="回到最新交易日"
+              >
+                最新
+              </button>
+            )}
             <button
-              onClick={() => { marketQuery.refetch() }}
+              onClick={() => { marketQuery.refetch(); contextQuery.refetch() }}
               disabled={marketQuery.isFetching}
               className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground disabled:opacity-50"
-              title="刷新市场数据"
+              title="刷新市场与上下文数据"
             >
               <RefreshCw className={cn('h-3 w-3', marketQuery.isFetching && 'animate-spin')} />刷新
             </button>
@@ -288,13 +424,14 @@ export function ReviewPage() {
               onClick={openSchedule}
               className={cn(
                 'inline-flex items-center gap-1 rounded-btn border px-2 py-1 text-[11px] transition-colors',
-                reviewSched.enabled
+                enabledSlotsCount > 0
                   ? 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20'
                   : 'border-border bg-elevated text-secondary hover:text-foreground',
               )}
-              title={reviewSched.enabled ? `定时复盘已开启 · 每日 ${String(reviewSched.hour).padStart(2,'0')}:${String(reviewSched.minute).padStart(2,'0')}` : '定时复盘'}
+              title={enabledSlotsCount > 0 ? `已开启 ${enabledSlotsCount} 段自动复盘` : '配置多时段自动复盘'}
             >
-              <Clock className="h-3 w-3" />定时
+              <Clock className="h-3 w-3" />
+              {enabledSlotsCount > 0 ? `定时 · ${enabledSlotsCount}段` : '定时'}
             </button>
             <button
               onClick={generate}
@@ -309,7 +446,7 @@ export function ReviewPage() {
               {isGenerating ? (
                 <><RefreshCw className="h-3.5 w-3.5 animate-spin" />生成中…</>
               ) : (
-                <><Sparkles className="h-3.5 w-3.5" />生成复盘</>
+                <><Sparkles className="h-3.5 w-3.5" />{getSlotDef(selectedSlot).actionLabel}</>
               )}
             </button>
           </div>
@@ -318,6 +455,13 @@ export function ReviewPage() {
 
       <div className="min-h-full bg-[radial-gradient(circle_at_15%_-5%,rgba(59,130,246,0.10),transparent_30%),radial-gradient(circle_at_85%_5%,rgba(139,92,246,0.08),transparent_30%)] px-4 py-4 sm:px-6">
         <div className="mx-auto max-w-[1280px] space-y-3">
+          {/* ===== 日内五时段导航条 ===== */}
+          <SlotTimelineBar
+            selectedSlot={selectedSlot}
+            recommendedSlot={contextQuery.data?.recommended_slot}
+            completedSlots={completedSlots}
+            onSelectSlot={handleSelectSlot}
+          />
 
           {marketQuery.isLoading && !data ? (
             <div className="flex h-40 items-center justify-center">
@@ -349,6 +493,21 @@ export function ReviewPage() {
               {/* ===== 市场摘要条(轻量上下文,非重复看板)===== */}
               <MarketSummaryBar data={data} />
 
+              {/* ===== 外围走势 · 实时快讯 · 自选联动 上下文栏 ===== */}
+              <ReviewContextBar
+                context={contextQuery.data}
+                loading={contextQuery.isLoading}
+                fetching={contextQuery.isFetching}
+                includeWatchlist={includeWatchlist}
+                watchlistGroupId={watchlistGroupId}
+                onToggleWatchlist={setIncludeWatchlist}
+                onChangeWatchlistGroup={setWatchlistGroupId}
+                onRefresh={() => {
+                  setForceCtxRefresh(true)
+                  setTimeout(() => { void contextQuery.refetch() }, 0)
+                }}
+                onOpenStock={setPreviewSymbol}
+              />
 
               {/* ===== 龙虎榜 (fuyao 专有, 资金动向上下文; 复盘日联动) ===== */}
               <DragonTigerCard date={dtDate} onOpenStock={setPreviewSymbol} />
@@ -360,7 +519,7 @@ export function ReviewPage() {
                   value={focus}
                   onChange={(e) => setFocus(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter' && !isGenerating) generate() }}
-                  placeholder="可选:补充复盘关注点,如「半导体板块持续性如何」「量能是否持续」"
+                  placeholder={`可选:补充${getSlotDef(selectedSlot).short}复盘关注点,如「外围波动传导」「自选标的承接」`}
                   className="flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted/60"
                 />
                 {focus && (
@@ -376,13 +535,16 @@ export function ReviewPage() {
                   error={error}
                   isGenerating={isGenerating}
                   viewing={viewing}
+                  selectedSlot={selectedSlot}
+                  meta={meta}
                   onCopy={copyContent}
                   onDownload={downloadContent}
                   onRegenerate={generate}
                   reportEndRef={reportEndRef}
                 />
                 <HistoryPanel
-                  reports={historyQuery.data?.reports ?? []}
+                  reports={reports}
+                  activeDate={activeDate}
                   loading={historyQuery.isLoading}
                   viewingId={viewing?.id ?? null}
                   generating={isGenerating}
@@ -396,7 +558,7 @@ export function ReviewPage() {
         </div>
       </div>
 
-      {/* ===== 定时复盘设置弹窗 ===== */}
+      {/* ===== 定时复盘设置弹窗 (5时段调度) ===== */}
       <AnimatePresence>
         {showSchedule && (
           <motion.div
@@ -410,13 +572,13 @@ export function ReviewPage() {
               initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
-              className="w-full max-w-md rounded-card border border-border bg-surface p-5 shadow-2xl"
+              className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-card border border-border bg-surface shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="mb-4 flex items-center justify-between">
+              <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-5 pb-3 pt-4">
                 <div className="flex items-center gap-2">
                   <Clock className="h-4 w-4 text-accent" />
-                  <h3 className="text-sm font-medium text-foreground">定时复盘</h3>
+                  <h3 className="text-sm font-medium text-foreground">多时段自动复盘</h3>
                 </div>
                 <button
                   onClick={() => setShowSchedule(false)}
@@ -426,46 +588,108 @@ export function ReviewPage() {
                 </button>
               </div>
 
-              <p className="mb-4 text-[11px] leading-relaxed text-muted">
-                开启后,每个交易日到点自动生成大盘复盘报告并归档,静默执行。
-                下次打开本页即可在历史列表看到新报告;也可选推送到飞书。
+              <div className="flex-1 overflow-y-auto px-5 py-3">
+              <p className="mb-3 text-[11px] leading-relaxed text-muted">
+                交易日历生效（自动跳过周末与法定节假日），到点自动结合外围走势、实时快讯与自选股生成各时段复盘并归档。
               </p>
 
-              {/* 开关(只改本地草稿, 不提交) */}
-              <label className="flex items-center justify-between rounded-btn bg-elevated/40 px-3 py-2.5">
-                <span className="text-xs text-foreground">启用定时复盘</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={draft.enabled}
-                  onClick={() => setDraft(d => ({ ...d, enabled: !d.enabled }))}
-                  className={cn(
-                    'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                    draft.enabled ? 'bg-accent' : 'bg-border',
-                  )}
-                >
-                  <span className={cn('inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform', draft.enabled ? 'translate-x-[18px]' : 'translate-x-1')} />
-                </button>
-              </label>
-
-              {/* 时间设置(仅开启时可编辑, 本地草稿) */}
-              {draft.enabled && (
-                <div className="mt-3 flex items-center gap-2 rounded-btn bg-elevated/40 px-3 py-2.5">
-                  <span className="text-[11px] text-muted">每日</span>
-                  <input
-                    type="number" min={0} max={23} value={draft.hour}
-                    onChange={e => setDraft(d => ({ ...d, hour: Math.max(0, Math.min(23, Number(e.target.value))) }))}
-                    className="w-12 px-1.5 py-1 rounded-btn bg-base border border-border text-xs font-mono text-foreground text-center focus:outline-none focus:border-accent/50"
-                  />
-                  <span className="text-xs text-muted">:</span>
-                  <input
-                    type="number" min={0} max={59} value={draft.minute}
-                    onChange={e => setDraft(d => ({ ...d, minute: Math.max(0, Math.min(59, Number(e.target.value))) }))}
-                    className="w-12 px-1.5 py-1 rounded-btn bg-base border border-border text-xs font-mono text-foreground text-center focus:outline-none focus:border-accent/50"
-                  />
-                  <span className="text-[10px] text-muted/70">不早于 15:00 · 工作日执行</span>
+              {/* 五时段开关与时间列表 */}
+              <div className="rounded-btn border border-border/60 bg-elevated/35 p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">日内与盘后复盘时段</span>
+                  <div className="flex items-center gap-2 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setSlotDrafts(prev => prev.map(s => ({ ...s, enabled: true })))}
+                      className="text-accent hover:underline"
+                    >
+                      全开
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSlotDrafts(prev => prev.map(s => ({ ...s, enabled: false })))}
+                      className="text-muted hover:text-foreground"
+                    >
+                      全关
+                    </button>
+                  </div>
                 </div>
-              )}
+
+                <div className="space-y-1.5">
+                  {slotDrafts.map((item) => (
+                    <div
+                      key={item.slot}
+                      className="flex items-center justify-between gap-2 rounded-btn border border-border/40 bg-base/50 px-2.5 py-1.5"
+                    >
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={item.enabled}
+                        aria-label={`启用${item.label}`}
+                        onClick={() => setSlotDrafts(prev => prev.map(s => (
+                          s.slot === item.slot ? { ...s, enabled: !s.enabled } : s
+                        )))}
+                        className={cn(
+                          'relative inline-flex h-4 w-8 shrink-0 items-center rounded-full transition-colors',
+                          item.enabled ? 'bg-accent' : 'bg-border',
+                        )}
+                      >
+                        <span className={cn(
+                          'inline-block h-3 w-3 transform rounded-full bg-white transition-transform',
+                          item.enabled ? 'translate-x-[17px]' : 'translate-x-0.5',
+                        )} />
+                      </button>
+
+                      <span className="min-w-[5rem] text-xs font-medium text-foreground">{item.label}</span>
+
+                      <div className="ml-auto flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          aria-label={`${item.label}小时`}
+                          value={item.hour}
+                          onChange={e => {
+                            const v = Math.max(0, Math.min(23, Number(e.target.value) || 0))
+                            setSlotDrafts(prev => prev.map(s => (s.slot === item.slot ? { ...s, hour: v } : s)))
+                          }}
+                          className="w-11 rounded-btn border border-border bg-base px-1 py-0.5 text-center font-mono text-xs text-foreground focus:border-accent/50 focus:outline-none"
+                        />
+                        <span className="text-xs text-muted">:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={59}
+                          aria-label={`${item.label}分钟`}
+                          value={item.minute}
+                          onChange={e => {
+                            const v = Math.max(0, Math.min(59, Number(e.target.value) || 0))
+                            setSlotDrafts(prev => prev.map(s => (s.slot === item.slot ? { ...s, minute: v } : s)))
+                          }}
+                          className="w-11 rounded-btn border border-border bg-base px-1 py-0.5 text-center font-mono text-xs text-foreground focus:border-accent/50 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 定时联动自选分组 */}
+                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/50 pt-2">
+                  <span className="text-[11px] text-secondary">定时任务默认联动自选分组</span>
+                  <select
+                    aria-label="定时复盘联动自选分组"
+                    value={schedWatchlistGroupId ?? ''}
+                    onChange={e => setSchedWatchlistGroupId(e.target.value || null)}
+                    className="rounded-btn border border-border bg-base px-2 py-1 text-[11px] text-foreground outline-none focus:border-accent/50"
+                  >
+                    <option value="">全部自选</option>
+                    <option value="ungrouped">未分组</option>
+                    {(contextQuery.data?.watchlist.groups ?? []).map(g => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
               {/* 推送渠道(多选, 独立常驻, 与定时无关, 即时生效) */}
               <div className="mt-3 rounded-btn bg-elevated/40 px-3 py-2.5">
@@ -671,14 +895,10 @@ export function ReviewPage() {
                 )}
               </div>
 
-              {!draft.enabled && (
-                <p className="mt-3 text-[10px] text-muted/70">
-                  当前: 已关闭。开启后将按设定时间自动复盘。
-                </p>
-              )}
+              </div>
 
-              {/* 操作区: 取消 + 保存(统一提交开关+时间) */}
-              <div className="mt-5 flex justify-end gap-2">
+              {/* 操作区: 取消 + 保存(固定底部, 随时可见) */}
+              <div className="flex shrink-0 justify-end gap-2 border-t border-border/60 px-5 py-3">
                 <button
                   onClick={() => setShowSchedule(false)}
                   className="rounded-btn bg-elevated px-4 py-1.5 text-xs text-secondary transition-colors hover:text-foreground"
@@ -686,7 +906,7 @@ export function ReviewPage() {
                   取消
                 </button>
                 <button
-                  onClick={() => reviewMut.mutate({ enabled: draft.enabled, hour: draft.hour, minute: draft.minute })}
+                  onClick={() => reviewMut.mutate({ slots: slotDrafts, wlGroupId: schedWatchlistGroupId })}
                   disabled={reviewMut.isPending}
                   className="inline-flex items-center gap-1.5 rounded-btn bg-accent px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-50"
                 >
@@ -805,18 +1025,21 @@ function MarketSummaryBar({ data }: { data: OverviewMarket }) {
 // 报告面板(流式 + 错误 + 历史/完成态)
 // ================================================================
 function ReportPanel({
-  phase, content, error, isGenerating, viewing, onCopy, onDownload, onRegenerate, reportEndRef,
+  phase, content, error, isGenerating, viewing, selectedSlot, meta, onCopy, onDownload, onRegenerate, reportEndRef,
 }: {
   phase: ReviewPhase
   content: string
   error: string
   isGenerating: boolean
   viewing: AiReviewReport | null
+  selectedSlot: ReviewSlot
+  meta: ReviewMeta | null
   onCopy: () => void
   onDownload: () => void
   onRegenerate: () => void
   reportEndRef: React.RefObject<HTMLDivElement>
 }) {
+  const activeSlotDef = getSlotDef(viewing?.slot ?? meta?.slot ?? selectedSlot)
   if (phase === 'error') {
     return (
       <div className="flex flex-col items-center justify-center gap-3 rounded-card border border-border bg-surface/80 px-6 py-14">
@@ -845,23 +1068,16 @@ function ReportPanel({
           <Sparkles className="absolute -right-1 -top-1 h-5 w-5 text-accent" />
         </div>
         <div className="text-center">
-          <div className="text-[16px] leading-6 font-semibold text-foreground">AI 大盘复盘</div>
+          <div className="text-[16px] leading-6 font-semibold text-foreground">
+            AI 复盘 · {activeSlotDef.defaultTime} {activeSlotDef.label}
+          </div>
           <p className="mx-auto mt-2 max-w-sm text-xs leading-relaxed text-secondary">
-            一键生成今日盘后复盘报告 —— 从一句话定调到明日交易计划,
-            结构化输出可直接指导次日仓位与节奏。
+            结合大盘结构、外围走势、实时财经快讯与自选股联动，一键输出当前时段的结构化复盘报告。
           </p>
         </div>
-        {/* 报告七节预览 —— 空状态也有内容感,暗示报告结构 */}
+        {/* 当前时段报告核心模块预览 */}
         <div className="mt-2 grid w-full max-w-md grid-cols-2 gap-2 sm:grid-cols-4">
-          {[
-            { icon: '🎯', label: '一句话定调' },
-            { icon: '📊', label: '盘面总览' },
-            { icon: '🔥', label: '板块主线' },
-            { icon: '💰', label: '资金情绪' },
-            { icon: '📰', label: '消息催化' },
-            { icon: '🎯', label: '明日计划' },
-            { icon: '⚠️', label: '风险提示' },
-          ].map((s) => (
+          {activeSlotDef.previewSections.map((s) => (
             <div key={s.label} className="flex flex-col items-center gap-1 rounded-btn bg-elevated/40 px-2 py-2">
               <span className="text-[16px] leading-6">{s.icon}</span>
               <span className="text-[10px] text-secondary">{s.label}</span>
@@ -870,7 +1086,7 @@ function ReportPanel({
         </div>
         <div className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
           <Sparkles className="h-3 w-3 text-accent" />
-          点击右上角「生成复盘」开始
+          点击右上角「{activeSlotDef.actionLabel}」开始
         </div>
       </div>
     )
@@ -882,6 +1098,7 @@ function ReportPanel({
   const showActions = !!content && (!isGenerating || !!viewing)
   const showViewingTag = !!viewing
   const isLoading = phase === 'loading' && !content
+  const showMetaPills = !viewing && meta && (meta.global_count != null || meta.news_count != null || meta.watchlist_count != null)
 
   return (
     <motion.div
@@ -889,12 +1106,20 @@ function ReportPanel({
       animate={{ opacity: 1 }}
       className="overflow-hidden rounded-card border border-border bg-surface/80"
     >
-      <div className="flex items-center justify-between border-b border-border bg-gradient-to-r from-accent/5 to-transparent px-4 py-2.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gradient-to-r from-accent/5 to-transparent px-4 py-2.5">
+        <div className="flex items-center gap-2">
           {isGenerating ? <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent" /> : <BookOpenCheck className="h-3.5 w-3.5 text-accent" />}
           <span className="text-xs font-medium text-foreground">
-            {showViewingTag ? `历史复盘 · ${viewing!.as_of}` : isGenerating ? 'AI 正在复盘…' : '复盘报告'}
+            {showViewingTag ? `历史复盘 · ${viewing!.as_of}` : isGenerating ? `AI 正在${activeSlotDef.short}复盘…` : '复盘报告'}
           </span>
+          <span className={cn('rounded border px-1.5 py-px text-[10px] leading-tight', SLOT_BADGE_CLS[activeSlotDef.id])}>
+            {activeSlotDef.defaultTime} {activeSlotDef.short}
+          </span>
+          {showMetaPills && (
+            <span className="hidden text-[10px] text-muted sm:inline">
+              外围 {meta.global_count ?? 0} · 快讯 {meta.news_count ?? 0} · 自选 {meta.watchlist_count ?? 0}
+            </span>
+          )}
         </div>
         {showActions && (
           <div className="flex items-center gap-1">
@@ -916,8 +1141,8 @@ function ReportPanel({
               </div>
               <RefreshCw className="absolute -inset-1 h-13 w-13 animate-spin text-accent/30" style={{ animationDuration: '3s' }} />
             </div>
-            <div className="text-sm text-foreground">AI 正在复盘今日盘面…</div>
-            <div className="text-xs text-secondary">分析指数结构 · 连板梯队 · 板块轮动 · 资金情绪</div>
+            <div className="text-sm text-foreground">AI 正在撰写{activeSlotDef.label}报告…</div>
+            <div className="text-xs text-secondary">融合外围走势 · 实时快讯 · 盘面结构 · 自选股联动</div>
             <button
               type="button"
               onClick={cancelReviewGeneration}
@@ -945,9 +1170,10 @@ function ReportPanel({
 // 历史面板
 // ================================================================
 function HistoryPanel({
-  reports, loading, viewingId, generating, onView, onBackToGenerating, onDelete,
+  reports, activeDate, loading, viewingId, generating, onView, onBackToGenerating, onDelete,
 }: {
   reports: AiReviewReport[]
+  activeDate?: string
   loading: boolean
   viewingId: string | null
   generating: boolean
@@ -955,13 +1181,38 @@ function HistoryPanel({
   onBackToGenerating: () => void
   onDelete: (id: string) => void
 }) {
-  const empty = !generating && reports.length === 0
+  const [onlyActiveDate, setOnlyActiveDate] = useState(false)
+  const visibleReports = useMemo(
+    () => (onlyActiveDate && activeDate ? reports.filter(r => r.as_of === activeDate) : reports),
+    [onlyActiveDate, activeDate, reports],
+  )
+  const empty = !generating && visibleReports.length === 0
   return (
     <div className="overflow-hidden rounded-card border border-border bg-surface/80">
-      <div className="flex items-center gap-1.5 border-b border-border bg-gradient-to-r from-accent/5 to-transparent px-3 py-2.5">
-        <History className="h-3.5 w-3.5 text-accent" />
-        <span className="text-xs font-medium text-foreground">历史复盘</span>
-        <span className="font-mono text-[10px] text-muted">({reports.length})</span>
+      <div className="flex items-center justify-between border-b border-border bg-gradient-to-r from-accent/5 to-transparent px-3 py-2.5">
+        <div className="flex items-center gap-1.5">
+          <History className="h-3.5 w-3.5 text-accent" />
+          <span className="text-xs font-medium text-foreground">历史复盘</span>
+          <span className="font-mono text-[10px] text-muted">({visibleReports.length})</span>
+        </div>
+        {activeDate && (
+          <div className="flex items-center gap-0.5 rounded-btn bg-base/70 p-0.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setOnlyActiveDate(false)}
+              className={cn('rounded px-1.5 py-0.5 transition-colors', !onlyActiveDate ? 'bg-accent text-white' : 'text-muted hover:text-foreground')}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyActiveDate(true)}
+              className={cn('rounded px-1.5 py-0.5 transition-colors', onlyActiveDate ? 'bg-accent text-white' : 'text-muted hover:text-foreground')}
+            >
+              当日
+            </button>
+          </div>
+        )}
       </div>
       <div className="max-h-[calc(100vh-26rem)] overflow-y-auto p-2">
         {loading ? (
@@ -969,7 +1220,7 @@ function HistoryPanel({
         ) : empty ? (
           <div className="flex flex-col items-center justify-center gap-2 px-3 py-10 text-center">
             <History className="h-7 w-7 text-muted/40" strokeWidth={1.5} />
-            <div className="text-[11px] text-muted">暂无历史复盘</div>
+            <div className="text-[11px] text-muted">{onlyActiveDate ? '当日暂无归档' : '暂无历史复盘'}</div>
             <div className="text-[10px] text-muted/60">生成完成后自动归档</div>
           </div>
         ) : (
@@ -988,12 +1239,13 @@ function HistoryPanel({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[11px] font-medium text-accent">生成中…</div>
-                  <div className="mt-0.5 truncate text-[10px] text-secondary">AI 正在复盘今日盘面</div>
+                  <div className="mt-0.5 truncate text-[10px] text-secondary">AI 正在复盘当前时段</div>
                 </div>
               </div>
             )}
-            {reports.map((r) => {
+            {visibleReports.map((r) => {
               const color = scoreColor(r.emotion_score)
+              const slotDef = getSlotDef(r.slot)
               return (
                 <div
                   key={r.id}
@@ -1011,8 +1263,11 @@ function HistoryPanel({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
+                      <span className={cn('shrink-0 rounded border px-1 py-px text-[9px] leading-tight', SLOT_BADGE_CLS[slotDef.id])}>
+                        {slotDef.short}
+                      </span>
                       <span className="truncate text-[11px] font-medium text-foreground">{r.emotion_label ?? '—'}</span>
-                      <span className="font-mono text-[10px] text-secondary">{r.as_of}</span>
+                      <span className="ml-auto font-mono text-[10px] text-secondary">{r.as_of}</span>
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       {r.summary

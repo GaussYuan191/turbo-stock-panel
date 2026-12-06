@@ -6,12 +6,13 @@
 (复盘无 symbol, id 不带 symbol 后缀), 对外保持原有函数签名不变。
 
 存储位置: data/user_data/ai_market_recaps.json (数组,按 created_at 降序)
-保留最近 MAX_REPORTS 条;超出自动裁剪最旧的。
+保留最近 MAX_REPORTS 条 (5 时段 × 30 个交易日); 超出自动裁剪最旧的。
 
 每条报告结构:
 {
   "id": "mkr_xxx",            # 唯一 id(market-recap-report)
   "as_of": "2026-06-27",      # 复盘日期
+  "slot": "post_close",       # 复盘时段 (pre_open/morning/midday/late_session/post_close)
   "focus": "",                # 用户追加的关心点(可为空)
   "content": "# ...markdown", # 报告正文
   "summary": "三大指数齐涨...",  # 一句话摘要
@@ -24,21 +25,34 @@ from __future__ import annotations
 
 from app.services.json_report_store import JsonReportStore
 
-MAX_REPORTS = 20
+# 一日最多 5 段复盘, 150 条可完整覆盖约 30 个交易日
+MAX_REPORTS = 150
+
+_VALID_SLOTS = frozenset({"pre_open", "morning", "midday", "late_session", "post_close"})
 
 _store = JsonReportStore(
     "ai_market_recaps.json", MAX_REPORTS, id_prefix="mkr", id_with_symbol=False,
 )
 
 
+def _normalize_slot_field(rep: dict) -> dict:
+    slot = rep.get("slot")
+    if slot in _VALID_SLOTS:
+        return rep
+    return {**rep, "slot": "post_close"}
+
+
 def list_reports() -> list[dict]:
-    """返回全部报告(按 created_at 降序)。"""
-    return _store.list_reports()
+    """返回全部报告(按 created_at 降序, 存量缺 slot 记录自动归口为 post_close)。"""
+    return [_normalize_slot_field(r) for r in _store.list_reports()]
 
 
 def save_report(report: dict) -> dict:
     """新增一条报告并持久化。返回保存后的报告(含 id / created_at)。"""
-    return _store.save_report(report)
+    payload = dict(report)
+    if payload.get("slot") not in _VALID_SLOTS:
+        payload["slot"] = "post_close"
+    return _normalize_slot_field(_store.save_report(payload))
 
 
 def delete_report(report_id: str) -> bool:

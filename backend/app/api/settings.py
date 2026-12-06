@@ -718,6 +718,8 @@ def get_preferences() -> dict:
         "depth_polling_interval": preferences.get_depth_polling_interval(),
         "depth_finalize_time": preferences.get_depth_finalize_time(),
         "review_schedule": preferences.get_review_schedule(),
+        "review_slots_schedule": preferences.get_review_slots_schedule(),
+        "review_watchlist_group_id": preferences.get_review_watchlist_group_id(),
         "review_push_channels": preferences.get_review_push_channels(),
         "review_push_mode": preferences.get_review_push_mode(),
         "market_recap_system_prompt": preferences.get_market_recap_system_prompt(),
@@ -2325,21 +2327,59 @@ def update_review_schedule(req: ReviewScheduleIn, request: Request) -> dict:
 
     sched = preferences.set_review_schedule(req.enabled, req.hour, req.minute)
 
-    # 动态操作 APScheduler job
-    from app.jobs.daily_pipeline import REVIEW_JOB_ID, _register_review_job
+    # 动态操作 APScheduler job (按当前多时段配置重同步)
+    from app.jobs.daily_pipeline import sync_review_jobs
     scheduler = getattr(request.app.state, "scheduler", None)
     if scheduler:
-        if sched["enabled"]:
-            _register_review_job(scheduler, request.app.state.repo, sched["hour"], sched["minute"])
-            logger.info("scheduled_review enabled @%02d:%02d mon-fri", sched["hour"], sched["minute"])
-        else:
-            try:
-                scheduler.remove_job(REVIEW_JOB_ID)
-                logger.info("scheduled_review disabled (job removed)")
-            except Exception:
-                pass  # job 本就不存在(从未开过), 无需处理
+        sync_review_jobs(scheduler, request.app.state.repo)
 
     return sched
+
+
+class ReviewSlotScheduleItemIn(BaseModel):
+    slot: str
+    enabled: bool
+    hour: int
+    minute: int
+
+
+class ReviewSlotsScheduleIn(BaseModel):
+    slots: list[ReviewSlotScheduleItemIn]
+    watchlist_group_id: str | None = None
+    update_watchlist_group: bool = False
+
+
+@router.put("/preferences/review-slots-schedule")
+def update_review_slots_schedule(req: ReviewSlotsScheduleIn, request: Request) -> dict:
+    """保存 5 段日内/盘后定时复盘调度并立即重同步 APScheduler jobs。"""
+    from app.services import preferences
+
+    if any(item.enabled for item in req.slots):
+        from app import secrets_store
+        if not secrets_store.get_ai_key():
+            raise HTTPException(
+                status_code=400,
+                detail="复盘依赖 AI,请先在「设置 → AI」配置 API Key 后再开启定时复盘",
+            )
+
+    saved_slots = preferences.set_review_slots_schedule(
+        [item.model_dump() for item in req.slots]
+    )
+    wl_group = (
+        preferences.set_review_watchlist_group_id(req.watchlist_group_id)
+        if req.update_watchlist_group
+        else preferences.get_review_watchlist_group_id()
+    )
+
+    from app.jobs.daily_pipeline import sync_review_jobs
+    scheduler = getattr(request.app.state, "scheduler", None)
+    if scheduler:
+        sync_review_jobs(scheduler, request.app.state.repo)
+
+    return {
+        "review_slots_schedule": saved_slots,
+        "review_watchlist_group_id": wl_group,
+    }
 
 
 class ReviewPushIn(BaseModel):

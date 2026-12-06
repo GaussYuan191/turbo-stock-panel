@@ -847,9 +847,114 @@ export interface MainlineResult {
 }
 
 // ===== 大盘复盘 =====
+export type ReviewSlot = 'pre_open' | 'morning' | 'midday' | 'late_session' | 'post_close'
+
+export interface ReviewSlotMeta {
+  id: ReviewSlot
+  label: string
+  short: string
+  default_hour: number
+  default_minute: number
+  default_time: string
+  description: string
+}
+
+export interface ReviewSlotScheduleItem {
+  slot: ReviewSlot
+  label: string
+  enabled: boolean
+  hour: number
+  minute: number
+}
+
+export interface GlobalMarketQuote {
+  code: string
+  name: string
+  market: string
+  source: string
+  value: number | null
+  change: number | null
+  time: string | null
+}
+
+export interface MarketNewsItem {
+  id: string
+  title: string
+  summary: string
+  published_at: string
+  published_date: string
+  source: string
+  important: boolean
+  stocks: string[]
+  watchlist_hit?: boolean
+  slot_match?: boolean
+}
+
+export interface WatchlistContextItem {
+  symbol: string
+  name: string
+  asset_type: string
+  price: number | null
+  /** 百分比点 (已乘 100, 如 3.66 表示 +3.66%) */
+  change_pct: number | null
+  turnover_rate: number | null
+  amount: number | null
+  news_title?: string | null
+}
+
+export interface ReviewContextPayload {
+  as_of: string
+  slot: ReviewSlot
+  slot_meta: ReviewSlotMeta
+  recommended_slot: ReviewSlot
+  slots: ReviewSlotMeta[]
+  global: {
+    items: GlobalMarketQuote[]
+    fetched_at: string
+    error?: string | null
+    historical?: boolean
+  }
+  news: {
+    items: MarketNewsItem[]
+    total_fetched: number
+    source?: string | null
+    fetched_at?: string
+    error?: string | null
+  }
+  watchlist: {
+    groups: { id: string; name: string; color?: string }[]
+    group_id: string | null
+    group_name: string
+    total: number
+    up: number
+    down: number
+    flat: number
+    avg_change_pct: number | null
+    items: WatchlistContextItem[]
+    news_hits: number
+  }
+  intraday_volume?: {
+    is_intraday: boolean
+    elapsed_minutes: number
+    cumulative_yi: number
+    projected_yi: number | null
+    progress_pct: number | null
+    session_note: string
+  }
+  prior_chain: {
+    as_of: string
+    slot: ReviewSlot
+    slot_label: string
+    summary: string
+    excerpt: string
+  }[]
+  generated_at: string
+}
+
 export interface AiReviewReport {
   id: string
   as_of: string
+  slot?: ReviewSlot
   focus?: string
   content: string
   summary?: string
@@ -2628,6 +2733,8 @@ export interface Preferences {
   depth_polling_interval: number
   depth_finalize_time: { hour: number; minute: number }
   review_schedule: { enabled: boolean; hour: number; minute: number }
+  review_slots_schedule?: ReviewSlotScheduleItem[]
+  review_watchlist_group_id?: string | null
   review_push_channels: string[]
   review_push_mode?: 'auto' | 'manual'
   /** 用户自定义复盘系统提示词；空串 = 使用内置默认模板 */
@@ -3647,6 +3754,22 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ enabled, hour, minute }),
     }),
+  updateReviewSlotsSchedule: (
+    slots: { slot: ReviewSlot; enabled: boolean; hour: number; minute: number }[],
+    watchlistGroupId?: string | null,
+    updateWatchlistGroup = false,
+  ) =>
+    request<{ review_slots_schedule: ReviewSlotScheduleItem[]; review_watchlist_group_id: string | null }>(
+      '/api/settings/preferences/review-slots-schedule',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          slots,
+          watchlist_group_id: watchlistGroupId ?? null,
+          update_watchlist_group: updateWatchlistGroup,
+        }),
+      },
+    ),
   updateReviewPush: (channels: string[], mode?: 'auto' | 'manual') =>
     request<{ review_push_channels: string[]; review_push_mode: 'auto' | 'manual' }>('/api/settings/preferences/review-push', {
       method: 'PUT',
@@ -5127,6 +5250,21 @@ export const api = {
   },
 
   // ===== 大盘复盘 =====
+  reviewContext: (opts?: {
+    as_of?: string
+    slot?: ReviewSlot
+    watchlist_group_id?: string | null
+    refresh?: boolean
+  }) => {
+    const q = new URLSearchParams()
+    if (opts?.as_of) q.set('as_of', opts.as_of)
+    if (opts?.slot) q.set('slot', opts.slot)
+    if (opts?.watchlist_group_id) q.set('watchlist_group_id', opts.watchlist_group_id)
+    if (opts?.refresh) q.set('refresh', 'true')
+    const qs = q.toString()
+    return request<ReviewContextPayload>(`/api/market-recap/context${qs ? `?${qs}` : ''}`)
+  },
+
   reviewReportsList: () =>
     request<{ reports: AiReviewReport[] }>('/api/market-recap/reports'),
 
@@ -5143,7 +5281,7 @@ export const api = {
     ),
 
   reviewReportSave: (r: {
-    as_of: string; focus?: string; content: string
+    as_of: string; slot?: ReviewSlot; focus?: string; content: string
     summary?: string; emotion_score?: number | null; emotion_label?: string
     push?: boolean
   }) =>
@@ -5156,21 +5294,40 @@ export const api = {
 
   /**
    * AI 大盘复盘 — 流式调用(NDJSON,与个股/财务分析同协议)。
-   * meta 里带 as_of / emotion_score / emotion_label / summary,供前端先渲染信号灯。
+   * meta 里带 as_of / slot / slot_label / emotion_score / emotion_label / summary, 供前端先渲染信号灯。
    */
-  async *reviewStream(asOf?: string, focus?: string): AsyncGenerator<{
+  async *reviewStream(
+    asOf?: string,
+    focus?: string,
+    opts?: {
+      slot?: ReviewSlot
+      watchlistGroupId?: string | null
+      includeWatchlist?: boolean
+    },
+  ): AsyncGenerator<{
     type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
     as_of?: string
+    slot?: ReviewSlot
+    slot_label?: string
     emotion_score?: number
     emotion_label?: string
     summary?: string
+    global_count?: number
+    news_count?: number
+    watchlist_count?: number
     content?: string
     message?: string
   }> {
     const res = await fetch('/api/market-recap/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ as_of: asOf ?? null, focus: focus ?? '' }),
+      body: JSON.stringify({
+        as_of: asOf ?? null,
+        focus: focus ?? '',
+        slot: opts?.slot ?? 'post_close',
+        watchlist_group_id: opts?.watchlistGroupId ?? null,
+        include_watchlist: opts?.includeWatchlist ?? true,
+      }),
     })
     if (!res.ok) {
       let detail = ''

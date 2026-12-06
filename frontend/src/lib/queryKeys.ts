@@ -234,6 +234,8 @@ export const QK = {
 
   // AI 大盘复盘
   reviewReports:        ['review-reports'] as const,
+  reviewContext:        (asOf?: string, slot?: string, groupId?: string | null) =>
+                          ['review-context', asOf ?? 'latest', slot ?? 'auto', groupId ?? ''] as const,
 
   // 概念涨幅轮动矩阵
   rpsRotation:          (days: number) => ['rps-rotation', days] as const,

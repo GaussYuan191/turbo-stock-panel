@@ -825,14 +825,135 @@ def set_review_schedule(enabled: bool, hour: int, minute: int) -> dict:
     """保存定时复盘调度。强制时间下限 15:00(A股收盘)。
 
     enabled=False 时时间仍保存(下次开启可沿用), 但调度器不会注册 job。
+    若已存在多时段配置 review_slots_schedule, 同步更新其中的 post_close 槽位。
     """
     h = max(0, min(23, hour))
     m = max(0, min(59, minute))
     # 下限 15:00: A股 15:00 收盘, 收盘后才有当日完整数据复盘
     if h * 60 + m < 15 * 60:
         h, m = 15, 0
-    save({"review_schedule": {"enabled": bool(enabled), "hour": h, "minute": m}})
+    patch: dict = {"review_schedule": {"enabled": bool(enabled), "hour": h, "minute": m}}
+    if "review_slots_schedule" in load():
+        slots = get_review_slots_schedule()
+        for item in slots:
+            if item["slot"] == "post_close":
+                item["enabled"] = bool(enabled)
+                item["hour"] = h
+                item["minute"] = m
+                break
+        patch["review_slots_schedule"] = slots
+    save(patch)
     return {"enabled": bool(enabled), "hour": h, "minute": m}
+
+
+DEFAULT_REVIEW_SLOTS_SCHEDULE: tuple[dict, ...] = (
+    {"slot": "pre_open", "label": "盘前竞价", "enabled": False, "hour": 9, "minute": 26},
+    {"slot": "morning", "label": "早盘定调", "enabled": False, "hour": 10, "minute": 0},
+    {"slot": "midday", "label": "午盘前瞻", "enabled": False, "hour": 12, "minute": 55},
+    {"slot": "late_session", "label": "尾盘决策", "enabled": False, "hour": 14, "minute": 30},
+    {"slot": "post_close", "label": "盘后总复盘", "enabled": False, "hour": 16, "minute": 0},
+)
+
+
+def get_review_slots_schedule() -> list[dict]:
+    """获取 5 段日内/盘后自动复盘调度配置。
+
+    首次读取且旧版 review_schedule 已开启时, 自动把旧时间迁入 post_close 槽位展示。
+    """
+    data = load()
+    raw = data.get("review_slots_schedule")
+    by_slot: dict[str, dict] = {}
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and isinstance(item.get("slot"), str):
+                by_slot[item["slot"]] = item
+    elif isinstance(data.get("review_schedule"), dict):
+        legacy = get_review_schedule()
+        if legacy.get("enabled"):
+            by_slot["post_close"] = {
+                "slot": "post_close",
+                "enabled": True,
+                "hour": legacy["hour"],
+                "minute": legacy["minute"],
+            }
+
+    out: list[dict] = []
+    for dflt in DEFAULT_REVIEW_SLOTS_SCHEDULE:
+        src = by_slot.get(dflt["slot"], {})
+        try:
+            h = max(0, min(23, int(src.get("hour", dflt["hour"]))))
+        except (TypeError, ValueError):
+            h = dflt["hour"]
+        try:
+            m = max(0, min(59, int(src.get("minute", dflt["minute"]))))
+        except (TypeError, ValueError):
+            m = dflt["minute"]
+        out.append({
+            "slot": dflt["slot"],
+            "label": dflt["label"],
+            "enabled": bool(src.get("enabled", dflt["enabled"])),
+            "hour": h,
+            "minute": m,
+        })
+    return out
+
+
+def set_review_slots_schedule(slots: list[dict]) -> list[dict]:
+    """保存 5 段定时复盘配置, 并保持与旧版 review_schedule 兼容同步。"""
+    current = {item["slot"]: dict(item) for item in get_review_slots_schedule()}
+    for item in slots:
+        if not isinstance(item, dict):
+            continue
+        slot_id = item.get("slot")
+        if slot_id not in current:
+            continue
+        try:
+            h = max(0, min(23, int(item.get("hour", current[slot_id]["hour"]))))
+        except (TypeError, ValueError):
+            h = current[slot_id]["hour"]
+        try:
+            m = max(0, min(59, int(item.get("minute", current[slot_id]["minute"]))))
+        except (TypeError, ValueError):
+            m = current[slot_id]["minute"]
+        current[slot_id]["enabled"] = bool(item.get("enabled", current[slot_id]["enabled"]))
+        current[slot_id]["hour"] = h
+        current[slot_id]["minute"] = m
+
+    ordered = [current[dflt["slot"]] for dflt in DEFAULT_REVIEW_SLOTS_SCHEDULE]
+    post = current["post_close"]
+    legacy_h = max(15, post["hour"]) if post["hour"] * 60 + post["minute"] < 15 * 60 else post["hour"]
+    legacy_m = 0 if post["hour"] * 60 + post["minute"] < 15 * 60 else post["minute"]
+    save({
+        "review_slots_schedule": ordered,
+        "review_schedule": {
+            "enabled": bool(post["enabled"]),
+            "hour": legacy_h,
+            "minute": legacy_m,
+        },
+    })
+    return ordered
+
+
+def get_review_watchlist_group_id() -> str | None:
+    """复盘默认联动的自选分组 id (None = 全部自选)。"""
+    v = load().get("review_watchlist_group_id")
+    if isinstance(v, str) and v.strip():
+        return v.strip()
+    return None
+
+
+def set_review_watchlist_group_id(group_id: str | None) -> str | None:
+    """保存复盘默认联动的自选分组 id; 空串或 None 表示全部自选。"""
+    cleaned = group_id.strip() if isinstance(group_id, str) and group_id.strip() else None
+    if cleaned is None:
+        with _SAVE_LOCK:
+            current = load()
+            current.pop("review_watchlist_group_id", None)
+            atomic_write_text(_path(), json.dumps(current, indent=2, ensure_ascii=False))
+            _invalidate_cache()
+        return None
+    save({"review_watchlist_group_id": cleaned})
+    return cleaned
 
 
 # 复盘系统提示词长度上限: 默认模板约 2.4k 字符, 留足自定义余量同时防止误存超长文本
