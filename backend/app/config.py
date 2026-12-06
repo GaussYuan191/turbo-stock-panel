@@ -229,9 +229,9 @@ class Settings(BaseSettings):
     ai_provider: str = "openai_compat"
     # OpenAI 系请求协议: chat_completions (兼容面最广) | responses (OpenAI 官方新协议)。
     ai_protocol: str = "chat_completions"
-    ai_base_url: str = "https://llm.runninghub.ai/v1"
+    ai_base_url: str = ""
     ai_api_key: str = ""
-    ai_model: str = "openai/gpt-6-astra-saver"
+    ai_model: str = ""
     ai_codex_command: str = "codex"
     ai_codex_reasoning_effort: str = ""
     # 默认浏览器风格 UA,绕过 Cloudflare 等 CDN/WAF 的 Bot 拦截(Issue #8)。

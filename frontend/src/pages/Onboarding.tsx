@@ -436,7 +436,7 @@ function DataSourceStep({ onNext, onBack }: { onNext: () => void; onBack: () => 
       configured: !!settings.data?.has_tickflow_key,
       masked: settings.data?.tickflow_api_key_masked ?? '',
       desc: '不填 Key 即免费档(历史日K可用);填写后按订阅档位解锁实时、分钟、盘口、财务等能力。',
-      link: { label: '注册获取 Key', url: 'https://tickflow.org/auth/register?ref=V3KDKGXPEA' },
+      link: { label: '注册获取 Key', url: 'https://tickflow.org/auth/register' },
       autoFocus: !settings.data?.has_tickflow_key,
     },
     {

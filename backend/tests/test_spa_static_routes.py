@@ -27,7 +27,7 @@ def _client(static_dir: Path) -> TestClient:
     (static_dir / "assets").mkdir()
     (static_dir / "assets" / "index-abc123.js").write_text("console.log(1)")
     (static_dir / "favicon.svg").write_text(SVG)
-    (static_dir / "donate-wechat.jpg").write_bytes(JPEG)
+    (static_dir / "sample-logo.jpg").write_bytes(JPEG)
     (static_dir / "index.html").write_text(INDEX_HTML)
 
     app = FastAPI()
@@ -44,7 +44,7 @@ def test_favicon_is_served_as_svg_not_spa_html(tmp_path: Path) -> None:
 
 
 def test_root_image_is_served_instead_of_spa_html(tmp_path: Path) -> None:
-    response = _client(tmp_path).get("/donate-wechat.jpg")
+    response = _client(tmp_path).get("/sample-logo.jpg")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/jpeg"

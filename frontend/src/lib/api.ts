@@ -2548,25 +2548,6 @@ export interface EndpointManifest {
   source?: 'remote' | 'fallback'
 }
 
-/** 赞助商模型条目 — /v1/models 的 pricing/context_length 精简视图 */
-export interface SponsorModelItem {
-  id: string
-  context_length?: number | null
-  discount_rate?: number
-  input_price?: number | null
-  output_price?: number | null
-  /** 忙时折扣率 (timePricing 的 BUSY 档); 无忙闲时定价的模型为 null */
-  busy_discount_rate?: number | null
-  /** 闲时折扣率 (timePricing 的 OFF_PEAK 档) */
-  offpeak_discount_rate?: number | null
-  /** 闲时时段说明, 上游原文 (如 "00:00-09:00、12:00-14:00、18:00-00:00") */
-  offpeak_label?: string | null
-  /** 上游判定的当前时段: BUSY / OFF_PEAK */
-  current_band?: string | null
-  /** 当前时段对应的折扣率 */
-  current_discount_rate?: number | null
-}
-
 export interface SettingsState {
   mode: 'none' | 'free' | 'api_key'
   tickflow_api_key_masked: string
@@ -3623,10 +3604,6 @@ export const api = {
       body: JSON.stringify({ report_id: reportId, relpath }),
     }),
   upgradeGuardDismiss: () => request<{ ok: boolean }>('/api/upgrade-guard/dismiss-report', { method: 'POST' }),
-
-  /** 赞助商(RunningHub)模型列表(后端代理, 规避其网关按 Origin 过滤) */
-  sponsorModels: () =>
-    request<{ models: string[]; items?: SponsorModelItem[] }>('/api/settings/ai/sponsor-models'),
 
   // ===== API Token 管理 (开放层; 仅 UI 会话可达) =====
   apiTokensList: () =>

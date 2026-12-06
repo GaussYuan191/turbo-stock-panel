@@ -9,10 +9,6 @@ import { SettingsAIPanel } from './AI'
 
 const mocks = vi.hoisted(() => ({ settings: { data: {} as Partial<SettingsState> } }))
 vi.mock('@/lib/useSharedQueries', () => ({ useSettings: () => mocks.settings }))
-vi.mock('@/lib/sponsor-discount', async importOriginal => ({
-  ...await importOriginal<typeof import('@/lib/sponsor-discount')>(),
-  useSponsorModelItems: () => null,
-}))
 
 let root: Root
 let client: QueryClient
@@ -93,10 +89,10 @@ it('edits a saved OpenAI configuration under Custom without an OpenAI preset car
 
   const cards = [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
   expect(cards.some(card => card.textContent?.startsWith('OpenAI'))).toBe(false)
-  const [custom, modelflare] = cards
+  const [custom, deepseek] = cards
   expect(custom.textContent).toContain('自定义')
   expect(custom.getAttribute('aria-pressed')).toBe('true')
-  await act(async () => modelflare.click())
+  await act(async () => deepseek.click())
   await act(async () => custom.click())
 
   await click('保存配置')
@@ -110,46 +106,35 @@ it('edits a saved OpenAI configuration under Custom without an OpenAI preset car
   expect(JSON.parse(init.body)).not.toHaveProperty('api_key')
 })
 
-it('places Modelflare after Custom and tests its Chat Completions preset with its own key', async () => {
+it('excludes Modelflare and RunningHub sponsor presets and tests DeepSeek preset', async () => {
   mocks.settings.data = {
     ai_provider: 'openai_compat',
-    ai_protocol: 'responses',
-    ai_base_url: 'https://llm.runninghub.ai/v1',
-    ai_model: 'saved-model',
-    has_ai_key: true,
-    ai_configured: true,
+    ai_protocol: 'chat_completions',
+    ai_base_url: 'https://api.deepseek.com',
+    ai_model: 'deepseek-v4-pro',
+    has_ai_key: false,
+    ai_configured: false,
   }
-  const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, model: 'gpt-5.6-sol' })))
+  const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, model: 'deepseek-v4-pro' })))
   vi.stubGlobal('fetch', fetcher)
   await setup()
 
-  const [custom, modelflare, runningHub] = host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')
-  expect(custom.textContent).toContain('自定义')
-  expect(modelflare.textContent).toContain('Modelflare')
-  expect(modelflare.textContent).toContain('优惠')
-  expect(runningHub.textContent).toContain('RunningHub')
-  expect(runningHub.getAttribute('aria-pressed')).toBe('true')
-  await act(async () => modelflare.click())
+  const text = host.textContent ?? ''
+  expect(text).not.toContain('Modelflare')
+  expect(text).not.toContain('RunningHub')
+  expect(text).not.toContain('优惠')
 
-  expect(host.textContent).toContain('US$20 解锁 GPT 0.015x')
-  expect(host.textContent).toContain('US$50 解锁 Claude 0.03x')
-  expect(host.textContent).toContain('65% / 75% / 85%')
-  expect(host.querySelector('code')?.textContent).toBe('f1cc942c2f674f568106bb244f0f1ac0')
-  expect(host.textContent).toContain('每位用户限用一次')
-  expect(host.querySelector('[aria-label="获取模型列表"]')).toBeNull()
-  expect(host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')?.value).toBe('https://modelflare.dev/v1')
-  expect(host.querySelector<HTMLInputElement>('input[placeholder="gpt-5.6-sol"]')?.value).toBe('gpt-5.6-sol')
-  expect([...host.querySelectorAll('button[aria-pressed="true"]')].some(
-    button => button.textContent === 'Chat Completions',
-  )).toBe(true)
-  await click('测试')
-  await click('测试连接')
-  await click('保存配置')
-  expect(fetcher).not.toHaveBeenCalled()
+  const cards = [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
+  const deepseek = cards.find(c => c.textContent?.includes('DeepSeek'))!
+  expect(deepseek).toBeTruthy()
+  await act(async () => deepseek.click())
+
+  expect(host.querySelector<HTMLInputElement>('input[placeholder^="https://"]')?.value).toBe('https://api.deepseek.com')
+  expect(host.querySelector<HTMLInputElement>('input[placeholder="deepseek-chat"]')?.value).toBe('deepseek-v4-pro')
 
   const keyInput = host.querySelector<HTMLInputElement>('input[type="password"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keyInput, 'test-modelflare-key')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(keyInput, 'test-deepseek-key')
     keyInput.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await click('测试连接')
@@ -158,14 +143,8 @@ it('places Modelflare after Custom and tests its Chat Completions preset with it
   const [url, init] = fetcher.mock.calls[0]
   expect(url).toBe('/api/settings/ai/test')
   expect(JSON.parse(init.body)).toEqual({
-    provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://modelflare.dev/v1',
-    model: 'gpt-5.6-sol', api_key: 'test-modelflare-key',
+    provider: 'openai_compat', protocol: 'chat_completions', base_url: 'https://api.deepseek.com',
+    model: 'deepseek-v4-pro', api_key: 'test-deepseek-key',
   })
   expect(host.querySelector('[role=status]')?.textContent).toContain('连通成功')
-
-  await act(async () => runningHub.click())
-  expect(host.querySelector('[aria-label="获取模型列表"]')).not.toBeNull()
-  expect(keyInput.value).toBe('')
-  expect([...host.querySelectorAll('button')].find(button => button.textContent === '测试连接')?.disabled).toBe(false)
-  expect(fetcher).toHaveBeenCalledTimes(1)
 })
