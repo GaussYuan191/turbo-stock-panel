@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  KNOWLEDGE_GROUP_SPEC,
   RECOMMENDED_NAV_GROUPS,
   buildRecommendedNavLayout,
   dissolveNavGroup,
@@ -142,7 +143,72 @@ describe('nav layout', () => {
       { type: 'page', id: '/analysis/custom' },
       { type: 'page', id: '/company/offline' },
     ])
-    expect(RECOMMENDED_NAV_GROUPS.length).toBe(7)
+    expect(RECOMMENDED_NAV_GROUPS.length).toBe(8)
+  })
+  it('includes group:knowledge in recommended layout when knowledge routes exist and injects it before system-tools on saved grouped layouts', () => {
+    const knowledgePages = [...KNOWLEDGE_GROUP_SPEC.pages]
+    const allEntries = ['/', '/watchlist', ...knowledgePages, '/data'].map(id => ({ id, visible: true }))
+    const built = buildRecommendedNavLayout(allEntries)
+    const groupIds = built.items.filter(x => x.type === 'group').map(x => x.id)
+    expect(groupIds).toEqual(['group:knowledge', 'group:system-tools'])
+
+    const savedGrouped: NavLayout = {
+      v: 1,
+      items: [
+        { type: 'page', id: '/' },
+        { type: 'group', id: 'group:custom', label: '自定义', children: [{ type: 'page', id: '/watchlist' }] },
+        { type: 'group', id: 'group:system-tools', label: '系统与工具', children: [{ type: 'page', id: '/data' }] },
+      ],
+    }
+    const resolved = resolveNavLayout(savedGrouped, allEntries)
+    const resolvedGroups = resolved.items.filter(x => x.type === 'group').map(x => x.id)
+    expect(resolvedGroups).toEqual(['group:custom', 'group:knowledge', 'group:system-tools'])
+
+    const withDissolved: NavLayout = {
+      v: 1,
+      items: [
+        { type: 'page', id: '/' },
+        { type: 'group', id: 'group:custom', label: '自定义', children: [{ type: 'page', id: '/watchlist' }] },
+        { type: 'page', id: '/knowledge/kline' },
+      ],
+    }
+    const keptDissolved = resolveNavLayout(withDissolved, allEntries)
+    expect(keptDissolved.items.some(x => x.type === 'group' && x.id === 'group:knowledge')).toBe(false)
+
+    const savedFlat: NavLayout = { v: 1, items: [{ type: 'page', id: '/' }, { type: 'page', id: '/watchlist' }] }
+    const keptFlat = resolveNavLayout(savedFlat, allEntries)
+    expect(keptFlat.items.some(x => x.type === 'group' && x.id === 'group:knowledge')).toBe(false)
+
+    // Existing saved group:knowledge with original 5 pages automatically absorbs /knowledge/macro and /knowledge/finance before /knowledge/masters
+    const oldKnowledgeSaved: NavLayout = {
+      v: 1,
+      items: [
+        { type: 'page', id: '/' },
+        {
+          type: 'group',
+          id: 'group:knowledge',
+          label: '投研知识库',
+          children: [
+            { type: 'page', id: '/knowledge/kline' },
+            { type: 'page', id: '/knowledge/indicators' },
+            { type: 'page', id: '/knowledge/methods' },
+            { type: 'page', id: '/knowledge/strategies' },
+            { type: 'page', id: '/knowledge/masters' },
+          ],
+        },
+      ],
+    }
+    const upgraded = resolveNavLayout(oldKnowledgeSaved, allEntries)
+    const upgradedKnowledge = upgraded.items.find(x => x.type === 'group' && x.id === 'group:knowledge')
+    expect(upgradedKnowledge && upgradedKnowledge.type === 'group' ? upgradedKnowledge.children.map(c => c.id) : []).toEqual([
+      '/knowledge/kline',
+      '/knowledge/indicators',
+      '/knowledge/methods',
+      '/knowledge/strategies',
+      '/knowledge/macro',
+      '/knowledge/finance',
+      '/knowledge/masters',
+    ])
   })
   it('applies defaultGrouped only when both saved nav_layout and legacy nav_order are empty', () => {
     const sampleEntries = ['/', '/watchlist', '/screener', '/data'].map(id => ({ id, visible: true }))

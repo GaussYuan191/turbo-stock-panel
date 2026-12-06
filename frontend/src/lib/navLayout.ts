@@ -9,6 +9,20 @@ export type ResolveNavLayoutOptions = { defaultGrouped?: boolean }
 
 export const RECOMMENDED_NAV_TOP_PAGES: readonly string[] = ['/', '/watchlist']
 
+export const KNOWLEDGE_GROUP_SPEC: RecommendedNavGroupSpec = {
+  id: 'group:knowledge',
+  label: '投研知识库',
+  pages: [
+    '/knowledge/kline',
+    '/knowledge/indicators',
+    '/knowledge/methods',
+    '/knowledge/strategies',
+    '/knowledge/macro',
+    '/knowledge/finance',
+    '/knowledge/masters',
+  ],
+}
+
 export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
   {
     id: 'group:market-pulse',
@@ -40,6 +54,7 @@ export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
     label: '监控与持仓',
     pages: ['/monitor', '/research/portfolio', '/lots', '/review'],
   },
+  KNOWLEDGE_GROUP_SPEC,
   {
     id: 'group:system-tools',
     label: '系统与工具',
@@ -136,6 +151,43 @@ export function resolveNavLayout(
       if (seen.has(id)) continue
       seen.add(id)
       items.push({ type: 'page', id })
+    }
+  }
+  if (items.some(x => x.type === 'group')) {
+    const availableIds = new Set(entries.map(x => x.id))
+    const existingKnowledge = items.find(
+      (x): x is NavGroup => x.type === 'group' && x.id === KNOWLEDGE_GROUP_SPEC.id,
+    )
+    if (existingKnowledge) {
+      const missingKnowledge = KNOWLEDGE_GROUP_SPEC.pages.filter(
+        id => availableIds.has(id) && !seen.has(id),
+      )
+      if (missingKnowledge.length > 0) {
+        const mastersIdx = existingKnowledge.children.findIndex(c => c.id === '/knowledge/masters')
+        const toInsert = missingKnowledge.map(id => ({ type: 'page' as const, id }))
+        if (mastersIdx >= 0) {
+          existingKnowledge.children.splice(mastersIdx, 0, ...toInsert)
+        } else {
+          existingKnowledge.children.push(...toInsert)
+        }
+        for (const id of missingKnowledge) seen.add(id)
+      }
+    } else if (KNOWLEDGE_GROUP_SPEC.pages.every(id => !seen.has(id))) {
+      const knowledgeChildren = KNOWLEDGE_GROUP_SPEC.pages
+        .filter(id => availableIds.has(id))
+        .map(id => ({ type: 'page' as const, id }))
+      if (knowledgeChildren.length > 0) {
+        const knowledgeGroup: NavGroup = {
+          type: 'group',
+          id: KNOWLEDGE_GROUP_SPEC.id,
+          label: KNOWLEDGE_GROUP_SPEC.label,
+          children: knowledgeChildren,
+        }
+        const sysIdx = items.findIndex(x => x.type === 'group' && x.id === 'group:system-tools')
+        if (sysIdx >= 0) items.splice(sysIdx, 0, knowledgeGroup)
+        else items.push(knowledgeGroup)
+        for (const child of knowledgeChildren) seen.add(child.id)
+      }
     }
   }
   const missing = entries.filter(x => !seen.has(x.id)).sort((a, b) => compareByDefaultNav(a.id, b.id))

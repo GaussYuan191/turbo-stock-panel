@@ -206,4 +206,9 @@ export const storage = {
   dataCardVisible: kv<Record<string, boolean>>('data-card-visible'),
   /** 数据页画像卡片顺序 (卡片key 数组, 长度=卡片总数) */
   dataCardOrder: kv<string[]>('data-card-order'),
+
+  /** 投研知识库已读词条 ID 集合 */
+  knowledgeReadIds: kv<string[]>('tsp-knowledge-read'),
+  /** 投研知识库收藏词条 ID 集合 */
+  knowledgeBookmarks: kv<string[]>('tsp-knowledge-bookmarks'),
 } as const
