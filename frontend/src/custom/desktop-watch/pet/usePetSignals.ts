@@ -7,7 +7,8 @@ import type { DesktopPetSettings } from '@/lib/desktopWatchBridge'
 import { readEventCalendar } from '@/custom/event-calendar/data'
 import type { ValuedHolding } from '@/custom/research-flow/portfolioValuation'
 import type { PetSignal } from './contracts'
-import { advanceDefense, advanceHoldingDrops, gardenBreadth, gardenStockSignals, SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
+import { advanceDefense, advanceHoldingDrops, gardenBreadth, gardenIndexDivergence, gardenStockSignals,
+  SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
 import { gardenTrading, shanghaiTime, type gardenSession } from './marketSession'
 import { petSignal } from './signalHub'
 
@@ -20,6 +21,7 @@ interface GardenInputs {
   tradingDay?: boolean | null
   registered?: ReadonlySet<string>
   holdings: ValuedHolding[]
+  indexDivergence?: boolean
 }
 
 export function usePetSignals(enabled: boolean, now: number, settings: DesktopPetSettings,
@@ -84,6 +86,10 @@ export function usePetSignals(enabled: boolean, now: number, settings: DesktopPe
       (trading || (time >= '15:01' && time < '15:45'))) {
       const breadth = gardenBreadth(regime.isSuccess ? regime.data?.row : undefined, today, stamp)
       if (breadth) once(breadth)
+    }
+    if (indexEnabled && garden?.indexDivergence && settings.scope === 'group' && index.isSuccess) {
+      const divergence = gardenIndexDivergence(index.data.rows[0], garden.holdings, today, stamp)
+      if (divergence) once(divergence)
     }
 
     const edge = trading && edges.data?.includes_today && edges.data.cache_date === today &&

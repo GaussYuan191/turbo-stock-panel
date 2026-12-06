@@ -100,6 +100,15 @@ def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
                 assert transparent == 0 and opaque >= 240
         assert client.delete(f"{base}/{identifier}").status_code == 400
 
+        idle_rows = (
+            ("garden_light", "garden_generator", "garden_hats", "garden_index_gap"),
+            ("garden_shorts", "garden_receipt", "garden_chip_pot", "garden_fortune"),
+            ("garden_family", "garden_robot", "garden_flower", "garden_water"),
+            ("garden_tea", "garden_leaf", "garden_clean", "garden_nap"),
+        )
+        garden_sheets = ("garden-idle-stock-a.png", "garden-idle-stock-b.png", "garden-idle-family.png", "garden-idle-routines.png")
+        idle_sheets = garden_sheets if identifier == "tsp-garden-panda" else tuple(f"idle-actions-{part}-v1.png" for part in "abcd")
+
         if identifier == "tsp-garden-panda":
             assert skin["render_mode"] == "spritesheet"
             for sheet, slots in (
@@ -129,7 +138,7 @@ def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
             assert skin["render_mode"] == "spritesheet"
             assert set(slots) <= skin["actions"].keys()
             for filename, sheet in skin["sheets"].items():
-                if filename == "sprite.png":
+                if filename == "sprite.png" or filename in idle_sheets:
                     continue
                 result = client.get(f"{base}/{identifier}/{filename}")
                 assert result.status_code == 200
@@ -149,6 +158,22 @@ def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
                             assert low == 0 and high >= 240
                             frames.append(frame.tobytes())
                         assert len(set(frames)) >= 3
+
+        for filename, row_actions in zip(idle_sheets, idle_rows, strict=True):
+            assert skin["sheets"][filename] == {"rows": 4, "cols": 4}
+            result = client.get(f"{base}/{identifier}/{filename}")
+            assert result.status_code == 200
+            with Image.open(io.BytesIO(result.content)) as atlas:
+                assert atlas.size == (1024, 1024)
+                for row, slot in enumerate(row_actions):
+                    action = skin["actions"][slot]
+                    assert (action["sheet"], action["start"], action["frames"], action["loop"]) == (filename, row * 4, 4, False)
+                    frames = [atlas.crop((x, row * 256, x + 256, (row + 1) * 256)) for x in range(0, 1024, 256)]
+                    assert len({frame.tobytes() for frame in frames}) == 4
+                    for frame in frames:
+                        transparent, opaque = frame.getchannel("A").getextrema()
+                        assert transparent == 0 and opaque >= 240
+                        assert all(frame.getpixel(point)[3] == 0 for point in ((20, 20), (235, 20), (25, 230), (230, 230)))
 
 
 @pytest.mark.parametrize("options", [

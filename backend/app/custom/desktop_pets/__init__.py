@@ -33,7 +33,10 @@ _SLOTS = _CORE | {"rocket", "panic", "busy", "study", "poke", "drag", "cheer", "
                   "noodles", "rooftop", "catch_knife", "bicycle", "breakeven", "icu", "defend_3000", "chives",
                   "thigh_slap", "zen", "double_down", "missed_rocket", "long_wait", "forced_hold", "eat_dirt", "find_good_news",
                   "bull_ride", "count_cash", "boss_chair", "feast", "stock_god", "shopping", "rocket_rise", "seaview",
-                  "opening_watch", "broken_board"}
+                  "opening_watch", "broken_board",
+                  "garden_light", "garden_generator", "garden_hats", "garden_index_gap", "garden_shorts",
+                  "garden_receipt", "garden_chip_pot", "garden_fortune", "garden_family", "garden_robot",
+                  "garden_flower", "garden_water", "garden_tea", "garden_leaf", "garden_clean", "garden_nap"}
 _FALLBACK = {"rocket": "bullish", "panic": "bearish", "busy": "idle", "study": "idle", "poke": "cheer",
              "drag": "idle", "cheer": "bullish", "tea": "sleep", "think": "idle", "noodles": "bearish",
              "rooftop": "sleep", "catch_knife": "panic", "bicycle": "bearish", "breakeven": "cheer",

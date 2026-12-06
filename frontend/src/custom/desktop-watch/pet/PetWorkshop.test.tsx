@@ -6,7 +6,9 @@ import { expect, it, vi } from 'vitest'
 import { DESKTOP_WATCH_EVENT } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { PetWorkshop } from './PetWorkshop'
-import { CORE_ACTIONS, MEME_ACTIONS, type PetManifest } from './contracts'
+import { CORE_ACTIONS, GARDEN_ROUTINE_ACTIONS, GARDEN_STOCK_ACTIONS, MEME_ACTIONS, type PetManifest } from './contracts'
+import { GARDEN_IDLE_LABELS } from './gardenIdleActions'
+import { characterActionLabel } from './memes'
 
 it('previews the built-in yak and switches the desktop selection only on success', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -17,9 +19,12 @@ it('previews the built-in yak and switches the desktop selection only on success
     actions: Object.fromEntries(CORE_ACTIONS.map(slot => [slot, action])),
     builtin: true, id: 'tsp-bronze-yak', name: '青铜小牦牛「守线」' } satisfies PetManifest & { builtin: boolean }
   const yakWithMemes = { ...yak, actions: { ...yak.actions, opening_watch: action, broken_board: action,
-    ...Object.fromEntries(MEME_ACTIONS.map(slot => [slot, action])) } }
+    ...Object.fromEntries([...MEME_ACTIONS, ...GARDEN_ROUTINE_ACTIONS, ...GARDEN_STOCK_ACTIONS].map(slot => [slot, action])) } }
+  const tiger = { ...yakWithMemes, id: 'tsp-zhenpan-tiger', name: '盯盘虎「镇盘」' }
+  const bow = { ...yakWithMemes, id: 'tsp-bow-panda', name: '蝴蝶结熊猫' }
   const garden = { ...yak, id: 'tsp-garden-panda', name: '花园熊猫',
-    actions: { ...yak.actions, ...Object.fromEntries(MEME_ACTIONS.map(slot => [slot, action])) } }
+    actions: { ...yak.actions, ...Object.fromEntries([...MEME_ACTIONS, ...GARDEN_ROUTINE_ACTIONS, ...GARDEN_STOCK_ACTIONS]
+      .map(slot => [slot, action])) } }
   let active = garden.id
   const switchSkin = vi.fn(async (id: string) => { active = id; return true }).mockResolvedValueOnce(false)
   vi.stubGlobal('pywebview', { api: {
@@ -31,7 +36,7 @@ it('previews the built-in yak and switches the desktop selection only on success
   document.body.append(host)
   const root = createRoot(host)
   const client = new QueryClient()
-  client.setQueryData(QK.desktopPets, { items: [yakWithMemes, garden] })
+  client.setQueryData(QK.desktopPets, { items: [yakWithMemes, tiger, bow, garden] })
   const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
   const namedButton = (label: string) => [...host.querySelectorAll('button')].find(item => item.textContent === label)!
   try {
@@ -61,10 +66,35 @@ it('previews the built-in yak and switches the desktop selection only on success
       signals.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(host.querySelector('.watch-pet [data-pose="icu"]')).not.toBeNull()
+    for (const [label, slots] of [['花园日常', GARDEN_ROUTINE_ACTIONS], ['2026 A 股梗', GARDEN_STOCK_ACTIONS]] as const) {
+      act(() => namedButton(label).click())
+      for (const slot of slots) {
+        act(() => namedButton(GARDEN_IDLE_LABELS[slot]).click())
+        expect(host.querySelector(`.watch-pet [data-pose="${slot}"]`)).not.toBeNull()
+      }
+    }
+    for (const skin of [tiger, bow, yakWithMemes]) {
+      act(() => button(`试穿${skin.name}`).click())
+      for (const [label, slots] of [['日常待机', GARDEN_ROUTINE_ACTIONS], ['2026 A 股梗', GARDEN_STOCK_ACTIONS]] as const) {
+        act(() => namedButton(label).click())
+        for (const slot of slots) {
+          act(() => namedButton(characterActionLabel(skin.id, slot) ?? GARDEN_IDLE_LABELS[slot]).click())
+          expect(host.querySelector(`.watch-pet [data-pose="${slot}"]`)).not.toBeNull()
+        }
+      }
+      act(() => {
+        signals.value = 'garden.preview.index_gap'
+        signals.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(host.querySelector('.watch-pet [data-pose="garden_index_gap"]')).not.toBeNull()
+      expect(host.querySelector('.watch-pet-notice')?.textContent).toContain('上证 +0.50% · 持仓 -1.00%')
+    }
 
     act(() => button(`试穿${yak.name}`).click())
+    expect(namedButton('花园日常')).toBeUndefined()
     expect(host.textContent).toContain(`动作试穿 · ${yak.name}`)
     expect(mood.getAttribute('aria-pressed')).toBe('false')
+    act(() => namedButton('经典梗').click())
     act(() => namedButton('试播收盘大跌').click())
     expect(host.querySelector('.watch-pet-caption')?.textContent).toBe('收盘啃草')
     expect(host.querySelector('.watch-pet-notice')?.textContent).toContain('模拟收盘持仓 -4.00%')

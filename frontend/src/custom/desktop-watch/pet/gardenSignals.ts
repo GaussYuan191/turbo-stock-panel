@@ -1,7 +1,7 @@
 import type { AbnormalIntradayRow, IndexQuote, RegimeRow, WatchlistQuote } from '@/lib/api'
 import { advanceQuoteFreshness } from '@/lib/quote-freshness'
 import { fmtPct } from '@/lib/format'
-import type { ValuedHolding } from '@/custom/research-flow/portfolioValuation'
+import { portfolioAmount, summarizePortfolio, type ValuedHolding } from '@/custom/research-flow/portfolioValuation'
 import type { PetActionSlot, PetSignal } from './contracts'
 import { EXTREME_COOLDOWN, PET_PRIORITY, QUOTE_COOLDOWN } from './marketSession'
 import { petSignal } from './signalHub'
@@ -12,6 +12,30 @@ export type GardenIndexPoint = { time: number; price: number }
 export function freshGardenQuote(quote: WatchlistQuote, now: number) {
   return quote.quote_freshness.quote_ts != null &&
     advanceQuoteFreshness(quote.quote_freshness, now - quote.quote_freshness.checked_at).state === 'live'
+}
+
+export function gardenIndexDivergence(index: IndexQuote | undefined, rows: ValuedHolding[], date: string, now: number) {
+  const time = index?.timestamp
+  const price = index?.last_price ?? index?.close
+  const previous = index?.prev_close
+  if (index?.symbol !== SHANGHAI_COMPOSITE || time == null || !Number.isFinite(time) ||
+    time < now - 90_000 || time > now + 1000 || price == null || !Number.isFinite(price) ||
+    previous == null || !Number.isFinite(previous) || previous <= 0) return
+  const indexRatio = (price - previous) / previous
+  const threshold = 0.003
+  if (indexRatio < threshold || !rows.length || rows.some(row => row.holding.qty <= 0 ||
+    row.date !== date || !row.quote || !freshGardenQuote(row.quote, now))) return
+  const { dailyChange, previousValue, changeCount } = summarizePortfolio(rows, date)
+  if (changeCount !== rows.length || dailyChange == null || !Number.isFinite(dailyChange) ||
+    !Number.isFinite(previousValue) || previousValue <= 0) return
+  const holdingRatio = dailyChange / previousValue
+  if (holdingRatio > -threshold) return
+  const signal = petSignal('portfolio', `garden.index_divergence:${date}`, now, PET_PRIORITY.market,
+    'idle', 'none', 'none', '上证上涨，持仓走弱', `上证 ${fmtPct(indexRatio)} · 持仓 ${fmtPct(holdingRatio)}`,
+    { kind: 'page', path: '/research/portfolio' })
+  if (signal.decision.bubble) signal.decision.bubble.detail = `持仓当日 ${portfolioAmount(dailyChange)} 元`
+  signal.decision.sequence = ['garden_index_gap', 'garden_tea']
+  return signal
 }
 
 export function gardenStockSignals(moves: AbnormalIntradayRow[], watch: WatchlistQuote[], holdings: ValuedHolding[],

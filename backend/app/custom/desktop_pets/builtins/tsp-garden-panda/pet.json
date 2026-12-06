@@ -11,7 +11,11 @@
     "trading-memes-a.png": { "rows": 4, "cols": 4 },
     "trading-memes-b.png": { "rows": 4, "cols": 4 },
     "rally-memes-a.png": { "rows": 4, "cols": 4 },
-    "rally-memes-b.png": { "rows": 4, "cols": 4 }
+    "rally-memes-b.png": { "rows": 4, "cols": 4 },
+    "garden-idle-stock-a.png": { "rows": 4, "cols": 4 },
+    "garden-idle-stock-b.png": { "rows": 4, "cols": 4 },
+    "garden-idle-family.png": { "rows": 4, "cols": 4 },
+    "garden-idle-routines.png": { "rows": 4, "cols": 4 }
   },
   "actions": {
     "idle": { "sheet": "sprite.png", "start": 0, "frames": 1, "fps": 1, "loop": true },
@@ -43,7 +47,23 @@
     "stock_god": { "sheet": "rally-memes-b.png", "start": 0, "frames": 4, "fps": 4, "loop": false },
     "shopping": { "sheet": "rally-memes-b.png", "start": 4, "frames": 4, "fps": 4, "loop": false },
     "rocket_rise": { "sheet": "rally-memes-b.png", "start": 8, "frames": 4, "fps": 4, "loop": false },
-    "seaview": { "sheet": "rally-memes-b.png", "start": 12, "frames": 4, "fps": 3, "loop": false }
+    "seaview": { "sheet": "rally-memes-b.png", "start": 12, "frames": 4, "fps": 3, "loop": false },
+    "garden_light": { "sheet": "garden-idle-stock-a.png", "start": 0, "frames": 4, "fps": 2, "loop": false },
+    "garden_generator": { "sheet": "garden-idle-stock-a.png", "start": 4, "frames": 4, "fps": 3, "loop": false },
+    "garden_hats": { "sheet": "garden-idle-stock-a.png", "start": 8, "frames": 4, "fps": 2, "loop": false },
+    "garden_index_gap": { "sheet": "garden-idle-stock-a.png", "start": 12, "frames": 4, "fps": 2, "loop": false },
+    "garden_shorts": { "sheet": "garden-idle-stock-b.png", "start": 0, "frames": 4, "fps": 2, "loop": false },
+    "garden_receipt": { "sheet": "garden-idle-stock-b.png", "start": 4, "frames": 4, "fps": 2, "loop": false },
+    "garden_chip_pot": { "sheet": "garden-idle-stock-b.png", "start": 8, "frames": 4, "fps": 2, "loop": false },
+    "garden_fortune": { "sheet": "garden-idle-stock-b.png", "start": 12, "frames": 4, "fps": 2, "loop": false },
+    "garden_family": { "sheet": "garden-idle-family.png", "start": 0, "frames": 4, "fps": 2, "loop": false },
+    "garden_robot": { "sheet": "garden-idle-family.png", "start": 4, "frames": 4, "fps": 2, "loop": false },
+    "garden_flower": { "sheet": "garden-idle-family.png", "start": 8, "frames": 4, "fps": 2, "loop": false },
+    "garden_water": { "sheet": "garden-idle-family.png", "start": 12, "frames": 4, "fps": 2, "loop": false },
+    "garden_tea": { "sheet": "garden-idle-routines.png", "start": 0, "frames": 4, "fps": 2, "loop": false },
+    "garden_leaf": { "sheet": "garden-idle-routines.png", "start": 4, "frames": 4, "fps": 2, "loop": false },
+    "garden_clean": { "sheet": "garden-idle-routines.png", "start": 8, "frames": 4, "fps": 2, "loop": false },
+    "garden_nap": { "sheet": "garden-idle-routines.png", "start": 12, "frames": 4, "fps": 2, "loop": false }
   },
   "fallback": {}
 }

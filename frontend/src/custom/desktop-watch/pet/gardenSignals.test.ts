@@ -2,7 +2,8 @@ import { expect, it } from 'vitest'
 import type { WatchlistQuote } from '@/lib/api'
 import { DEFAULT_PET_SETTINGS } from '@/lib/desktopWatchBridge'
 import { valueHoldings } from '@/custom/research-flow/portfolioValuation'
-import { advanceDefense, advanceHoldingDrops, gardenBreadth, gardenStockSignals, SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
+import { advanceDefense, advanceHoldingDrops, gardenBreadth, gardenIndexDivergence, gardenStockSignals,
+  SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
 import { gardenSession, PET_PRIORITY } from './marketSession'
 import { PetStateMachine } from './petStateMachine'
 import { alertSignals, petSignal, quoteSignal } from './signalHub'
@@ -20,6 +21,19 @@ function quote(change: number, price = 10, stamp = now): WatchlistQuote {
     quote_freshness: { state: 'live', data_date: date, checked_at: stamp, quote_ts: stamp, max_age_ms: 90_000, message: '' },
   }
 }
+
+it('combines a fresh red upper index with a complete and negative holdings day', () => {
+  const index = { symbol: SHANGHAI_COMPOSITE, last_price: 3015, prev_close: 3000, timestamp: now }
+  const rows = valueHoldings([holding], [quote(-0.01, 9.9)])
+  const signal = gardenIndexDivergence(index, rows, date, now)
+  expect(signal?.decision.sequence).toEqual(['garden_index_gap', 'garden_tea'])
+  expect(signal?.decision.bubble?.detail).toContain('-10.00')
+  expect(gardenIndexDivergence({ ...index, timestamp: now - 90_001 }, rows, date, now)).toBeUndefined()
+  expect(gardenIndexDivergence({ ...index, last_price: 3006 }, rows, date, now)).toBeUndefined()
+  expect(gardenIndexDivergence(index, valueHoldings([holding, { ...holding, symbol: '600000.SH' }], [quote(-0.01, 9.9)]),
+    date, now)).toBeUndefined()
+  expect(gardenIndexDivergence(index, valueHoldings([holding], [quote(-0.002, 9.98)]), date, now)).toBeUndefined()
+})
 
 it('uses the Beijing trading calendar, auctions and the 15:00 closing boundary', () => {
   const cases = [

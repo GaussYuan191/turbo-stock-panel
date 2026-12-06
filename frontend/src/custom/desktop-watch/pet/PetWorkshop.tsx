@@ -3,15 +3,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { DEFAULT_PET_SETTINGS, DESKTOP_WATCH_EVENT, useDesktopBridge } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { WatchPet } from '../WatchPet'
-import { CORE_ACTIONS, MEME_ACTIONS, PET_ACTIONS, SESSION_ACTIONS, type PetActionSlot, type PetDecision, type PetManifest, type PetMood } from './contracts'
+import { CORE_ACTIONS, GARDEN_IDLE_ACTIONS, MEME_ACTIONS, PET_ACTIONS, SESSION_ACTIONS,
+  type PetActionSlot, type PetDecision, type PetManifest, type PetMood } from './contracts'
+import { GARDEN_IDLE_HINTS, GARDEN_IDLE_LABELS, hasGardenIdleAction } from './gardenIdleActions'
 import { IDLE } from './petStateMachine'
-import { characterActionLabel, MEME_GROUPS, MEME_LABELS, usesMarketMemes } from './memes'
+import { characterActionLabel, GARDEN_ROUTINE_GROUP, MEME_GROUPS, MEME_LABELS, routineGroupLabel, usesMarketMemes } from './memes'
 import { PetRenderer } from './PetRenderer'
 import { installPet, petAsset, petSkinsQuery, uninstallPet, type PetSkin } from './petApi'
 import { portfolioCloseSignal } from './portfolioSignals'
 import { CLOSE_SETTLE_MS } from './marketSession'
 import { alertSignals, quoteSignal } from './signalHub'
-import { advanceDefense, SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
+import { advanceDefense, gardenIndexDivergence, SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
 import { makeAvatar, makePetZip, prepareImage } from './workshopFiles'
 import { valueHoldings } from '@/custom/research-flow/portfolioValuation'
 
@@ -24,8 +26,11 @@ const POSE_LABELS: Record<PetActionSlot, string> = {
   busy: '忙碌', study: '研习', poke: '摸头', drag: '拖动', cheer: '庆祝', tea: '午休', think: '思考',
   opening_watch: '等待开盘', broken_board: '炸板反应',
   ...MEME_LABELS,
+  ...GARDEN_IDLE_LABELS,
 }
-const ONE_SHOTS = new Set<PetActionSlot>(['alert', 'rocket', 'panic', 'cheer', 'poke', ...MEME_ACTIONS, ...SESSION_ACTIONS])
+const ONE_SHOTS = new Set<PetActionSlot>([
+  'alert', 'rocket', 'panic', 'cheer', 'poke', ...MEME_ACTIONS, ...SESSION_ACTIONS, ...GARDEN_IDLE_ACTIONS,
+])
 const MOODS: Record<PetMood, [label: string, line: string]> = {
   surge: ['大涨放花火', '红了红了！让我先蹦两下。'],
   drop: ['急跌裹被子', '有点冷，陪我裹一会儿被子。'],
@@ -67,6 +72,7 @@ const SIGNALS: Record<string, [PetActionSlot, PetDecision['overlay']['halo'], Pe
   'ui.poke': ['poke', 'gold', 'none', '双击摸头', 'comfort'],
 }
 const MOOD_SHORTCUTS = ['quote.limit_up', 'quote.limit_down', 'alert.broken_limit', 'session.lunch_break', 'review.done', 'ui.poke']
+const INDEX_GAP_PREVIEW = 'garden.preview.index_gap'
 const MARKET_PREVIEWS = {
   'garden.preview.held_up': '持仓股涨停',
   'garden.preview.held_down': '持仓股跌停',
@@ -86,6 +92,15 @@ function previewMarketSignal(id: string) {
     return
   }
   const symbol = '600000.SH'
+  if (id === INDEX_GAP_PREVIEW) {
+    const date = '2026-12-04'
+    const stamp = Date.parse(`${date}T10:05:00+08:00`)
+    const rows = valueHoldings([{ symbol, qty: 1000, batches: 1, averageCost: 10 }], [{
+      symbol, name: null, asset_type: 'stock', price: 9.9, change_pct: -0.01, change_amount: -0.1,
+      quote_freshness: { state: 'live', data_date: date, quote_ts: stamp, checked_at: stamp, max_age_ms: 90_000, message: '' },
+    }])
+    return gardenIndexDivergence({ symbol: SHANGHAI_COMPOSITE, close: 3015, prev_close: 3000, timestamp: stamp }, rows, date, stamp)
+  }
   const watched = new Set([symbol])
   const held = id === 'garden.preview.watch_up' ? new Set<string>() : watched
   const hit = id === 'garden.preview.held_down' ? 'signal_limit_down' : id === 'alert.broken_limit'
@@ -142,6 +157,9 @@ export function PetWorkshop() {
   const availableGroups = MEME_GROUPS.map(({ label, slots }) => ({ label, slots: slots.filter(slot => previewSkin?.actions[slot]) }))
     .filter(group => group.slots.length > 0)
   const visibleGroup = availableGroups.find(group => group.label === memeGroup) ?? availableGroups[0]
+  const previewAction = decision.sequence?.[0]
+  const gardenActionHint = previewAction && hasGardenIdleAction(previewSkin, previewAction)
+    ? GARDEN_IDLE_HINTS[previewAction] : undefined
 
   useEffect(() => {
     const read = bridge?.desktop_get_pet_skin
@@ -233,7 +251,7 @@ export function PetWorkshop() {
     setSignal(id)
     setReplay(previous => previous + 1)
     if (!id) { setDecision(IDLE); return }
-    if (Object.hasOwn(MARKET_PREVIEWS, id) || (id === 'alert.broken_limit' && previewSkin?.actions.broken_board)) {
+    if (id === INDEX_GAP_PREVIEW || Object.hasOwn(MARKET_PREVIEWS, id) || (id === 'alert.broken_limit' && previewSkin?.actions.broken_board)) {
       const sample = previewMarketSignal(id)?.decision
       setDecision(sample?.bubble ? { ...sample, bubble: { ...sample.bubble, title: `模拟${sample.bubble.title}` } } : IDLE)
       return
@@ -331,18 +349,22 @@ export function PetWorkshop() {
             scale={DEFAULT_PET_SETTINGS.pet_scale} onExpand={() => simulate('')} onPoke={() => simulate('ui.poke')} onNotice={() => simulate('')} /></div>
         </div>
         <p role="status" className="min-h-10 text-sm text-secondary">{decision.sequence?.map(previewLabel).join(' → ') ||
-          (decision.mood ? MOODS[decision.mood][1] : '选个心情试播，或双击桌宠摸摸头。')}</p>
+          (decision.mood ? MOODS[decision.mood][1] : '选个心情试播，或双击桌宠摸摸头。')}
+          {gardenActionHint && <small className="block">{gardenActionHint}</small>}
+        </p>
         {visibleGroup ? <fieldset className="grid grid-cols-2 gap-2">
-          <legend className="mb-2 text-sm font-medium">股民梗动作</legend>
+          <legend className="mb-2 text-sm font-medium">桌宠动作试播</legend>
           {availableGroups.length > 1 && <div className="col-span-2 grid grid-cols-3 gap-1" role="group" aria-label="梗动作分类">
             {availableGroups.map(group => <button type="button" key={group.label} aria-pressed={visibleGroup === group}
               className={`${BUTTON} px-1 text-xs aria-pressed:border-accent aria-pressed:text-accent`}
-              onClick={() => setMemeGroup(group.label)}>{group.label}</button>)}
+              onClick={() => setMemeGroup(group.label)}>
+              {group.label === GARDEN_ROUTINE_GROUP ? routineGroupLabel(previewSkin.id) : group.label}
+            </button>)}
           </div>}
           {visibleGroup.slots.map(slot => <button type="button" key={slot} className={`${BUTTON} px-1.5 aria-pressed:border-accent aria-pressed:text-accent`}
             aria-pressed={decision.sequence?.length === 1 && decision.sequence[0] === slot}
             onClick={() => playMeme(slot)}>{previewLabel(slot)}</button>)}
-          {marketPreview && <>
+          {marketPreview && !visibleGroup.slots.some(slot => hasGardenIdleAction(previewSkin, slot)) && <>
             <button type="button" className={`${BUTTON} px-1.5 text-accent`} onClick={() => simulateClose(-1)}>试播收盘大跌</button>
             <button type="button" className={`${BUTTON} px-1.5 text-accent`} onClick={() => simulateClose(1)}>试播收盘大涨</button>
           </>}
@@ -362,6 +384,7 @@ export function PetWorkshop() {
           <option value="">待机</option>{Object.entries(SIGNALS).map(([key, [, , , label]]) => <option key={key} value={key}>{label}</option>)}
           {marketPreview && <optgroup label="股民梗触发规则">
             {Object.entries(MARKET_PREVIEWS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {previewSkin.actions.garden_index_gap && <option value={INDEX_GAP_PREVIEW}>上证上涨，持仓走弱</option>}
           </optgroup>}
         </select></label>
         <details className="text-sm"><summary>信号与动作对照</summary>

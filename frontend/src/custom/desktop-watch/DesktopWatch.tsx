@@ -16,11 +16,12 @@ import { usePortfolioValuation } from '@/custom/research-flow/portfolioValuation
 import { WatchPet } from './WatchPet'
 import { alertSignals, petSignal, quoteSignal, reviewSignal } from './pet/signalHub'
 import { IDLE, PetStateMachine } from './pet/petStateMachine'
-import type { PetDecision, PetSignal } from './pet/contracts'
+import { GARDEN_IDLE_ACTIONS, GARDEN_ROUTINE_ACTIONS, GARDEN_STOCK_ACTIONS, type PetDecision, type PetSignal } from './pet/contracts'
+import { gardenIdleSignal, GARDEN_IDLE_LABELS, hasGardenIdleAction, useGardenIdleActions } from './pet/gardenIdleActions'
 import { petAsset, petSkinsQuery } from './pet/petApi'
 import { usePetSignals } from './pet/usePetSignals'
 import { usePortfolioCloseSignal } from './pet/usePortfolioCloseSignal'
-import { actionCaption, usesMarketMemes } from './pet/memes'
+import { actionCaption, characterActionLabel, routineGroupLabel, usesMarketMemes } from './pet/memes'
 import { gardenSession, gardenTrading, PET_PRIORITY } from './pet/marketSession'
 import './desktop-watch.css'
 
@@ -241,8 +242,11 @@ export function DesktopWatch() {
   const registered = useMemo(() => lots && new Set(lots.map(lot => lot.symbol)), [lots])
   const held = useMemo(() => new Set(lots?.filter(lot => lot.qty > 0).map(lot => lot.symbol)), [lots])
   const holdings = gardenHoldings.quotes.isSuccess ? gardenHoldings.rows : undefined
-  const garden = useMemo(() => gardenSkin ? { phase, registered, tradingDay: prefs?.trading_day, holdings: holdings ?? [] } as const : undefined,
-    [gardenSkin, phase, registered, prefs?.trading_day, holdings])
+  const indexDivergence = !prefs?.expanded && !prefs?.through && !petSettings.pet_dnd &&
+    hasGardenIdleAction(selectedSkin, 'garden_index_gap')
+  const garden = useMemo(() => gardenSkin
+    ? { phase, registered, tradingDay: prefs?.trading_day, holdings: holdings ?? [], indexDivergence } as const : undefined,
+    [gardenSkin, phase, registered, prefs?.trading_day, holdings, indexDivergence])
   const connected = useTickerStream(visible && Boolean(snapshot.data) && !unauthorized, () => {
     void snapshot.refetch({ cancelRefetch: false })
   }, isPet ? (type, payload) => {
@@ -324,6 +328,8 @@ export function DesktopWatch() {
   usePortfolioCloseSignal(isPet && visible && !expanded && !prefs?.through && !unauthorized && Boolean(selectedSkin?.actions.noodles),
     prefs?.trading_day, now, petSettings, pushPet)
   const petQuoteState = isPet ? quoteSignal(quotes, petSettings, now, previousMood.current, connected, prefs?.trading_day, garden) : { baseline: IDLE }
+  useGardenIdleActions(gardenSkin && visible && Boolean(prefs?.pet) && !expanded && !prefs?.through &&
+    !unauthorized && !petSettings.pet_dnd, phase, petQuoteState.baseline.slot, selectedSkin, pushPet)
   const petDecision = machine.current.current(Date.now(), petQuoteState.baseline, petSettings.pet_dnd)
   const petExtreme = petQuoteState.event
   useEffect(() => {
@@ -462,11 +468,15 @@ export function DesktopWatch() {
     ? void run(() => bridge.watch_open_stock!(symbol)) : openMain()
 
   async function expand(enabled: boolean) {
-    if (!bridge?.watch_set_expanded) return
-    if (await run(() => bridge.watch_set_expanded!(enabled))) {
-      setPrefs(previous => previous && { ...previous, expanded: enabled })
-      if (!enabled) { setAppearance(false); setPetConfigOpen(false) }
-    }
+    if (!bridge?.watch_set_expanded || !await run(() => bridge.watch_set_expanded!(enabled))) return false
+    setPrefs(previous => previous && { ...previous, expanded: enabled })
+    if (!enabled) { setAppearance(false); setPetConfigOpen(false) }
+    return true
+  }
+
+  async function playGardenAction(slot: string) {
+    if (!hasGardenIdleAction(selectedSkin, slot) || !await expand(false)) return
+    pushPet(gardenIdleSignal(slot, Date.now(), true))
   }
 
   function toggleToolbar() {
@@ -618,6 +628,16 @@ export function DesktopWatch() {
           <label><input type="checkbox" checked={petSettings.pet_dnd} onChange={e => void savePet({ pet_dnd: e.target.checked })} /> 专注静默</label>
           <label><input type="checkbox" checked={petSettings.show_quote_pill} onChange={e => void savePet({ show_quote_pill: e.target.checked })} /> 行情胶囊</label>
           <label><input type="checkbox" checked={petSettings.market_alerts} onChange={e => void savePet({ market_alerts: e.target.checked })} /> 全市场异动</label>
+          {selectedSkin && GARDEN_IDLE_ACTIONS.some(slot => selectedSkin.actions[slot]) && <label className="col-span-2 flex items-center gap-2">
+            {selectedSkin.id === DEFAULT_PET_SETTINGS.pet_id ? '播放花园动作' : '播放待机动作'}
+            <select className="min-w-0 flex-1 rounded border border-border bg-surface" value="" onChange={e => void playGardenAction(e.target.value)}>
+              <option value="">选择一个动作</option>
+              <optgroup label={routineGroupLabel(selectedSkin.id)}>{GARDEN_ROUTINE_ACTIONS.filter(slot => selectedSkin.actions[slot])
+                .map(slot => <option key={slot} value={slot}>{characterActionLabel(selectedSkin.id, slot) ?? GARDEN_IDLE_LABELS[slot]}</option>)}</optgroup>
+              <optgroup label="2026 A 股梗">{GARDEN_STOCK_ACTIONS.filter(slot => selectedSkin.actions[slot])
+                .map(slot => <option key={slot} value={slot}>{GARDEN_IDLE_LABELS[slot]}</option>)}</optgroup>
+            </select>
+          </label>}
         </div>}
       </div>}
 

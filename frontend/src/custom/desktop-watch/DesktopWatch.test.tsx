@@ -7,7 +7,7 @@ import type { WatchlistQuoteSnapshot } from '@/lib/api'
 import { DEFAULT_PET_SETTINGS, type DesktopWatchPreferences } from '@/lib/desktopWatchBridge'
 import { QK } from '@/lib/queryKeys'
 import { DesktopWatch } from './DesktopWatch'
-import { CORE_ACTIONS, type PetManifest } from './pet/contracts'
+import { CORE_ACTIONS, GARDEN_IDLE_ACTIONS, type PetManifest } from './pet/contracts'
 
 vi.mock('@/lib/theme', () => ({ useTheme: () => 'dark' }))
 
@@ -80,7 +80,12 @@ it('pages by whole visible cards and recalculates the page size when the width c
   }
 })
 
-it('opens the pet panel and sends the selected group alert to the native stock bridge', async () => {
+it.each([
+  ['tsp-garden-panda', '扶一扶头花'],
+  ['tsp-zhenpan-tiger', '巡岗竖耳'],
+  ['tsp-bow-panda', '扶正蝴蝶结'],
+  ['tsp-bronze-yak', '轻晃金铃'],
+])('opens the pet panel and plays actions through the native bridge for %s', async (skin, firstRoutine) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   const location = window.location.href
   window.history.replaceState(null, '', '/desktop-watch?native=1&mode=pet')
@@ -91,9 +96,10 @@ it('opens the pet panel and sends the selected group alert to the native stock b
   let stream: EventTarget | undefined
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   client.setQueryData(QK.desktopPets, { items: [{
-    format: 'tick-desktop-pet', version: 1, id: DEFAULT_PET_SETTINGS.pet_id, name: '花园熊猫', render_mode: 'sticker_rig',
+    format: 'tick-desktop-pet', version: 1, id: skin, name: '测试桌宠', render_mode: 'sticker_rig',
     sheets: { 'sprite.png': { rows: 1, cols: 1 } }, fallback: {},
-    actions: Object.fromEntries(CORE_ACTIONS.map(slot => [slot, { sheet: 'sprite.png', start: 0, frames: 1, fps: 1, loop: true }])),
+    actions: Object.fromEntries([...CORE_ACTIONS, ...GARDEN_IDLE_ACTIONS]
+      .map(slot => [slot, { sheet: 'sprite.png', start: 0, frames: 1, fps: 1, loop: true }])),
   } satisfies PetManifest] })
   vi.stubGlobal('EventSource', class extends EventTarget {
     constructor() { super(); stream = this }
@@ -110,6 +116,7 @@ it('opens the pet panel and sends the selected group alert to the native stock b
       group_id: 'sample', visible: true, resident: false, tray: true, through: false, expanded: false,
       composited: true, shortcut: null, pet_edge: 'left', trading_day: false, opacity: { ball: 88, panel: 88, ticker: 92 },
       ticker_layout: { dock: 'free', columns: 6, max_columns: 20, auto_scroll: false },
+      pet: { ...DEFAULT_PET_SETTINGS, pet_id: skin },
     }),
   } })
   client.setQueryData(QK.watchlistQuotes('sample'), {
@@ -135,6 +142,19 @@ it('opens the pet panel and sends the selected group alert to the native stock b
     expect(expand).toHaveBeenCalledWith(true)
     expect(host.querySelector('[aria-label="桌宠自选行情"]')).not.toBeNull()
     expect(host.querySelector('header h1')).toBeNull()
+    const config = [...host.querySelectorAll('button')].find(button => button.textContent === '盯盘联动配置')!
+    act(() => config.click())
+    const actions = [...host.querySelectorAll('select')].find(select => select.options[0]?.text === '选择一个动作')!
+    expect([...actions.options].slice(1).map(option => option.value).sort()).toEqual([...GARDEN_IDLE_ACTIONS].sort())
+    expect(actions.options[1].text).toBe(firstRoutine)
+    await act(async () => {
+      actions.value = 'garden_family'
+      actions.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(expand).toHaveBeenLastCalledWith(false)
+    expect(host.querySelector('.watch-pet-sprite')?.getAttribute('data-pose')).toBe('garden_family')
+    expect(host.querySelector('.watch-pet-caption')?.textContent).toBe('最对不起的是家人')
+    await act(async () => host.querySelector<HTMLButtonElement>('.watch-pet-target')!.click())
     const switchMode = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === '切换悬浮球')!
     expect(switchMode.closest('header')).toBeNull()
     await act(async () => switchMode.click())

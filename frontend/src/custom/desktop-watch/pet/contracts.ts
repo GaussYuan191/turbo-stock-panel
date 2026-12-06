@@ -7,7 +7,19 @@ export const RALLY_MEMES = ['bull_ride', 'count_cash', 'boss_chair', 'feast', 's
 export const MEME_ACTIONS = [...CLASSIC_MEMES, ...TRADING_MEMES, ...RALLY_MEMES] as const
 export type MemeActionSlot = typeof MEME_ACTIONS[number]
 export const SESSION_ACTIONS = ['opening_watch', 'broken_board'] as const
-export const PET_ACTIONS = [...CORE_ACTIONS, 'rocket', 'panic', 'busy', 'study', 'poke', 'drag', 'cheer', 'tea', 'think', ...MEME_ACTIONS, ...SESSION_ACTIONS] as const
+export const GARDEN_STOCK_ACTIONS = [
+  'garden_light', 'garden_generator', 'garden_hats', 'garden_index_gap', 'garden_shorts',
+  'garden_receipt', 'garden_chip_pot', 'garden_fortune', 'garden_family', 'garden_robot',
+] as const
+export const GARDEN_ROUTINE_ACTIONS = [
+  'garden_flower', 'garden_water', 'garden_tea', 'garden_leaf', 'garden_clean', 'garden_nap',
+] as const
+export const GARDEN_IDLE_ACTIONS = [...GARDEN_STOCK_ACTIONS, ...GARDEN_ROUTINE_ACTIONS] as const
+export type GardenIdleAction = typeof GARDEN_IDLE_ACTIONS[number]
+export const PET_ACTIONS = [
+  ...CORE_ACTIONS, 'rocket', 'panic', 'busy', 'study', 'poke', 'drag', 'cheer', 'tea', 'think',
+  ...MEME_ACTIONS, ...SESSION_ACTIONS, ...GARDEN_IDLE_ACTIONS,
+] as const
 export type PetActionSlot = typeof PET_ACTIONS[number]
 export type PetMood = 'surge' | 'drop' | 'broken' | 'lunch' | 'review' | 'comfort'
 export type PetRouteTarget =

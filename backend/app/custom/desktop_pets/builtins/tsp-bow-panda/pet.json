@@ -12,7 +12,11 @@
     "watch-b-v1.png": {"rows": 4, "cols": 5},
     "rally-a-v1.png": {"rows": 4, "cols": 5},
     "rally-b-v1.png": {"rows": 4, "cols": 5},
-    "session-actions-v1.png": {"rows": 2, "cols": 5}
+    "session-actions-v1.png": {"rows": 2, "cols": 5},
+    "idle-actions-a-v1.png": {"rows": 4, "cols": 4},
+    "idle-actions-b-v1.png": {"rows": 4, "cols": 4},
+    "idle-actions-c-v1.png": {"rows": 4, "cols": 4},
+    "idle-actions-d-v1.png": {"rows": 4, "cols": 4}
   },
   "actions": {
     "idle": {"sheet": "sprite.png", "start": 0, "frames": 1, "fps": 1, "loop": true},
@@ -46,7 +50,23 @@
     "rocket_rise": {"sheet": "rally-b-v1.png", "start": 10, "frames": 5, "fps": 5, "loop": false},
     "seaview": {"sheet": "rally-b-v1.png", "start": 15, "frames": 5, "fps": 5, "loop": false},
     "opening_watch": {"sheet": "session-actions-v1.png", "start": 0, "frames": 5, "fps": 5, "loop": false},
-    "broken_board": {"sheet": "session-actions-v1.png", "start": 5, "frames": 5, "fps": 5, "loop": false}
+    "broken_board": {"sheet": "session-actions-v1.png", "start": 5, "frames": 5, "fps": 5, "loop": false},
+    "garden_light": {"sheet": "idle-actions-a-v1.png", "start": 0, "frames": 4, "fps": 2, "loop": false},
+    "garden_generator": {"sheet": "idle-actions-a-v1.png", "start": 4, "frames": 4, "fps": 3, "loop": false},
+    "garden_hats": {"sheet": "idle-actions-a-v1.png", "start": 8, "frames": 4, "fps": 2, "loop": false},
+    "garden_index_gap": {"sheet": "idle-actions-a-v1.png", "start": 12, "frames": 4, "fps": 2, "loop": false},
+    "garden_shorts": {"sheet": "idle-actions-b-v1.png", "start": 0, "frames": 4, "fps": 2, "loop": false},
+    "garden_receipt": {"sheet": "idle-actions-b-v1.png", "start": 4, "frames": 4, "fps": 2, "loop": false},
+    "garden_chip_pot": {"sheet": "idle-actions-b-v1.png", "start": 8, "frames": 4, "fps": 2, "loop": false},
+    "garden_fortune": {"sheet": "idle-actions-b-v1.png", "start": 12, "frames": 4, "fps": 2, "loop": false},
+    "garden_family": {"sheet": "idle-actions-c-v1.png", "start": 0, "frames": 4, "fps": 2, "loop": false},
+    "garden_robot": {"sheet": "idle-actions-c-v1.png", "start": 4, "frames": 4, "fps": 2, "loop": false},
+    "garden_flower": {"sheet": "idle-actions-c-v1.png", "start": 8, "frames": 4, "fps": 2, "loop": false},
+    "garden_water": {"sheet": "idle-actions-c-v1.png", "start": 12, "frames": 4, "fps": 2, "loop": false},
+    "garden_tea": {"sheet": "idle-actions-d-v1.png", "start": 0, "frames": 4, "fps": 2, "loop": false},
+    "garden_leaf": {"sheet": "idle-actions-d-v1.png", "start": 4, "frames": 4, "fps": 2, "loop": false},
+    "garden_clean": {"sheet": "idle-actions-d-v1.png", "start": 8, "frames": 4, "fps": 2, "loop": false},
+    "garden_nap": {"sheet": "idle-actions-d-v1.png", "start": 12, "frames": 4, "fps": 2, "loop": false}
   },
   "fallback": {}
 }
