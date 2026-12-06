@@ -1,13 +1,14 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Database, X } from 'lucide-react'
+import { DatePicker } from '@/components/DatePicker'
 import { StockFinancialSearch } from '@/components/financials/StockFinancialSearch'
 import { api } from '@/lib/api'
 import type { EngineJobRecord, EngineJobRequest, EngineRepositoryDailyInput } from '@/lib/engineJobTypes'
 import { cnToday, klineDateRange } from '@/lib/kline'
 import { QK } from '@/lib/queryKeys'
 import { useDataStatus } from '@/lib/useSharedQueries'
-import { Button, ErrorNotice, inputClass } from './ui'
+import { Button, ErrorNotice } from './ui'
 import { newRequestKey } from './viewModel'
 
 const EXCHANGES: Record<string, 'XSHG' | 'XSHE' | 'XBSE'> = {
@@ -143,16 +144,35 @@ export function SnapshotForm({ onCreated, onClose }: {
 
         <div>
           <div className="grid gap-2.5 min-[360px]:grid-cols-2">
-            <label className="block text-sm font-medium">
-              <span className="mb-1.5 block">开始日期</span>
-              <input type="date" required value={start} min={daily?.earliest_date ?? undefined} max={end || maxEnd}
-                className={inputClass} onChange={event => { setDates(value => ({ ...value, start: event.target.value })); submit.reset() }} />
-            </label>
-            <label className="block text-sm font-medium">
-              <span className="mb-1.5 block">结束日期</span>
-              <input type="date" required value={end} min={start || daily?.earliest_date || undefined} max={maxEnd}
-                className={inputClass} onChange={event => { setDates(value => ({ ...value, end: event.target.value })); submit.reset() }} />
-            </label>
+            <div className="block text-sm font-medium">
+              <div className="mb-1.5">开始日期</div>
+              <DatePicker
+                editable
+                required
+                ariaLabel="开始日期"
+                align="left"
+                value={start}
+                min={daily?.earliest_date ?? undefined}
+                max={end || maxEnd}
+                onChange={value => { setDates(prev => ({ ...prev, start: value })); submit.reset() }}
+                className="w-full"
+                buttonClassName="h-9 w-full bg-base text-sm"
+              />
+            </div>
+            <div className="block text-sm font-medium">
+              <div className="mb-1.5">结束日期</div>
+              <DatePicker
+                editable
+                required
+                ariaLabel="结束日期"
+                value={end}
+                min={start || daily?.earliest_date || undefined}
+                max={maxEnd}
+                onChange={value => { setDates(prev => ({ ...prev, end: value })); submit.reset() }}
+                className="w-full"
+                buttonClassName="h-9 w-full bg-base text-sm"
+              />
+            </div>
           </div>
           <p className="mt-1.5 text-xs leading-5 text-secondary">开始和结束日期均计入快照。策略需要预热时，可把开始日期选早一些。</p>
           {!hasAdjFactor && (

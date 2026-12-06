@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { CalendarClock, Pencil, Plus, ShieldAlert } from 'lucide-react'
+import { DatePicker } from '@/components/DatePicker'
 import { cnToday } from '@/lib/kline'
 import type { CriterionStatus, EntryDraft, JournalEntry, ThesisStatus, useResearchJournal } from './research-api'
 
@@ -127,10 +128,18 @@ export function ResearchJournal({ journal }: { journal: ReturnType<typeof useRes
         </label>
         <div className="grid gap-2 sm:grid-cols-2">
           {draft.kind === 'thesis' ? <>
-            <label className="block space-y-1 text-xs text-secondary">
-              <span>复核日</span><input type="date" className={INPUT} value={draft.review_by ?? ''}
-                onChange={event => change({ ...draft, review_by: event.target.value || null })} />
-            </label>
+            <div className="space-y-1 text-xs text-secondary">
+              <div>复核日</div>
+              <DatePicker
+                clearable
+                ariaLabel="复核日"
+                align="left"
+                value={draft.review_by ?? ''}
+                onChange={value => change({ ...draft, review_by: value || null })}
+                className="w-full"
+                buttonClassName="h-9 w-full bg-base text-sm"
+              />
+            </div>
             <label className="block space-y-1 text-xs text-secondary">
               <span>论点状态</span><select className={INPUT} value={draft.status}
                 onChange={event => change({ ...draft, status: event.target.value as ThesisStatus })}>
@@ -138,10 +147,18 @@ export function ResearchJournal({ journal }: { journal: ReturnType<typeof useRes
               </select>
             </label>
           </> : <>
-            <label className="block space-y-1 text-xs text-secondary">
-              <span>到期日</span><input type="date" className={INPUT} value={draft.due ?? ''}
-                onChange={event => change({ ...draft, due: event.target.value || null })} />
-            </label>
+            <div className="space-y-1 text-xs text-secondary">
+              <div>到期日</div>
+              <DatePicker
+                clearable
+                ariaLabel="到期日"
+                align="left"
+                value={draft.due ?? ''}
+                onChange={value => change({ ...draft, due: value || null })}
+                className="w-full"
+                buttonClassName="h-9 w-full bg-base text-sm"
+              />
+            </div>
             <label className="block space-y-1 text-xs text-secondary">
               <span>判据状态</span><select className={INPUT} value={draft.status}
                 onChange={event => change({ ...draft, status: event.target.value as CriterionStatus })}>

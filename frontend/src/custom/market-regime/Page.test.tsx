@@ -198,3 +198,37 @@ it.each(['loading', 'empty', 'error'] as const)('加载状态 %s 有明确反馈
     expect(panel().querySelector('[aria-label="综合分 6，满分 100"]')).not.toBeNull()
   }
 })
+
+it('支持选择截止日期联动刷新时序与状态分布, 并可一键回到最新', async () => {
+  vi.mocked(api.regimeHistory).mockImplementation(async (_start, end) => ({
+    rows: end ? rows.filter(r => r.date <= end) : rows,
+    total: end ? rows.filter(r => r.date <= end).length : rows.length,
+  }))
+  await render()
+  expect(host.querySelector('header time')?.textContent).toBe('2026-10-30')
+
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="截止交易日"]')!.click())
+  const pick = document.querySelector<HTMLButtonElement>('[data-date-picker-popup="true"] button[data-date="2026-10-27"]')!
+  await act(async () => pick.click())
+  await settle()
+
+  expect(api.regimeHistory).toHaveBeenLastCalledWith(undefined, '2026-10-27', 250)
+  expect(api.regimeStates).toHaveBeenLastCalledWith(250, '2026-10-27')
+  expect(host.querySelector('header time')?.textContent).toBe('2026-10-27')
+
+  await click('最新')
+  expect(host.querySelector('header time')?.textContent).toBe('2026-10-30')
+  expect(panel().querySelector('[aria-label="综合分 6，满分 100"]')).not.toBeNull()
+})
+
+it('检测到市场环境落后于最新日线时自动触发一次增量补算', async () => {
+  vi.mocked(api.regimeCoverage).mockResolvedValue({
+    rows: 5,
+    earliest_date: rows[0].date,
+    latest_date: '2026-10-30',
+    enriched_latest_date: '2026-11-03',
+  })
+  const recompute = vi.spyOn(api, 'regimeRecompute').mockResolvedValue({ ok: true, computed: 2 })
+  await render()
+  expect(recompute).toHaveBeenCalledExactlyOnceWith(undefined, undefined, true)
+})

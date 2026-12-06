@@ -162,9 +162,11 @@ def test_run_regime_batch_excludes_st(tmp_path, monkeypatch):
     monkeypatch.setattr(preferences, "get_sentiment_exclude_st", lambda: True)
     monkeypatch.setattr(regime_builder, "_load_index_pct", lambda *a, **k: {})
 
+    class _Store:
+        data_dir = tmp_path
+
     class _FakeRepo:
-        class store:
-            data_dir = tmp_path
+        store = _Store
 
         def get_enriched_range(self, start, end):
             return _enriched_df()
@@ -349,9 +351,11 @@ def test_detect_stale_dates_by_mtime(tmp_path):
     future = time.time() + 10
     os.utime(enriched_dir / "date=2026-01-02" / "part.parquet", (future, future))
 
+    class _Store:
+        data_dir = tmp_path
+
     class _FakeRepo:
-        class store:
-            data_dir = tmp_path
+        store = _Store
     stale = regime_builder.detect_stale_dates(tmp_path, _FakeRepo())
     assert date(2026, 1, 2) in stale
     assert date(2026, 1, 1) not in stale  # 1/1 没更新
@@ -370,9 +374,11 @@ def test_compute_incremental_missing_dates(tmp_path):
         d.mkdir(parents=True)
         (d / "part.parquet").write_bytes(b"x")
 
+    class _Store:
+        data_dir = tmp_path
+
     class _FakeRepo:
-        class store:
-            data_dir = tmp_path
+        store = _Store
         def get_enriched_range(self, *a, **k): return None  # 无缓存, 不实际算
 
     # compute_regime_incremental 会识别 1/2 缺口, 但 run_regime_batch 因无数据返回空
@@ -487,3 +493,80 @@ def test_build_regime_mask_first_formal_day_requires_warmup_predecessor(tmp_path
     )
     assert mask is not None
     assert mask.tolist() == [True, False, True]
+
+
+def test_compute_batch_handles_mixed_partition_schemas(tmp_path):
+    """不同历史分区列集合不一致(如早期缺 quote_ts)时仍可正常读取批算。"""
+    enriched_dir = tmp_path / "kline_daily_enriched"
+    p1 = enriched_dir / "date=2026-01-02"
+    p2 = enriched_dir / "date=2026-01-05"
+    p1.mkdir(parents=True)
+    p2.mkdir(parents=True)
+
+    base = {
+        "symbol": ["000001.SZ"],
+        "open": [10.0],
+        "high": [10.5],
+        "low": [9.8],
+        "close": [10.2],
+        "volume": [1000.0],
+        "amount": [10000.0],
+        "raw_close": [10.2],
+        "raw_high": [10.5],
+        "raw_low": [9.8],
+        "turnover_rate": [1.5],
+        "consecutive_limit_ups": pl.Series([0], dtype=pl.UInt32),
+        "consecutive_limit_downs": pl.Series([0], dtype=pl.UInt32),
+    }
+    pl.DataFrame({**base, "date": [date(2026, 1, 2)]}).write_parquet(p1 / "part.parquet")
+    pl.DataFrame({**base, "date": [date(2026, 1, 5)], "quote_ts": [1767571200000]}).write_parquet(
+        p2 / "part.parquet"
+    )
+
+    class _Store:
+        data_dir = tmp_path
+
+    class _FakeRepo:
+        store = _Store
+
+    df = regime_builder._compute_batch(
+        _FakeRepo(),
+        enriched_dir,
+        pl.DataFrame(),
+        pl.DataFrame(),
+        date(2026, 1, 2),
+        date(2026, 1, 5),
+        warmup_days=5,
+    )
+    assert sorted(df["date"].to_list()) == [date(2026, 1, 2), date(2026, 1, 5)]
+
+
+def test_compute_incremental_respects_since_cutoff(tmp_path, monkeypatch):
+    """传入 since 时只补算 since 及之后的缺口，不回扫更早历史。"""
+    enriched_dir = tmp_path / "kline_daily_enriched"
+    for ds in ["2025-01-02", "2026-01-05", "2026-01-06"]:
+        d = enriched_dir / f"date={ds}"
+        d.mkdir(parents=True)
+        (d / "part.parquet").write_bytes(b"x")
+    time.sleep(0.05)
+    regime_builder.upsert_regime_history(tmp_path, pl.DataFrame({
+        "date": [date(2026, 1, 5)], "state": ["range"], "score": [50],
+    }))
+
+    class _Store:
+        data_dir = tmp_path
+
+    class _FakeRepo:
+        store = _Store
+
+    seen_ranges = []
+
+    def fake_batch(repo, *, start, end):
+        seen_ranges.append((start, end))
+        return pl.DataFrame()
+
+    monkeypatch.setattr(regime_builder, "run_regime_batch", fake_batch)
+    regime_builder.compute_regime_incremental(
+        _FakeRepo(), tmp_path, today=date(2026, 1, 7), since=date(2026, 1, 5)
+    )
+    assert seen_ranges == [(date(2026, 1, 6), date(2026, 1, 6))]

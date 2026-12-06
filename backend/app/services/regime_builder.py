@@ -21,7 +21,7 @@ from pathlib import Path
 import polars as pl
 
 from app.market_time import cn_today
-from app.parquet import parquet_glob
+from app.parquet import parquet_glob, scan_enriched_parquet
 from app.services.fs_utils import atomic_write_parquet
 
 logger = logging.getLogger(__name__)
@@ -335,6 +335,22 @@ _REGIME_BATCH_DAYS_DEFAULT = 60
 _REGIME_WARMUP_DAYS_DEFAULT = 40
 
 
+def _enriched_partition_files(enriched_dir: Path, start: date, end: date) -> list[Path]:
+    """返回 [start, end] 日期范围内存在的 enriched 分区文件列表(按日期升序)。"""
+    if not enriched_dir.exists():
+        return []
+    matched: list[tuple[date, Path]] = []
+    for part in enriched_dir.glob("date=*/part.parquet"):
+        try:
+            d = date.fromisoformat(part.parent.name.replace("date=", ""))
+        except ValueError:
+            continue
+        if start <= d <= end:
+            matched.append((d, part))
+    matched.sort(key=lambda item: item[0])
+    return [part for _, part in matched]
+
+
 def _compute_batch(repo, enriched_dir, instruments, historical_shares,
                    batch_start: date, batch_end: date, warmup_days: int) -> pl.DataFrame:
     """单批: 读 [batch_start-warmup, batch_end] → 算指标 → 截断回 [batch_start, batch_end]。
@@ -345,7 +361,9 @@ def _compute_batch(repo, enriched_dir, instruments, historical_shares,
     from datetime import timedelta
     from app.indicators.pipeline import compute_indicators, compute_limit_signals
     warmup_start = batch_start - timedelta(days=warmup_days)
-    df = pl.scan_parquet(parquet_glob(enriched_dir)).filter(
+    files = _enriched_partition_files(enriched_dir, warmup_start, batch_end)
+    source = files if files else parquet_glob(enriched_dir)
+    df = scan_enriched_parquet(source).filter(
         (pl.col("date") >= warmup_start) & (pl.col("date") <= batch_end)
     ).collect()
     if df.is_empty():
@@ -677,7 +695,9 @@ def latest_phase_transition(data_dir: Path) -> tuple[str, str, str] | None:
     return prev_phase, cur_phase, str(tail["date"][-1])
 
 
-def compute_regime_incremental(repo, data_dir: Path, *, today: date | None = None) -> pl.DataFrame:
+def compute_regime_incremental(
+    repo, data_dir: Path, *, today: date | None = None, since: date | None = None,
+) -> pl.DataFrame:
     """增量计算 regime(供 daily_pipeline / 启动补算调用)。
 
     双检测: 1) 缺口(enriched 有但 regime 没有) 2) stale(enriched 被覆写)。
@@ -689,10 +709,13 @@ def compute_regime_incremental(repo, data_dir: Path, *, today: date | None = Non
     # 缺口: enriched 有哪些天, regime 缺哪些
     enriched_dates = enriched_date_set(repo)
     existing_dates = set(existing["date"].to_list()) if not existing.is_empty() else set()
-    missing = sorted(d for d in enriched_dates if d not in existing_dates and d <= today)
+    missing = sorted(
+        d for d in enriched_dates
+        if d not in existing_dates and d <= today and (since is None or d >= since)
+    )
 
     # stale: enriched 覆写过
-    stale = detect_stale_dates(data_dir, repo)
+    stale = [d for d in detect_stale_dates(data_dir, repo) if since is None or d >= since]
 
     to_compute = sorted(set(missing) | set(stale))
     if not to_compute:

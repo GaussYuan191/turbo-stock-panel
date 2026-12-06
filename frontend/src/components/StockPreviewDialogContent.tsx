@@ -10,6 +10,7 @@ import { cnSignal } from '@/lib/signals'
 import { useCustomSignalNames } from '@/lib/useCustomSignalNames'
 import { fmtPct, cnDateFromUtc, fmtAssetPrice } from '@/lib/format'
 import { StockPanel } from '@/components/StockPanel'
+import { DatePicker } from '@/components/DatePicker'
 import { StockInfoBarCustomizer } from '@/components/StockInfoBarCustomizer'
 import { StockPreviewSettingsDialog } from '@/components/StockPreviewSettingsDialog'
 import { NavPager, NavWrapToast } from '@/components/NavPager'
@@ -54,7 +55,6 @@ export interface Props {
 // ===== 板块标识（与 Screener 列表一致）=====
 
 const DEFAULT_DAILY_VISIBLE_BARS = 60
-const DATE_INPUT = 'rounded-btn border border-border bg-base px-2 py-1 font-mono text-secondary focus:border-accent focus:outline-none'
 
 const CHART_TABS = [
   ...KLINE_PERIODS.map(([key, label]) => ({ key, label, icon: key === 'daily' ? LineChart : null })),
@@ -443,11 +443,28 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
                     setDraftRange(undefined)
                   }}>
                   <span className="text-muted">K 线日期</span>
-                  <input type="date" required aria-label="K 线开始日期" max={draft.end || today} value={draft.start}
-                    className={DATE_INPUT} onChange={event => setDraftRange({ ...draft, start: event.target.value })} />
+                  <DatePicker
+                    editable
+                    required
+                    ariaLabel="K 线开始日期"
+                    align="left"
+                    max={draft.end || today}
+                    value={draft.start}
+                    onChange={start => setDraftRange({ ...draft, start })}
+                    buttonClassName="h-7 w-32 bg-base text-xs"
+                  />
                   <span className="text-muted">至</span>
-                  <input type="date" required aria-label="K 线结束日期" min={draft.start || undefined} max={today} value={draft.end}
-                    className={DATE_INPUT} onChange={event => setDraftRange({ ...draft, end: event.target.value })} />
+                  <DatePicker
+                    editable
+                    required
+                    ariaLabel="K 线结束日期"
+                    align="left"
+                    min={draft.start || undefined}
+                    max={today}
+                    value={draft.end}
+                    onChange={end => setDraftRange({ ...draft, end })}
+                    buttonClassName="h-7 w-32 bg-base text-xs"
+                  />
                   <button type="submit" disabled={!canApplyRange}
                     className="rounded-btn border border-accent/30 px-2 py-1 text-accent disabled:opacity-40">应用</button>
                   <button type="button" className="rounded-btn px-2 py-1 text-muted hover:bg-elevated hover:text-foreground"

@@ -3,6 +3,7 @@ import { motion } from 'framer-motion'
 import { useQueryClient } from '@tanstack/react-query'
 import { Loader2, Search, Check, Clock, Zap, Settings2, AlertCircle, CheckCircle2, Calendar, History, Layers, X, Database } from 'lucide-react'
 import { api, type ExtDataBackfillResult, type ExtDataConfig, type ExtPullAuth } from '@/lib/api'
+import { DatePicker } from '@/components/DatePicker'
 import { toast } from '@/components/Toast'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 import { invalidateExtDataQueries } from '@/lib/ext-data-cache'
@@ -991,14 +992,23 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
               </SectionHead>
               <div className="rounded-xl border border-border/60 bg-elevated/20 p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
-                  <input
-                    type="date" value={bfStart} onChange={e => setBfStart(e.target.value)}
-                    className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-base px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-accent/25"
+                  <DatePicker
+                    ariaLabel="回补开始日期"
+                    align="left"
+                    value={bfStart}
+                    max={bfEnd || undefined}
+                    onChange={setBfStart}
+                    className="flex-1 min-w-0"
+                    buttonClassName="h-9 w-full bg-base font-mono"
                   />
                   <span className="text-xs text-muted shrink-0">至</span>
-                  <input
-                    type="date" value={bfEnd} onChange={e => setBfEnd(e.target.value)}
-                    className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-base px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-accent/25"
+                  <DatePicker
+                    ariaLabel="回补结束日期"
+                    value={bfEnd}
+                    min={bfStart || undefined}
+                    onChange={setBfEnd}
+                    className="flex-1 min-w-0"
+                    buttonClassName="h-9 w-full bg-base font-mono"
                   />
                   <button
                     onClick={handleBackfill}

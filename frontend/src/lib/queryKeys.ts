@@ -246,7 +246,7 @@ export const QK = {
   // 失效用裸前缀: 前缀匹配所有历史查询变体 (regimeHistory() 带哨兵值匹配不到任何键)
   regimeHistoryPrefix:  ['regime-history'] as const,
   regimeLatest:         ['regime-latest'] as const,
-  regimeStates:         (days: number) => ['regime-states', days] as const,
+  regimeStates:         (days: number, end?: string) => end ? ['regime-states', days, end] as const : ['regime-states', days] as const,
   regimeCoverage:       ['regime-coverage'] as const,
   regimePhases:         (start?: string, end?: string) => ['regime-phases', start ?? '', end ?? ''] as const,
   regimeMainline:       (kind: string, start?: string, end?: string) => ['regime-mainline', kind, start ?? '', end ?? ''] as const,

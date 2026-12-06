@@ -5,9 +5,8 @@ import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cnToday } from '@/lib/kline'
 import { MissingCapChip } from '@/lib/capability-labels'
+import { DatePicker } from '@/components/DatePicker'
 import { MinuteGapPanel } from '@/components/data/MinuteGapPanel'
-
-const DATE_INPUT_CLASS = 'mt-1.5 min-h-11 w-full min-w-0 rounded-btn border border-border bg-base px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50'
 
 // hasCap: 分钟K能力当前是否可用 (路由矩阵判定, 生效源含插件/自定义源)
 export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: boolean; onJobStart?: (jobId: string) => void; onClose?: () => void }) {
@@ -254,13 +253,22 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
               onChange={event => { setReloadCodes(event.target.value); reload.reset() }}
               className="mt-1.5 min-h-11 w-full min-w-0 rounded-btn border border-border bg-base px-3 font-mono text-sm text-foreground placeholder:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50" />
           </label>
-          <label className="block min-w-0 text-xs text-secondary">
-            交易日
-            <input ref={reloadDateRef} type="date" required max={today} value={reloadDate}
+          <div className="block min-w-0 text-xs text-secondary">
+            <div>交易日</div>
+            <DatePicker
+              editable
+              inputRef={reloadDateRef}
+              name="reload_date"
+              ariaLabel="交易日"
+              required
+              max={today}
+              value={reloadDate}
               disabled={!hasMinuteCap || reload.isPending}
-              onChange={event => { setReloadDate(event.target.value); reload.reset() }}
-              className={DATE_INPUT_CLASS} />
-          </label>
+              onChange={value => { setReloadDate(value); reload.reset() }}
+              className="mt-1.5 w-full"
+              buttonClassName="min-h-11 w-full bg-base text-sm"
+            />
+          </div>
           <button type="submit" disabled={!canReload}
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded-btn border border-accent/30 bg-accent/5 px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-40">
             {reload.isPending ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-accent" /> : <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 text-accent" />}
@@ -318,21 +326,40 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
             <p className="text-xs leading-relaxed text-secondary">按全市场分钟同步标的池分段拉取，包含起止两天。可选同一天。</p>
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-            <label className="block min-w-0 text-xs text-secondary">
-              开始日期
-              <input type="date" name="start_date" required max={today} value={rangeStart}
+            <div className="block min-w-0 text-xs text-secondary">
+              <div>开始日期</div>
+              <DatePicker
+                editable
+                name="start_date"
+                ariaLabel="开始日期"
+                align="left"
+                required
+                max={today}
+                value={rangeStart}
                 disabled={!hasMinuteCap || rangeFetch.isPending}
-                onChange={event => { setRangeStart(event.target.value); rangeFetch.reset() }}
-                className={DATE_INPUT_CLASS} />
-            </label>
-            <label className="block min-w-0 text-xs text-secondary">
-              结束日期
-              <input type="date" name="end_date" required min={rangeStart || undefined} max={today} value={rangeEnd}
+                onChange={value => { setRangeStart(value); rangeFetch.reset() }}
+                className="mt-1.5 w-full"
+                buttonClassName="min-h-11 w-full bg-base text-sm"
+              />
+            </div>
+            <div className="block min-w-0 text-xs text-secondary">
+              <div>结束日期</div>
+              <DatePicker
+                editable
+                name="end_date"
+                ariaLabel="结束日期"
+                required
+                min={rangeStart || undefined}
+                max={today}
+                value={rangeEnd}
                 disabled={!hasMinuteCap || rangeFetch.isPending}
-                aria-invalid={!!rangeError} aria-describedby={rangeError ? `${tabId}-range-error` : undefined}
-                onChange={event => { setRangeEnd(event.target.value); rangeFetch.reset() }}
-                className={DATE_INPUT_CLASS} />
-            </label>
+                ariaInvalid={!!rangeError}
+                ariaDescribedBy={rangeError ? `${tabId}-range-error` : undefined}
+                onChange={value => { setRangeEnd(value); rangeFetch.reset() }}
+                className="mt-1.5 w-full"
+                buttonClassName="min-h-11 w-full bg-base text-sm"
+              />
+            </div>
             <button type="submit" disabled={!canFetchRange}
               className="col-span-2 inline-flex min-h-11 items-center justify-center gap-2 rounded-btn border border-accent/30 bg-accent/5 px-4 text-xs font-medium text-foreground transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-40 sm:col-span-1">
               {rangeFetch.isPending ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-accent" /> : <Download aria-hidden="true" className="h-3.5 w-3.5 text-accent" />}

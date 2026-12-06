@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { DatePicker } from '@/components/DatePicker'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import type { EngineJobPreview, EngineScheduleRecord, EngineScheduleRequest } from '@/lib/engineJobTypes'
@@ -75,8 +76,36 @@ export function ScheduleForm({ preview, onSaved, onCancel }: {
           <input className={inputClass} required name="calendar_version" value={version} onChange={e => setVersion(e.target.value)} placeholder={presets.isPending ? '正在读取已安装日历…' : '输入已安装的日历版本'} />}</label>
         {presets.error && <div className="sm:col-span-2"><ErrorNotice error={presets.error}><Button onClick={() => void presets.refetch()}>重新读取日历</Button></ErrorNotice></div>}
         {selected && <p className="text-sm text-secondary sm:col-span-2">日历覆盖年份 · {selected.venues[venue]?.join('、')}</p>}
-        <label className="space-y-1 text-sm"><span>起始交易日期</span><input type="date" required className={inputClass} name="start_date" value={start} onChange={e => setStart(e.target.value)} /></label>
-        <label className="space-y-1 text-sm"><span>结束交易日期</span><input type="date" required min={start || undefined} className={inputClass} name="end_date" value={end} onChange={e => setEnd(e.target.value)} /></label>
+        <div className="space-y-1 text-sm">
+          <span>起始交易日期</span>
+          <DatePicker
+            editable
+            required
+            name="start_date"
+            ariaLabel="起始交易日期"
+            align="left"
+            value={start}
+            max={end || undefined}
+            onChange={setStart}
+            className="w-full"
+            buttonClassName="h-9 w-full bg-base text-sm"
+          />
+        </div>
+        <div className="space-y-1 text-sm">
+          <span>结束交易日期</span>
+          <DatePicker
+            editable
+            required
+            name="end_date"
+            ariaLabel="结束交易日期"
+            align="left"
+            value={end}
+            min={start || undefined}
+            onChange={setEnd}
+            className="w-full"
+            buttonClassName="h-9 w-full bg-base text-sm"
+          />
+        </div>
         <label className="space-y-1 text-sm"><span>派发基准</span><select className={inputClass} name="anchor" value={anchor} onChange={e => setAnchor(e.target.value as typeof anchor)}>
           <option value="open">连续交易开盘</option><option value="close">收盘</option>
         </select></label>

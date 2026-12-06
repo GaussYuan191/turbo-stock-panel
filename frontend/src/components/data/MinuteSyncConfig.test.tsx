@@ -109,7 +109,7 @@ it('按日重拉支持体检未列出的日期，提交精确日期和去重后�
   await render()
   const form = host.querySelector('form')!
   const codes = form.querySelector<HTMLInputElement>('input[type="text"]')!
-  const day = form.querySelector<HTMLInputElement>('input[type="date"]')!
+  const day = form.querySelector<HTMLInputElement>('input[name="reload_date"]')!
   const start = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
   expect(start.disabled).toBe(true)
   await fill(codes, '600000.sh，510300.SH 600000.SH')
@@ -133,7 +133,7 @@ it('体检行带入重拉范围，等待任务期间防重复，失败时保留�
   const form = host.querySelector('form')!
   expect(form.closest<HTMLElement>('[role="tabpanel"]')?.hidden).toBe(false)
   const codes = form.querySelector<HTMLInputElement>('input[type="text"]')!
-  const day = form.querySelector<HTMLInputElement>('input[type="date"]')!
+  const day = form.querySelector<HTMLInputElement>('input[name="reload_date"]')!
   expect(codes.value).toBe(rows[0].symbol)
   expect(day.value).toBe(rows[0].date)
   expect(api.reloadMinuteDay).not.toHaveBeenCalled()

@@ -22,8 +22,9 @@ from pathlib import Path
 import polars as pl
 
 from app.market_time import cn_today
-from app.parquet import parquet_glob
+from app.parquet import parquet_glob, scan_enriched_parquet
 from app.services.fs_utils import atomic_write_parquet
+from app.services.regime_builder import _enriched_partition_files, enriched_date_set
 from app.services.rps_rotation import _load_concept_map_df
 
 logger = logging.getLogger(__name__)
@@ -162,8 +163,9 @@ def compute_mainline_range(repo, data_dir: Path, start: date, end: date,
         if map_df.is_empty():
             return pl.DataFrame()
 
+    files = _enriched_partition_files(enriched_dir, start, end)
     limit_rows = (
-        pl.scan_parquet(parquet_glob(enriched_dir))
+        scan_enriched_parquet(files if files else parquet_glob(enriched_dir))
         .select(["date", "symbol", "consecutive_limit_ups", "amount"])
         .filter(
             (pl.col("date") >= start) & (pl.col("date") <= end)
@@ -288,16 +290,20 @@ def upsert_mainline_history(data_dir: Path, new_rows: pl.DataFrame) -> None:
     atomic_write_parquet(combined, p)
 
 
-def compute_mainline_incremental(repo, data_dir: Path, *, today: date | None = None,
-                                 kind: str = "concept") -> pl.DataFrame:
+def compute_mainline_incremental(
+    repo, data_dir: Path, *, today: date | None = None,
+    kind: str = "concept", since: date | None = None,
+) -> pl.DataFrame:
     """增量补算主线(供 daily_pipeline / 手动触发): 补 enriched 已有而主线缺失的日。"""
     today = today or cn_today()
-    from app.services.regime_builder import enriched_date_set
 
     enriched_dates = enriched_date_set(repo)
     existing = load_mainline_history(data_dir, kind)
     existing_dates = set(existing["date"].to_list()) if not existing.is_empty() else set()
-    missing = sorted(d for d in enriched_dates if d not in existing_dates and d <= today)
+    missing = sorted(
+        d for d in enriched_dates
+        if d not in existing_dates and d <= today and (since is None or d >= since)
+    )
     if not missing:
         return pl.DataFrame()
     logger.info("mainline incremental(%s): compute %d days", kind, len(missing))

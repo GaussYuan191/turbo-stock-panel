@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
+import { DatePicker } from '@/components/DatePicker'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api, type LimitLadderResult } from '@/lib/api'
@@ -57,11 +58,17 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
     <PageHeader title={monitor ? '涨停板监控' : '连板龙头'} subtitle={monitor ? '查看首板、连板、炸板和封单证据' : '二板及以上梯队 · 比较换手与题材竞争'}
       right={<Link to="/limit-ladder" className="shrink-0 rounded-btn border border-border px-3 py-2 text-sm text-accent">查看完整涨停梯队</Link>} />
     <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3 text-sm">
-      <label className="inline-flex items-center gap-2">交易日
-        <input type="date" aria-label="连板交易日" max={cnToday()} value={date} onChange={event => {
-          setDate(event.target.value); setHeight(null); setTheme('')
-        }} className="h-9 rounded-input border border-border bg-surface px-2" />
-      </label>
+      <div className="inline-flex items-center gap-2">
+        <span>交易日</span>
+        <DatePicker
+          value={date || actual}
+          onChange={v => { setDate(v); setHeight(null); setTheme('') }}
+          max={cnToday()}
+          ariaLabel="连板交易日"
+          align="left"
+          buttonClassName="h-9 text-sm"
+        />
+      </div>
       <button type="button" onClick={() => { setDate(''); setHeight(null); setTheme('') }}
         className="rounded-btn border border-border px-2.5 py-1.5">最新</button>
       <select aria-label="板态" value={status} onChange={event => { setStatus(event.target.value); setHeight(null) }}

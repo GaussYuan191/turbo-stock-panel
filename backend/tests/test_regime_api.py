@@ -1,0 +1,139 @@
+"""市场环境 API 测试：截止日期截断、状态分布、覆盖信息与增量补算。"""
+from __future__ import annotations
+
+from datetime import date
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.regime import invalidate_regime_cache, router
+from app.services import regime_builder
+
+
+def _make_app(tmp_path) -> FastAPI:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    return app
+
+
+def _seed_regime(tmp_path, dates: list[str]) -> None:
+    rows = []
+    for i, d in enumerate(dates):
+        rows.append({
+            "date": date.fromisoformat(d),
+            "state": "strong" if i % 2 == 0 else "weak",
+            "score": 80 if i % 2 == 0 else 20,
+            "limit_up": 50,
+            "limit_down": 5,
+            "broken_limit": 10,
+            "max_consecutive": 4,
+            "seal_rate": 0.75,
+            "up_count": 3000,
+            "down_count": 1500,
+            "up_ratio": 0.65,
+            "index_pct": 0.01,
+            "above_ma20_pct": 0.55,
+            "total_amount": 100000.0,
+            "avg_turnover": 0.03,
+            "profit_score": 70.0,
+            "speculation_score": 65.0,
+            "resilience_score": 80.0,
+            "trend_score": 75.0,
+        })
+    regime_builder.upsert_regime_history(tmp_path, pl.DataFrame(rows))
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    invalidate_regime_cache()
+    yield
+    invalidate_regime_cache()
+
+
+def test_history_end_and_limit_returns_trailing_rows(tmp_path):
+    _seed_regime(tmp_path, ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-12-01"])
+    with TestClient(_make_app(tmp_path)) as client:
+        resp = client.get("/api/regime/history", params={"end": "2026-11-27", "limit": 2})
+        assert resp.status_code == 200
+        assert [r["date"] for r in resp.json()["rows"]] == ["2026-11-26", "2026-11-27"]
+
+        all_resp = client.get("/api/regime/history", params={"start": "2026-11-24", "end": "2026-11-27", "limit": 2})
+        assert all_resp.status_code == 200
+        assert [r["date"] for r in all_resp.json()["rows"]] == [
+            "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27",
+        ]
+
+
+def test_states_filters_by_end_date(tmp_path):
+    _seed_regime(tmp_path, ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"])
+    with TestClient(_make_app(tmp_path)) as client:
+        resp = client.get("/api/regime/states", params={"days": 2, "end": "2026-11-26"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["days"] == 2
+        assert sum(item["count"] for item in body["distribution"]) == 2
+
+
+def test_coverage_exposes_enriched_latest_date(tmp_path):
+    _seed_regime(tmp_path, ["2026-11-26", "2026-11-27"])
+    enriched_day = tmp_path / "kline_daily_enriched" / "date=2026-12-04"
+    enriched_day.mkdir(parents=True)
+    pl.DataFrame({"symbol": ["000001.SZ"]}).write_parquet(enriched_day / "part.parquet")
+
+    with TestClient(_make_app(tmp_path)) as client:
+        resp = client.get("/api/regime/coverage")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "rows": 2,
+            "earliest_date": "2026-11-26",
+            "latest_date": "2026-11-27",
+            "enriched_latest_date": "2026-12-04",
+        }
+
+
+def test_recompute_incremental_fills_missing_dates_and_invalidates_cache(tmp_path, monkeypatch):
+    _seed_regime(tmp_path, ["2026-11-26"])
+
+    def fake_incremental(repo, data_dir, *, today=None, since=None):
+        added = pl.DataFrame([{
+            "date": date(2026, 11, 27),
+            "state": "strong",
+            "score": 82,
+            "limit_up": 60,
+            "limit_down": 3,
+            "broken_limit": 8,
+            "max_consecutive": 5,
+            "seal_rate": 0.8,
+            "up_count": 3200,
+            "down_count": 1200,
+            "up_ratio": 0.72,
+            "index_pct": 0.015,
+            "above_ma20_pct": 0.6,
+            "total_amount": 120000.0,
+            "avg_turnover": 0.035,
+            "profit_score": 78.0,
+            "speculation_score": 72.0,
+            "resilience_score": 85.0,
+            "trend_score": 80.0,
+        }])
+        regime_builder.upsert_regime_history(data_dir, added)
+        return added
+
+    monkeypatch.setattr(regime_builder, "compute_regime_incremental", fake_incremental)
+    from app.services import market_mainline
+    monkeypatch.setattr(market_mainline, "compute_mainline_incremental", lambda *a, **kw: pl.DataFrame())
+
+    with TestClient(_make_app(tmp_path)) as client:
+        before = client.get("/api/regime/history").json()
+        assert [r["date"] for r in before["rows"]] == ["2026-11-26"]
+
+        rec = client.post("/api/regime/recompute", params={"incremental": "true"})
+        assert rec.status_code == 200
+        assert rec.json()["computed"] == 1
+
+        after = client.get("/api/regime/history").json()
+        assert [r["date"] for r in after["rows"]] == ["2026-11-26", "2026-11-27"]

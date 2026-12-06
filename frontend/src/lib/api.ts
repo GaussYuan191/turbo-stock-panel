@@ -724,6 +724,7 @@ export interface RegimeCoverage {
   rows: number
   earliest_date: string | null
   latest_date: string | null
+  enriched_latest_date?: string | null
 }
 
 // ── 市场阶段(情绪周期) 与 主线 ──
@@ -4169,12 +4170,17 @@ export const api = {
     return request<RegimeHistory>(`/api/regime/history${qs ? `?${qs}` : ''}`)
   },
   regimeLatest: () => request<{ row: RegimeRow | null }>('/api/regime/latest'),
-  regimeStates: (days = 60) => request<RegimeStates>(`/api/regime/states?days=${days}`),
+  regimeStates: (days = 60, end?: string) => {
+    const params = new URLSearchParams({ days: String(days) })
+    if (end) params.set('end', end)
+    return request<RegimeStates>(`/api/regime/states?${params.toString()}`)
+  },
   regimeCoverage: () => request<RegimeCoverage>('/api/regime/coverage'),
-  regimeRecompute: (start?: string, end?: string) => {
+  regimeRecompute: (start?: string, end?: string, incremental?: boolean) => {
     const params = new URLSearchParams()
     if (start) params.set('start', start)
     if (end) params.set('end', end)
+    if (incremental) params.set('incremental', 'true')
     const qs = params.toString()
     // 补算需扫 enriched 全市场数据, 大区间耗时超过默认超时, 放宽到 5 分钟
     return request<{ ok: boolean; computed: number; phase_days?: number; mainline_rows?: number }>(`/api/regime/recompute${qs ? `?${qs}` : ''}`, { method: 'POST', timeoutMs: 300_000 })

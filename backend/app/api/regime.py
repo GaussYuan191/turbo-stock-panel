@@ -73,9 +73,9 @@ def regime_history(
             df = df.filter(pl_col_date(df, ">=", start))
         if end:
             df = df.filter(pl_col_date(df, "<=", end))
-        # limit 仅在"最近 N 天"模式(未传 start/end)生效;
-        # 日期范围模式(传了 start/end, 如"全部")应返回完整范围, 不截断。
-        if start is None and end is None:
+        # limit 仅在未指定 start 时生效("最近 N 天"或"截至某日最近 N 天");
+        # 显式传入 start(如"全部")时返回完整范围, 不截断。
+        if start is None:
             df = df.sort("date", descending=True).head(limit)
         df = df.sort("date")
         rows = _df_to_records(df)
@@ -110,9 +110,14 @@ def regime_latest(request: Request):
 def regime_states(
     request: Request,
     days: int = Query(60, ge=1, le=1000),
+    end: date | None = None,
 ):
     """状态分布统计(各状态天数/占比)。"""
     df = regime_builder.load_regime_history(_data_dir(request))
+    if df.is_empty():
+        return {"distribution": [], "days": 0}
+    if end:
+        df = df.filter(pl_col_date(df, "<=", end))
     if df.is_empty():
         return {"distribution": [], "days": 0}
     df = df.sort("date", descending=True).head(days)
@@ -133,13 +138,23 @@ def regime_states(
 @router.get("/coverage")
 def regime_coverage(request: Request):
     """regime 数据覆盖元信息(供数据画像)。"""
-    return regime_builder.get_regime_coverage(_data_dir(request))
+    info = dict(regime_builder.get_regime_coverage(_data_dir(request)))
+    repo = getattr(request.app.state, "repo", None)
+    enriched_dates = regime_builder.enriched_date_set(repo) if repo is not None else set()
+    info["enriched_latest_date"] = max(enriched_dates).isoformat() if enriched_dates else None
+    return info
 
 
 @router.post("/recompute")
-def regime_recompute(request: Request, start: date | None = None, end: date | None = None):
-    """手动触发重算(全量或指定区间)。管理员操作。
+def regime_recompute(
+    request: Request,
+    start: date | None = None,
+    end: date | None = None,
+    incremental: bool = False,
+):
+    """手动触发重算(全量、增量或指定区间)。管理员操作。
 
+    - incremental=True 且不传 start: 仅补算缺失/过期交易日，速度快。
     - 不传 start: 强制全量重算(enriched 最早日 ~ 今天), 覆盖所有已有行。
       与 daily_pipeline 的增量补差(compute_regime_incremental)不同 —— 此接口面向
       人工「我要重新算一遍」的预期, 必须真正重算而非增量补缺口。
@@ -149,6 +164,29 @@ def regime_recompute(request: Request, start: date | None = None, end: date | No
     """
     repo = request.app.state.repo
     data_dir = _data_dir(request)
+    if incremental and start is None:
+        cov = regime_builder.get_regime_coverage(data_dir)
+        since = date.fromisoformat(cov["earliest_date"]) if cov.get("earliest_date") else None
+        new_rows = regime_builder.compute_regime_incremental(
+            repo, data_dir, today=end or cn_today(), since=since
+        )
+        from app.services import market_mainline
+
+        mainline_rows = 0
+        for kind in ("concept", "industry"):
+            rows = market_mainline.compute_mainline_incremental(
+                repo, data_dir, kind=kind, since=since
+            )
+            if not rows.is_empty():
+                mainline_rows += rows.height
+        invalidate_regime_cache()
+        computed = new_rows.height if not new_rows.is_empty() else 0
+        return {
+            "ok": True,
+            "computed": computed,
+            "phase_days": computed,
+            "mainline_rows": mainline_rows,
+        }
     end = end or cn_today()
     if start is None:
         # 全量: 从 enriched 最早日强制重算到今天

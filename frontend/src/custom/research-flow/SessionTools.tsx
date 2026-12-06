@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import * as echarts from 'echarts'
+import { DatePicker } from '@/components/DatePicker'
 import { cnToday } from '@/lib/kline'
 
 export const actionClass = 'rounded-btn border border-border px-3 py-1.5 text-sm disabled:opacity-50'
@@ -20,10 +21,18 @@ export function SessionTools({ date, onDate, actual, dates = [], busy, onRefresh
   const previous = dates.filter(day => current != null && day < current).at(-1)
   const next = dates.find(day => current != null && day > current)
   return <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3 text-sm">
-    <label className="flex items-center gap-2">交易日
-      <input type="date" aria-label="交易日" value={date || actual || ''} max={cnToday()}
-        onChange={event => onDate(event.target.value)} className={inputClass} />
-    </label>
+    <div className="flex items-center gap-2">
+      <span>交易日</span>
+      <DatePicker
+        value={date || actual || ''}
+        onChange={onDate}
+        max={cnToday()}
+        availableDates={dates}
+        ariaLabel="交易日"
+        align="left"
+        buttonClassName="h-9 text-sm"
+      />
+    </div>
     {dates.length > 0 && <>
       <button type="button" className={actionClass} disabled={!previous} onClick={() => previous && onDate(previous)}>上一可用日</button>
       <button type="button" className={actionClass} disabled={!next} onClick={() => next && onDate(next)}>下一可用日</button>

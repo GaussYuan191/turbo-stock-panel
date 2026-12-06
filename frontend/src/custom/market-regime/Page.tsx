@@ -20,7 +20,9 @@ import {
   MARKET_PHASE_LABELS, MARKET_PHASE_COLORS, MARKET_PHASE_ORDER,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { cnToday } from '@/lib/kline'
 import { useChartTheme, useTheme } from '@/lib/theme'
+import { DatePicker } from '@/components/DatePicker'
 import { toast } from '@/components/Toast'
 import { Modal } from '@/components/Modal'
 import { cn } from '@/lib/cn'
@@ -50,15 +52,17 @@ const RANGE_LABEL: Record<'1y' | '2y' | 'all', string> = {
 function resolveHistoryRange(
   preset: RangePreset,
   coverage: { earliest_date: string | null; latest_date: string | null } | undefined,
+  asOfDate?: string,
 ): { start?: string; end?: string; limit?: number } {
-  if (preset === '1y') return { limit: 250 }
-  if (preset === '2y') return { limit: 500 }
+  const end = asOfDate || undefined
+  if (preset === '1y') return { end, limit: 250 }
+  if (preset === '2y') return { end, limit: 500 }
   if (preset === 'all') {
     // 全部: 用 coverage 实际日期范围, 不传 limit
-    return { start: coverage?.earliest_date ?? undefined, end: coverage?.latest_date ?? undefined }
+    return { start: coverage?.earliest_date ?? undefined, end: end ?? coverage?.latest_date ?? undefined }
   }
   // 自定义天数
-  return { limit: Math.max(1, Math.min(1000, preset.custom)) }
+  return { end, limit: Math.max(1, Math.min(1000, preset.custom)) }
 }
 
 /** history/states 共用的"天数"语义: 用于 states 接口 + 标题展示。 */
@@ -155,6 +159,7 @@ const cardCls = 'regime-panel'
 export function Regime() {
   const qc = useQueryClient()
   const [range, setRange] = useState<RangePreset>('1y')
+  const [asOfDate, setAsOfDate] = useState('')
   // 视图 tab: 市场环境(状态/趋势/日历) 与 情绪周期(阶段/主线) 两组内容同页切换,
   // 避免单页过长需要大幅滚动。两组共用时间范围与重算入口。
   const [view, setView] = useState<'regime' | 'phase'>('regime')
@@ -171,8 +176,9 @@ export function Regime() {
     staleTime: 5 * 60 * 1000,
   })
 
+  const endDate = asOfDate || undefined
   const days = resolveDays(range, coverage.data)
-  const histRange = resolveHistoryRange(range, coverage.data)
+  const histRange = resolveHistoryRange(range, coverage.data, endDate)
 
   // queryKey 用实际请求三元组 (QK 集中定义): 'all' 在 coverage 到达前后参数
   // 不同会自动换键重拉; 补算后经裸前缀 regimeHistoryPrefix 失效所有变体
@@ -185,10 +191,34 @@ export function Regime() {
     enabled: range !== 'all' || !!coverage.data || !!coverage.error,
   })
   const states = useQuery({
-    queryKey: QK.regimeStates(days),
-    queryFn: () => api.regimeStates(days),
+    queryKey: QK.regimeStates(days, endDate),
+    queryFn: () => (endDate ? api.regimeStates(days, endDate) : api.regimeStates(days)),
     staleTime: 5 * 60 * 1000,
   })
+
+  const autoSyncedRef = useRef(false)
+  const [autoSyncing, setAutoSyncing] = useState(false)
+  useEffect(() => {
+    const cov = coverage.data
+    if (!cov || autoSyncedRef.current) return
+    if (cov.rows > 0 && cov.latest_date && cov.enriched_latest_date && cov.enriched_latest_date > cov.latest_date) {
+      autoSyncedRef.current = true
+      setAutoSyncing(true)
+      api.regimeRecompute(undefined, undefined, true)
+        .then(async () => {
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ['regime-history'] }),
+            qc.invalidateQueries({ queryKey: ['regime-states'] }),
+            qc.invalidateQueries({ queryKey: ['regime-latest'] }),
+            qc.invalidateQueries({ queryKey: ['regime-phases'] }),
+            qc.invalidateQueries({ queryKey: ['regime-mainline'] }),
+            qc.invalidateQueries({ queryKey: QK.regimeCoverage }),
+          ])
+        })
+        .catch(() => { /* 自动补算失败时不打断已有历史查看 */ })
+        .finally(() => setAutoSyncing(false))
+    }
+  }, [coverage.data, qc])
   const rows: RegimeRow[] = history.data?.rows ?? []
   // 年数/自定义窗口通过 limit 拉取, 阶段与主线接口只接受日期边界。
   // 用已返回交易日收口, 避免主图为近一年、统计却混入全部历史。
@@ -675,7 +705,14 @@ export function Regime() {
       <header className="regime-heading">
         <div className="regime-heading-copy">
           <h1>市场环境</h1>
-          {latest && <p>盘后数据 · <time dateTime={latest.date}>{latest.date}</time></p>}
+          {latest && (
+            <p>
+              {asOfDate && latest.date !== asOfDate
+                ? <>截至 {asOfDate} · 最近交易日 <time dateTime={latest.date}>{latest.date}</time></>
+                : <>盘后数据 · <time dateTime={latest.date}>{latest.date}</time></>}
+              {autoSyncing && <span className="ml-2 text-xs text-accent">正在补算最新交易日…</span>}
+            </p>
+          )}
         </div>
         <button type="button" onClick={handleRecompute} disabled={recomputing} className="regime-action">
           {recomputing ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <RefreshCw aria-hidden="true" className="size-4" />}
@@ -704,6 +741,24 @@ export function Regime() {
           ))}
         </div>
         <div className="regime-range-controls">
+          <div className="inline-flex items-center gap-1.5">
+            <DatePicker
+              ariaLabel="截止交易日"
+              value={asOfDate || latest?.date || coverage.data?.latest_date || ''}
+              min={coverage.data?.earliest_date ?? undefined}
+              max={coverage.data?.enriched_latest_date ?? coverage.data?.latest_date ?? cnToday()}
+              onChange={setAsOfDate}
+            />
+            {asOfDate && (
+              <button
+                type="button"
+                onClick={() => setAsOfDate('')}
+                className="h-7 rounded-btn border border-border px-2 text-xs text-secondary hover:bg-elevated hover:text-foreground"
+              >
+                最新
+              </button>
+            )}
+          </div>
           {latest && <span className="regime-window" title={`${detailStart} 至 ${detailEnd}`}>{rows.length} 个交易日</span>}
           <div className="regime-range" role="group" aria-label="时间范围">
             {(['1y', '2y', 'all'] as const).map(k => (

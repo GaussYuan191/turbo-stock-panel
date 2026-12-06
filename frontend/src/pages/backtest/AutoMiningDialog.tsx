@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Sparkles, X } from 'lucide-react'
+import { DatePicker } from '@/components/DatePicker'
 import { Modal } from '@/components/Modal'
 import { toast } from '@/components/Toast'
 import { api, type MiningAvailability, type MiningBudgetProfile } from '@/lib/api'
@@ -156,14 +157,29 @@ export function AutoMiningDialog({
             </select>
           </label>
           <div className="grid grid-cols-2 gap-2">
-            <label className="block">
+            <div className="block">
               <span className="mb-1 block text-[10px] text-muted">开始</span>
-              <input type="date" value={start} onChange={event => setStart(event.target.value)} className={INPUT_CLS} />
-            </label>
-            <label className="block">
+              <DatePicker
+                ariaLabel="开始"
+                align="left"
+                value={start}
+                max={end || undefined}
+                onChange={setStart}
+                className="w-full"
+                buttonClassName="h-8 w-full bg-surface"
+              />
+            </div>
+            <div className="block">
               <span className="mb-1 block text-[10px] text-muted">结束</span>
-              <input type="date" value={end} onChange={event => setEnd(event.target.value)} className={INPUT_CLS} />
-            </label>
+              <DatePicker
+                ariaLabel="结束"
+                value={end}
+                min={start || undefined}
+                onChange={setEnd}
+                className="w-full"
+                buttonClassName="h-8 w-full bg-surface"
+              />
+            </div>
           </div>
           {currentAvailable === false && availability[profile] && (
             <div className="rounded-btn border border-danger/40 bg-danger/5 px-3 py-2 text-[11px] leading-relaxed text-danger">

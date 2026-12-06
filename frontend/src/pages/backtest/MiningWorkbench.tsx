@@ -19,6 +19,7 @@ import {
   Square,
 } from 'lucide-react'
 import { EmptyState } from '@/components/EmptyState'
+import { DatePicker } from '@/components/DatePicker'
 import { toast } from '@/components/Toast'
 import {
   api,
@@ -691,8 +692,29 @@ export function MiningWorkbench() {
             <div className="grid grid-cols-2 gap-2">
               <label><span className={LABEL}>资产</span><select className={INPUT} value={draft.assetType} onChange={event => changeAssetType(event.target.value as 'stock' | 'etf')}><option value="stock">股票</option><option value="etf">ETF</option></select></label>
               <label><span className={LABEL}>置信档</span><select className={INPUT} value={draft.profile} onChange={event => updateDraft('profile', event.target.value as MiningBudgetProfile)}><option value="exploratory">探索 · 219 日</option><option value="balanced">均衡 · 786 日</option><option value="strict">严格 · 1164 日</option></select></label>
-              <label><span className={LABEL}>开始</span><input type="date" className={INPUT} value={draft.start} onChange={event => updateDraft('start', event.target.value)} /></label>
-              <label><span className={LABEL}>结束</span><input type="date" className={INPUT} value={draft.end} onChange={event => updateDraft('end', event.target.value)} /></label>
+              <div>
+                <span className={LABEL}>开始</span>
+                <DatePicker
+                  ariaLabel="开始"
+                  align="left"
+                  value={draft.start}
+                  max={draft.end || undefined}
+                  onChange={value => updateDraft('start', value)}
+                  className="w-full"
+                  buttonClassName="h-8 w-full bg-base"
+                />
+              </div>
+              <div>
+                <span className={LABEL}>结束</span>
+                <DatePicker
+                  ariaLabel="结束"
+                  value={draft.end}
+                  min={draft.start || undefined}
+                  onChange={value => updateDraft('end', value)}
+                  className="w-full"
+                  buttonClassName="h-8 w-full bg-base"
+                />
+              </div>
             </div>
             {!validDateRange ? (
               <div className="mt-1.5 text-[9px] leading-4 text-danger">开始日期不能晚于结束日期。</div>

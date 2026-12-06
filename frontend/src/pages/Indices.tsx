@@ -7,10 +7,12 @@ import { QK } from '@/lib/queryKeys'
 import { useCapabilityMatrix } from '@/lib/useSharedQueries'
 import type { OHLC } from '@/lib/chart-types'
 import { PageHeader } from '@/components/PageHeader'
+import { DatePicker } from '@/components/DatePicker'
 import { LightweightDaily } from '@/components/charts/LightweightDaily'
 import { LightweightIntraday } from '@/components/charts/LightweightIntraday'
 import { KlinePeriodControls } from '@/components/charts/KlinePeriodControls'
 import { PeriodicKlineChart } from '@/components/charts/PeriodicKlineChart'
+import { cnToday } from '@/lib/kline'
 import type { KlinePeriod } from '@/lib/kline-periods'
 
 function defaultRange() {
@@ -217,27 +219,32 @@ export function Indices() {
               </div>
             </div>
             {period === 'daily' ? <div className="flex min-w-0 items-center gap-2 text-xs">
-              <input
-                type="date"
-                aria-label="日K开始日期"
+              <DatePicker
+                ariaLabel="日K开始日期"
                 value={range.start}
-                onChange={e => setRange(r => ({ ...r, start: e.target.value }))}
-                className="min-w-0 rounded-btn border border-border bg-base px-2 py-1 text-secondary outline-none focus:border-accent"
+                max={range.end || cnToday()}
+                onChange={start => setRange(r => ({ ...r, start }))}
+                buttonClassName="h-7 bg-base text-secondary"
               />
               <span className="text-muted">至</span>
-              <input
-                type="date"
-                aria-label="日K结束日期"
+              <DatePicker
+                ariaLabel="日K结束日期"
                 value={range.end}
-                onChange={e => setRange(r => ({ ...r, end: e.target.value }))}
-                className="min-w-0 rounded-btn border border-border bg-base px-2 py-1 text-secondary outline-none focus:border-accent"
+                min={range.start || undefined}
+                max={cnToday()}
+                onChange={end => setRange(r => ({ ...r, end }))}
+                buttonClassName="h-7 bg-base text-secondary"
               />
-            </div> : <label className="flex min-w-0 items-center gap-2 text-xs text-muted">
-              截止日期
-              <input type="date" value={periodEnd ?? range.end}
-                onChange={event => setPeriodEnd(event.target.value || undefined)}
-                className="min-w-0 rounded-btn border border-border bg-base px-2 py-1 text-secondary outline-none focus:border-accent" />
-            </label>}
+            </div> : <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
+              <span>截止日期</span>
+              <DatePicker
+                ariaLabel="截止日期"
+                value={periodEnd ?? range.end}
+                max={cnToday()}
+                onChange={value => setPeriodEnd(value || undefined)}
+                buttonClassName="h-7 bg-base text-secondary"
+              />
+            </div>}
           </div>
 
           <div className="mb-2"><KlinePeriodControls value={period} onChange={setPeriod} /></div>

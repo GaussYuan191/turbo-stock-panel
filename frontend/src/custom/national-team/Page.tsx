@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Landmark } from 'lucide-react'
+import { DatePicker } from '@/components/DatePicker'
 import { EmptyState } from '@/components/EmptyState'
 import { PageHeader } from '@/components/PageHeader'
 import { api, type KlineRow } from '@/lib/api'
@@ -74,17 +75,29 @@ export function NationalTeam() {
         if (valid) setRange(draft)
       }}>
         <span className="text-sm font-medium text-foreground">查询日期</span>
-        <input aria-label="开始日期" type="date" className={field} min={EARLIEST} max={today}
-          value={draft.start} onInput={event => {
-            const start = event.currentTarget.value
-            setDraft(previous => ({ ...previous, start }))
-          }} required />
+        <DatePicker
+          editable
+          required
+          ariaLabel="开始日期"
+          align="left"
+          min={EARLIEST}
+          max={today}
+          value={draft.start}
+          onChange={start => setDraft(previous => ({ ...previous, start }))}
+          buttonClassName="h-9 w-36 bg-base text-sm"
+        />
         <span className="text-sm text-muted">至</span>
-        <input aria-label="结束日期" type="date" className={field} min={EARLIEST} max={today}
-          value={draft.end} onInput={event => {
-            const end = event.currentTarget.value
-            setDraft(previous => ({ ...previous, end }))
-          }} required />
+        <DatePicker
+          editable
+          required
+          ariaLabel="结束日期"
+          align="left"
+          min={EARLIEST}
+          max={today}
+          value={draft.end}
+          onChange={end => setDraft(previous => ({ ...previous, end }))}
+          buttonClassName="h-9 w-36 bg-base text-sm"
+        />
         <button type="submit" disabled={!valid || unchanged} className={`${button} border-accent/40 text-accent`}>应用</button>
         <button type="button" className={button} onClick={() => {
           const next = klineDateRange()
