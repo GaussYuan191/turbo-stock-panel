@@ -14,7 +14,8 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
+from functools import partial
 
 import polars as pl
 from tivelo_backtest.research.matrix import LEGACY_PRICE_SCALE
@@ -35,7 +36,7 @@ MINUTE_DAILY_PANEL_COLUMNS = frozenset({
 MINUTE_INSTRUMENT_COLUMNS = frozenset({"name", "total_shares", "float_shares"})
 
 
-def minute_replay_feature_plan(daily_bars: int):
+def minute_replay_feature_plan(daily_bars: int, required_features: frozenset[str] = frozenset()):
     """分钟回测的日线面板加载计划。
 
     execution_backend 用 polars_expr 走"按需计算信号"路径: enriched 分区只落
@@ -57,6 +58,7 @@ def minute_replay_feature_plan(daily_bars: int):
         warmup_bars=max(daily_bars, 1),
         full_feature_fallback=False,
         execution_backend="polars_expr",
+        extension_columns=frozenset(name for name in required_features if name.startswith("ext_")),
     )
 
 
@@ -69,18 +71,15 @@ def minute_panel_start(start: date, daily_bars: int) -> date:
     return start - timedelta(days=calendar_days)
 
 
-def _trigger_hhmm(value) -> str:
-    """从 last_datetime 提取北京时间 "HH:MM" 触发分钟。
-
-    分区 datetime 为 UTC 存储 (tz-aware 或 naive-UTC), 统一折算到北京时区。
-    """
+def _trigger_hhmm(value, *, beijing_wall_clock: bool = False) -> str:
+    """30m 聚合输出是北京时间墙钟，其余策略保留旧触发时间转换口径。"""
     from app.market_time import CN_TZ
 
     if hasattr(value, "astimezone"):
         if value.tzinfo is None:
-            from datetime import timezone
-
-            value = value.replace(tzinfo=timezone.utc)
+            if beijing_wall_clock:
+                return value.strftime("%H:%M")
+            value = value.replace(tzinfo=UTC)
         return value.astimezone(CN_TZ).strftime("%H:%M")
     text = str(value or "")
     if len(text) >= 16 and text[13] == ":":
@@ -114,6 +113,7 @@ class MinuteReplayResult:
     replayed_days: int = 0
     strategy_matches: int = 0
     buy_limit_up: int = 0
+    max_history_days: int = 0
     elapsed_ms: float = 0.0
 
 
@@ -149,6 +149,13 @@ class MinuteSignalReplayer:
 
         universe = symbols if symbols else panel.get_column("symbol").unique().to_list()
         daily_bars = int(strategy.minute_daily_bars or 0)
+        minute_days_win = max(1, int(getattr(strategy, "minute_history_days", 1) or 1))
+        minute_freq = str(getattr(strategy, "minute_freq", "1m") or "1m")
+        aggregate_30m = None
+        if minute_freq == "30m":
+            from app.services.screener import ScreenerService
+
+            aggregate_30m = partial(ScreenerService._aggregate_1m_to_30m, complete_only=True)
 
         # 面板交易日序列 (升序) — 日线窗口切片与缺分区日判定的基准。
         panel_dates = panel.get_column("date").unique().sort().to_list()
@@ -158,7 +165,10 @@ class MinuteSignalReplayer:
             date_to_window[day] = (window_start, day)
 
         # 逐分区日回放: 只回放 [start, end] 内有分钟分区的交易日。
-        minute_days = repo.list_minute_dates(start, end, "stock")
+        all_minute_days = repo.list_minute_dates(
+            start - timedelta(days=max(minute_days_win * 3, 15)), end, "stock"
+        )
+        minute_days = [d for d in all_minute_days if start <= d <= end]
         minute_day_set = set(minute_days)
         replay_days = [day for day in panel_dates if start <= day <= end]
         result.skipped_days = [day for day in replay_days if day not in minute_day_set]
@@ -181,23 +191,34 @@ class MinuteSignalReplayer:
                     "date": str(day),
                 })
 
-            history = reader(universe, [day], "stock")
+            win_dates = [d for d in all_minute_days if d <= day][-minute_days_win:]
+            history = reader(universe, win_dates, "stock")
             if history.is_empty():
                 result.skipped_days.append(day)
                 continue
             day_rows = panel.filter(pl.col("date") == day)
             if price_basis == "hfq" and LEGACY_PRICE_SCALE in day_rows.columns:
+                scales = day_rows.select("symbol", LEGACY_PRICE_SCALE)
+                keys = ["symbol"]
+                if aggregate_30m is not None and len(win_dates) > 1:
+                    scales = panel.filter(pl.col("date").is_in(win_dates)).select("symbol", "date", LEGACY_PRICE_SCALE)
+                    history = history.with_columns(pl.col("datetime").dt.date().alias("date"))
+                    keys.append("date")
                 history = (
-                    history.join(
-                        day_rows.select("symbol", LEGACY_PRICE_SCALE),
-                        on="symbol", how="left", maintain_order="left",
-                    )
+                    history.join(scales, on=keys, how="left", maintain_order="left")
                     .with_columns(
                         (pl.col(column) * pl.col(LEGACY_PRICE_SCALE).fill_null(1.0)).alias(column)
                         for column in ADJUSTED_COLS if column in history.columns
                     )
-                    .drop(LEGACY_PRICE_SCALE)
+                    .drop(LEGACY_PRICE_SCALE, "date", strict=False)
                 )
+            minute_30m_history = aggregate_30m(history) if aggregate_30m is not None else None
+            if minute_30m_history is not None:
+                days_present = minute_30m_history["datetime"].dt.date()
+                if not (days_present == day).any():
+                    result.skipped_days.append(day)
+                    continue
+                result.max_history_days = max(result.max_history_days, days_present.n_unique())
             if evidence is not None:
                 evidence.record_frame(f"minute_replay/{day}", history)
 
@@ -226,6 +247,7 @@ class MinuteSignalReplayer:
                 current=current if not current.is_empty() else None,
                 history=history,
                 daily_history=daily_history if not daily_history.is_empty() else None,
+                minute_30m_history=minute_30m_history,
             )
             try:
                 run_result = self.strategy_engine.run(
@@ -244,7 +266,10 @@ class MinuteSignalReplayer:
                 evidence.check_minute(
                     history, run_result,
                     lambda variant, context=context: self.strategy_engine.run(
-                        strategy.meta.get("id", ""), replace(context, history=variant),
+                        strategy.meta.get("id", ""), replace(
+                            context, history=variant,
+                            minute_30m_history=aggregate_30m(variant) if aggregate_30m is not None else None,
+                        ),
                         pool, params, overrides,
                     ),
                 )
@@ -280,7 +305,7 @@ class MinuteSignalReplayer:
                         result.buy_limit_up += 1
                         continue
                 trigger = row.get("last_datetime")
-                trigger_time = _trigger_hhmm(trigger)
+                trigger_time = _trigger_hhmm(trigger, beijing_wall_clock=aggregate_30m is not None)
                 result.hits.append(MinuteReplayHit(
                     trade_date=day,
                     symbol=str(symbol),

@@ -161,6 +161,8 @@ class StrategyDataContext:
     # 仅 1m 分支: 策略声明 META["daily_history_bars"] 时注入的日线 enriched 窗口,
     # 供分钟策略叠加日线维度条件 (如 N 日内涨停过); 未声明时为 None。
     daily_history: pl.DataFrame | None = None
+    # 仅 1m 分支的 30m 策略: 聚合或隔离缓存的 30 分钟 K 线窗口, 与 1m 分区隔离。
+    minute_30m_history: pl.DataFrame | None = None
     market: Any | None = None
     cache_key: str | None = None
     # enriched 数据换代号 (repo.get_matrix_data_generation, 详见 enriched_generation):
@@ -209,15 +211,21 @@ class StrategyDef:
     matrix_strategy: Any | None = None
     composite: CompositeSpec | None = None  # 仅 backend=="composite" 时非空
     # 仅 backend=="minute_filter" 时非空: 输入为当日分钟K窗口, 输出为命中标的行
-    filter_minute_history_fn: Callable[[pl.DataFrame, dict], pl.DataFrame] | None = None
+    filter_minute_history_fn: Callable[..., pl.DataFrame] | None = None
     # 仅 minute_filter: META["daily_history_bars"] 声明需要的日线历史窗口 (0=不需要;
     # >0 时 filter_minute_history 必须接受 daily 关键字, 引擎注入 context.daily_history)
     minute_daily_bars: int = 0
+    # 仅 minute_filter: 需要回看的交易日数 (默认 1=当日) 与分钟粒度 ("1m" | "30m")
+    minute_history_days: int = 1
+    minute_freq: str = "1m"
+    # 可选日线预选钩子 (供 30m 等多日分钟策略在拉取/聚合前缩小标的池)
+    preselect_symbols_fn: Callable[[pl.DataFrame, dict], list[str]] | None = None
     # 模块 SCORING 常量的因子键 (custom_factor_* 排名策略用; 策略包闭包消费)
     scoring_columns: tuple[str, ...] = ()
     # 模块 TAKE_PROFIT 常量（正收益比例, 如 0.10 = +10% 止盈）; 与 STOP_LOSS 对称,
     # 供回测/实盘风控读取（此前遗漏, 模块常量不生效）
     take_profit: float | None = None
+    minute_accepts_as_of: bool = False
 
 
 @dataclass
@@ -565,6 +573,12 @@ class StrategyEngine:
             scoring_columns = tuple(str(k) for k in module_scoring)
         composite_spec: CompositeSpec | None = None
         minute_daily_bars = 0
+        minute_accepts_as_of = False
+        minute_history_days = 1
+        minute_freq = "1m"
+        preselect_symbols_fn = getattr(mod, "preselect_symbols", None)
+        if preselect_symbols_fn is not None and not callable(preselect_symbols_fn):
+            raise TypeError("preselect_symbols must be callable")
         if execution_backend == "matrix_native":
             from app.backtest.matrix import MatrixStrategy
 
@@ -614,15 +628,28 @@ class StrategyEngine:
                 raise ValueError(
                     "minute_filter daily_history_bars must be within [0, 250]"
                 )
-            if minute_daily_bars > 0:
-                import inspect
+            minute_history_days = int(meta.get("minute_history_days") or 1)
+            if minute_history_days < 1 or minute_history_days > 30:
+                raise ValueError(
+                    "minute_filter minute_history_days must be within [1, 30]"
+                )
+            minute_freq = str(meta.get("minute_freq") or "1m").strip().lower()
+            if minute_freq not in {"1m", "30m"}:
+                raise ValueError(
+                    "minute_filter minute_freq must be '1m' or '30m'"
+                )
+            from inspect import Parameter, signature
 
-                sig = inspect.signature(filter_minute_history_fn)
-                if "daily" not in sig.parameters:
-                    raise ValueError(
-                        "minute_filter daily_history_bars requires "
-                        "filter_minute_history to accept a 'daily' keyword"
-                    )
+            sig = signature(filter_minute_history_fn)
+            as_of_param = sig.parameters.get("as_of")
+            minute_accepts_as_of = as_of_param is not None and as_of_param.kind in (
+                Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD,
+            )
+            if minute_daily_bars > 0 and "daily" not in sig.parameters:
+                raise ValueError(
+                    "minute_filter daily_history_bars requires "
+                    "filter_minute_history to accept a 'daily' keyword"
+                )
         elif filter_history_fn is None or filter_fn is not None:
             raise ValueError("python_history_legacy strategy must declare only filter_history")
 
@@ -648,6 +675,10 @@ class StrategyEngine:
             composite=composite_spec,
             filter_minute_history_fn=filter_minute_history_fn,
             minute_daily_bars=minute_daily_bars,
+            minute_accepts_as_of=minute_accepts_as_of,
+            minute_history_days=minute_history_days,
+            minute_freq=minute_freq,
+            preselect_symbols_fn=preselect_symbols_fn,
             scoring_columns=scoring_columns,
         )
 
@@ -776,6 +807,74 @@ class StrategyEngine:
             if strategy.execution_backend == "minute_filter":
                 required = max(required, strategy.minute_daily_bars)
         return required
+
+    def minute_history_days(self, strategy_ids: list[str], *, freq: str | None = None) -> int:
+        """1m 分支需要的分钟交易日回看数 (按 freq 过滤取 max)。"""
+        required = 1
+        for strategy_id in strategy_ids:
+            strategy = self.get(strategy_id)
+            if strategy.execution_backend == "minute_filter":
+                if freq is not None and strategy.minute_freq != freq:
+                    continue
+                required = max(required, strategy.minute_history_days)
+        return required
+
+    def minute_freqs(self, strategy_ids: list[str]) -> set[str]:
+        """收集本次执行的 minute_filter 策略声明的分钟粒度集合。"""
+        freqs: set[str] = set()
+        for strategy_id in strategy_ids:
+            strategy = self.get(strategy_id)
+            if strategy.execution_backend == "minute_filter":
+                freqs.add(strategy.minute_freq)
+        return freqs or {"1m"}
+
+    def minute_preselect_symbols(
+        self,
+        strategy_ids: list[str],
+        daily: pl.DataFrame | None,
+        *,
+        params_map: dict[str, dict] | None = None,
+        overrides_map: dict[str, dict] | None = None,
+        freq: str = "30m",
+    ) -> list[str] | None:
+        """对指定粒度的分钟策略调用 preselect_symbols 缩小候选池。
+
+        只有当所有目标策略都声明了 preselect_symbols 且 daily 非空时返回并集,
+        任一策略未声明则返回 None (调用方回退全市场/默认池)。
+        """
+        if daily is None or daily.is_empty():
+            return None
+        params_map = params_map or {}
+        overrides_map = overrides_map or {}
+        targets = [
+            self.get(sid) for sid in strategy_ids
+            if self.get(sid).execution_backend == "minute_filter"
+            and self.get(sid).minute_freq == freq
+        ]
+        if not targets or any(s.preselect_symbols_fn is None for s in targets):
+            return None
+        selected: set[str] = set()
+        for strategy in targets:
+            sid = strategy.meta.get("id", "")
+            overrides = overrides_map.get(sid) or {}
+            merged_params = self.resolve_params(strategy, params_map.get(sid), overrides)
+            daily_for_strategy = daily
+            bf = dict(strategy.basic_filter) if strategy.basic_filter else {}
+            if overrides.get("basic_filter"):
+                bf.update(overrides["basic_filter"])
+            if bf and bf.get("enabled", True) and "date" in daily.columns:
+                latest_date = daily["date"].max()
+                latest_snap = daily.filter(pl.col("date") == latest_date)
+                eligible = self._apply_basic_filter(latest_snap, bf)
+                if eligible.is_empty():
+                    continue
+                daily_for_strategy = daily.filter(
+                    pl.col("symbol").is_in(eligible["symbol"].to_list())
+                )
+            syms = strategy.preselect_symbols_fn(daily_for_strategy, merged_params)
+            if syms:
+                selected.update(str(sym) for sym in syms)
+        return sorted(selected)
 
     def required_history_bars(
         self,
@@ -1027,33 +1126,40 @@ class StrategyEngine:
 
         # 普通策略只读目标日期；历史策略读取调用方注入的历史窗口。
         if s.execution_backend == "minute_filter":
-            # 分钟策略: 读取调用方注入的当日分钟K窗口。无 date 列, 不按 as_of 过滤,
-            # 每个命中行自带最后K线时间戳 (last_datetime)。
-            if history is None:
+            # 分钟策略: 读取调用方注入的分钟K窗口 (30m 策略读 minute_30m_history)。
+            src_history = (
+                context.minute_30m_history
+                if s.minute_freq == "30m" and context.minute_30m_history is not None
+                else history
+            )
+            if src_history is None:
                 raise ValueError(f"strategy {strategy_id} requires minute history data")
-            if history.is_empty():
+            if src_history.is_empty():
                 return StrategyResult(
                     as_of=as_of,
                     strategy_id=strategy_id,
                     exit_signal_hits=exit_signal_hits,
                 )
-            # 盘中信号列注入(csgi_): 实盘扫描与分钟回测共用本路径 — 与监控评估
-            # 同一特征构造器, 单点注入保证三处口径一致。
-            history = self._inject_intraday_signal_columns(history)
-            missing_csgi = [
-                name for name in s.required_features
-                if name.startswith("csgi_") and name not in history.columns
-            ]
-            if missing_csgi:
-                raise ValueError(
-                    "策略引用了未定义的盘中信号: "
-                    + ", ".join(sorted(missing_csgi))
-                    + " — 请先在「自定义信号」中创建(timeframe=intraday)后再运行"
-                )
+            if s.minute_freq == "1m":
+                # 盘中信号列注入(csgi_): 实盘扫描与分钟回测共用本路径 — 与监控评估
+                # 同一特征构造器, 单点注入保证三处口径一致。
+                src_history = self._inject_intraday_signal_columns(src_history)
+                missing_csgi = [
+                    name for name in s.required_features
+                    if name.startswith("csgi_") and name not in src_history.columns
+                ]
+                if missing_csgi:
+                    raise ValueError(
+                        "策略引用了未定义的盘中信号: "
+                        + ", ".join(sorted(missing_csgi))
+                        + " — 请先在「自定义信号」中创建(timeframe=intraday)后再运行"
+                    )
+            minute_inputs = {}
             if s.minute_daily_bars > 0:
-                df = s.filter_minute_history_fn(history, params, daily=context.daily_history)
-            else:
-                df = s.filter_minute_history_fn(history, params)
+                minute_inputs["daily"] = context.daily_history
+            if s.minute_accepts_as_of:
+                minute_inputs["as_of"] = as_of
+            df = s.filter_minute_history_fn(src_history, params, **minute_inputs)
             # 基础过滤/展示列 (name/total_shares/change_pct 等) 来自 enriched 快照,
             # 在命中结果上事后联表, 避免把 enriched 列铺到全市场分钟行上。
             if current is not None and not current.is_empty():

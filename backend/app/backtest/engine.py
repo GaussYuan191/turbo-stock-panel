@@ -412,7 +412,8 @@ class BacktestEngine:
             if asset_type == "stock" and self.repo is not None and not instruments.is_empty()
             else None
         )
-        if evidence is not None:
+        extension_columns = getattr(feature_plan, "extension_columns", None)
+        if extension_columns or (extension_columns is None and evidence is not None):
             from app.factors.ext_factors import attach_ext_columns
 
             # 扩展时序值也要固定在本次原始快照内；检查期间不重新读取磁盘。
@@ -420,13 +421,14 @@ class BacktestEngine:
             locked_inputs = inputs is not None and (inputs.version is not None or inputs.configs())
             df = attach_ext_columns(
                 df, include_snapshot=False, data_dir=self.repo.store.data_dir,
+                **({"names": extension_columns} if extension_columns is not None else {}),
                 **({"inputs": inputs} if locked_inputs else {}),
             )
 
         def prepare(raw):
             return self._prepare_panel_features(
                 raw, feature_plan, instruments, historical_shares, financials,
-                attach_extensions=evidence is None,
+                attach_extensions=evidence is None and extension_columns is None,
             )
 
         if evidence is not None:

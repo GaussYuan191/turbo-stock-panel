@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, time as _time, timedelta
 from pathlib import Path
 
 import polars as pl
@@ -475,16 +477,47 @@ class ScreenerService:
         if current is None:
             current = self._load_enriched_for_date(as_of)
         if timeframe == "1m":
-            # 分钟策略数据源是本地当日分钟K分区 (单分区文件直读), 与日线
-            # enriched 历史窗口无关, 不走 required_history_bars 日线路径。
-            history = self._load_minute_history(as_of, current)
-            # 策略声明 META["daily_history_bars"] 时额外装配日线 enriched 窗口,
-            # 供分钟策略叠加日线维度条件 (如 N 日内涨停过)。
+            # 分钟策略数据源是本地分钟K分区 (与日线 enriched 历史窗口解耦),
+            # 声明 daily_history_bars 时先装配日线窗口, 供 preselect_symbols 与策略使用。
             daily_history = None
             if engine is not None:
                 daily_bars = engine.minute_daily_history_bars(strategy_ids)
                 if daily_bars > 0:
                     daily_history = self._load_enriched_history(as_of, daily_bars)
+
+            freqs_fn = getattr(engine, "minute_freqs", None) if engine is not None else None
+            freqs = freqs_fn(strategy_ids) if callable(freqs_fn) else {"1m"}
+            if "1m" in freqs:
+                days_fn = getattr(engine, "minute_history_days", None) if engine is not None else None
+                days_1m = days_fn(strategy_ids, freq="1m") if callable(days_fn) else 1
+                history = self._load_minute_history(as_of, current, days=days_1m)
+            else:
+                history = pl.DataFrame()
+
+            minute_30m_history = None
+            if "30m" in freqs:
+                days_fn = getattr(engine, "minute_history_days", None) if engine is not None else None
+                days_30m = days_fn(strategy_ids, freq="30m") if callable(days_fn) else 15
+                preselect_fn = getattr(engine, "minute_preselect_symbols", None) if engine is not None else None
+                preselected = (
+                    preselect_fn(
+                        strategy_ids,
+                        daily_history,
+                        params_map=params_map,
+                        overrides_map=overrides_map,
+                        freq="30m",
+                    )
+                    if callable(preselect_fn)
+                    else None
+                )
+                minute_30m_history = self._load_minute_30m_history(
+                    as_of,
+                    current,
+                    days=days_30m,
+                    target_symbols=preselected,
+                    daily_history=daily_history,
+                )
+
             return StrategyDataContext(
                 asset_type=self.asset_type,
                 timeframe=timeframe,
@@ -492,6 +525,7 @@ class ScreenerService:
                 current=current,
                 history=history,
                 daily_history=daily_history,
+                minute_30m_history=minute_30m_history,
                 market=None,
                 cache_key=cache_key,
             )
@@ -520,11 +554,13 @@ class ScreenerService:
             data_generation=data_generation,
         )
 
-    def _load_minute_history(self, as_of: date, current: pl.DataFrame | None) -> pl.DataFrame:
+    def _load_minute_history(
+        self, as_of: date, current: pl.DataFrame | None, *, days: int = 1
+    ) -> pl.DataFrame:
         """分钟策略数据源: 优先 as_of 当日分钟分区, 缺失时回退全市场最近分区。
 
-        只按日期直读单个分区文件 (get_minute_by_dates), 与全量 glob 扫描解耦,
-        内存只随当日分区大小 (~67万行) 走。标的池限定为 enriched 快照 universe;
+        只按日期直读单个或近期几个分区文件 (get_minute_by_dates), 与全量 glob 扫描解耦,
+        内存只随窗口大小走。标的池限定为 enriched 快照 universe;
         分区与快照的日期差是允许的 (分钟分区可能比 enriched 更新, 行自带时间戳)。
         """
         if self.asset_type != "stock":
@@ -534,6 +570,10 @@ class ScreenerService:
             symbols = current["symbol"].cast(pl.Utf8).unique().to_list()
         if not symbols:
             return pl.DataFrame()
+        if days > 1:
+            avail = self.repo.list_minute_dates(as_of - timedelta(days=max(days * 3, 20)), as_of, "stock")
+            if avail:
+                return self.repo.get_minute_by_dates(symbols, avail[-days:])
         df = self.repo.get_minute_by_dates(symbols, [as_of])
         if df.is_empty():
             fallback = self.repo.latest_minute_date_global()
@@ -544,6 +584,263 @@ class ScreenerService:
             if fallback != as_of:
                 df = self.repo.get_minute_by_dates(symbols, [fallback])
         return df
+
+    @staticmethod
+    def _aggregate_1m_to_30m(df: pl.DataFrame, *, complete_only: bool = False) -> pl.DataFrame:
+        """将 A 股 1 分钟 K 线聚合成标准 8 根 30 分钟 K 线 (10:00..15:00)。"""
+        if df.is_empty():
+            return df
+        ts_expr = pl.col("datetime")
+        if df.schema["datetime"].time_zone is not None:
+            ts_expr = ts_expr.dt.convert_time_zone("Asia/Shanghai").dt.replace_time_zone(None)
+        work = df.with_columns(ts_expr.cast(pl.Datetime("us")).alias("datetime"))
+        t = pl.col("datetime").dt.time()
+        work = work.filter(
+            t.is_between(_time(9, 30), _time(11, 30))
+            | t.is_between(_time(13, 0), _time(15, 0))
+        )
+        if complete_only:
+            work = work.filter(~t.is_in([_time(9, 30), _time(13, 0)]))
+            work = work.unique(subset=["symbol", "datetime"], keep="last")
+        if work.is_empty():
+            return work
+        mins = pl.col("datetime").dt.hour().cast(pl.Int32) * 60 + pl.col("datetime").dt.minute().cast(pl.Int32)
+        bucket_min = (
+            pl.when(mins <= 600).then(600)
+            .when(mins <= 630).then(630)
+            .when(mins <= 660).then(660)
+            .when(mins <= 690).then(690)
+            .when(mins <= 810).then(810)
+            .when(mins <= 840).then(840)
+            .when(mins <= 870).then(870)
+            .otherwise(900)
+        )
+        work = work.with_columns(
+            (
+                pl.col("datetime").dt.date().cast(pl.Datetime("us"))
+                + pl.duration(minutes=bucket_min)
+            ).alias("_bucket_dt")
+        ).sort(["symbol", "datetime"])
+        aggs = [
+            pl.col("open").first().alias("open"),
+            pl.col("high").max().alias("high"),
+            pl.col("low").min().alias("low"),
+            pl.col("close").last().alias("close"),
+            pl.col("volume").sum().alias("volume"),
+        ]
+        if "amount" in work.columns:
+            aggs.append(pl.col("amount").sum().alias("amount"))
+        else:
+            aggs.append(pl.lit(None, dtype=pl.Float64).alias("amount"))
+        if complete_only:
+            aggs.append(pl.col("datetime").dt.truncate("1m").n_unique().alias("_minutes"))
+        bars = work.group_by(["symbol", "_bucket_dt"]).agg(aggs)
+        if complete_only:
+            bars = bars.filter(pl.col("_minutes") == 30).drop("_minutes")
+        return bars.rename({"_bucket_dt": "datetime"}).sort(["symbol", "datetime"])
+
+    def _load_minute_30m_history(
+        self,
+        as_of: date,
+        current: pl.DataFrame | None,
+        *,
+        days: int = 15,
+        target_symbols: list[str] | None = None,
+        daily_history: pl.DataFrame | None = None,
+    ) -> pl.DataFrame:
+        """为多日 30 分钟策略装配 30m K 线窗口 (优先本地 1m 聚合, 不足时走隔离的 kline_minute_30m 缓存按需补拉)。"""
+        if self.asset_type != "stock":
+            raise ValueError("分钟策略当前仅支持 A 股")
+
+        if target_symbols is not None:
+            symbols = [str(s) for s in target_symbols if s]
+        elif current is not None and not current.is_empty():
+            ordered = current.sort("amount", descending=True, nulls_last=True) if "amount" in current.columns else current
+            symbols = ordered["symbol"].cast(pl.Utf8).unique(maintain_order=True).head(300).to_list()
+        else:
+            symbols = []
+
+        empty = pl.DataFrame(schema={
+            "symbol": pl.Utf8,
+            "datetime": pl.Datetime("us"),
+            "open": pl.Float64,
+            "high": pl.Float64,
+            "low": pl.Float64,
+            "close": pl.Float64,
+            "volume": pl.Float64,
+            "amount": pl.Float64,
+        })
+        if not symbols:
+            return empty
+
+        # Path 1: 本地 1m 分区已覆盖 >= days 个交易日且包含 as_of 与大部分目标标的
+        avail_1m = self.repo.list_minute_dates(as_of - timedelta(days=max(days * 3, 25)), as_of, "stock")
+        if len(avail_1m) >= days and as_of in avail_1m:
+            raw_1m = self.repo.get_minute_by_dates(symbols, avail_1m[-days:])
+            if not raw_1m.is_empty():
+                covered = raw_1m.filter(pl.col("datetime").dt.date() == as_of)["symbol"].n_unique()
+                if covered >= max(1, len(symbols) // 2):
+                    return self._aggregate_1m_to_30m(raw_1m)
+
+        # Path 2: 隔离的 30m 缓存 (data/kline_minute_30m/) + 按需补拉
+        cache_root = Path(self.repo.store.data_dir) / "kline_minute_30m"
+        target_dates: list[date] = []
+        if daily_history is not None and not daily_history.is_empty() and "date" in daily_history.columns:
+            target_dates = (
+                daily_history.filter(pl.col("date") <= as_of)["date"]
+                .unique()
+                .sort()
+                .tail(days)
+                .to_list()
+            )
+        if not target_dates:
+            start_guess = as_of - timedelta(days=max(days * 2 + 5, 25))
+            d = start_guess
+            while d <= as_of:
+                if d.weekday() < 5:
+                    target_dates.append(d)
+                d += timedelta(days=1)
+            target_dates = target_dates[-days:]
+
+        cached_frames: list[pl.DataFrame] = []
+        if cache_root.exists():
+            for d in target_dates:
+                part = cache_root / f"date={d.isoformat()}" / "part.parquet"
+                if part.exists():
+                    try:
+                        f = pl.read_parquet(part).filter(pl.col("symbol").is_in(symbols))
+                        if not f.is_empty():
+                            cached_frames.append(f)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        cached = pl.concat(cached_frames, how="vertical_relaxed") if cached_frames else empty
+        sym_set = set(symbols)
+        if cached.is_empty():
+            missing_symbols = list(symbols)
+        else:
+            stats = cached.group_by("symbol").agg(
+                pl.col("datetime").dt.date().max().alias("_max_date"),
+                pl.len().alias("_n"),
+            )
+            ok_syms = set(
+                stats.filter((pl.col("_max_date") >= as_of) & (pl.col("_n") >= 60))["symbol"].to_list()
+            )
+            missing_symbols = [s for s in symbols if s not in ok_syms and s in sym_set]
+
+        if missing_symbols:
+            from app.market_time import CN_TZ
+            from app.services import kline_sync
+            from app.tickflow.capabilities import CapabilitySet
+
+            start_dt = datetime.combine(target_dates[0], _time(9, 25), tzinfo=CN_TZ)
+            end_dt = datetime.combine(as_of, _time(15, 5), tzinfo=CN_TZ)
+            capset = CapabilitySet(set())
+
+            def _fetch_one(sym: str) -> pl.DataFrame | None:
+                try:
+                    frame = kline_sync.fetch_minute_window(
+                        sym, start_dt, end_dt, asset_type="stock",
+                        capset=capset, raw_basis=True, freq="30m",
+                    )
+                    return frame if frame is not None and not frame.is_empty() else None
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("30m fetch skipped for %s: %s", sym, exc)
+                    return None
+
+            fetched_frames: list[pl.DataFrame] = []
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for res in pool.map(_fetch_one, missing_symbols):
+                    if res is not None and not res.is_empty():
+                        fetched_frames.append(res)
+
+            if fetched_frames:
+                fetched = pl.concat(fetched_frames, how="vertical_relaxed")
+                ts_expr = pl.col("datetime")
+                if fetched.schema["datetime"].time_zone is not None:
+                    ts_expr = ts_expr.dt.convert_time_zone("Asia/Shanghai").dt.replace_time_zone(None)
+                fetched = fetched.select([
+                    pl.col("symbol").cast(pl.Utf8),
+                    ts_expr.cast(pl.Datetime("us")).alias("datetime"),
+                    pl.col("open").cast(pl.Float64, strict=False),
+                    pl.col("high").cast(pl.Float64, strict=False),
+                    pl.col("low").cast(pl.Float64, strict=False),
+                    pl.col("close").cast(pl.Float64, strict=False),
+                    pl.col("volume").cast(pl.Float64, strict=False),
+                    (
+                        pl.col("amount").cast(pl.Float64, strict=False)
+                        if "amount" in fetched.columns
+                        else pl.lit(None, dtype=pl.Float64)
+                    ).alias("amount"),
+                ]).drop_nulls(["symbol", "datetime", "close"])
+
+                # 除权对齐: 若 30m 源返回未复权价格 (匹配 raw_close 而非 qfq close), 按日线 qfq/raw 比例折算
+                if (
+                    daily_history is not None
+                    and not daily_history.is_empty()
+                    and {"symbol", "date", "close", "raw_close"}.issubset(daily_history.columns)
+                ):
+                    factors = (
+                        daily_history.select([
+                            pl.col("symbol").cast(pl.Utf8),
+                            pl.col("date"),
+                            (
+                                pl.when(pl.col("raw_close") > 0)
+                                .then(pl.col("close") / pl.col("raw_close"))
+                                .otherwise(1.0)
+                            ).alias("_qfq_ratio"),
+                        ])
+                        .filter((pl.col("_qfq_ratio") - 1.0).abs() > 1e-4)
+                    )
+                    if not factors.is_empty():
+                        fetched = (
+                            fetched.with_columns(pl.col("datetime").dt.date().alias("_d"))
+                            .join(factors, left_on=["symbol", "_d"], right_on=["symbol", "date"], how="left")
+                            .with_columns(pl.col("_qfq_ratio").fill_null(1.0))
+                            .with_columns([
+                                (pl.col("open") * pl.col("_qfq_ratio")).alias("open"),
+                                (pl.col("high") * pl.col("_qfq_ratio")).alias("high"),
+                                (pl.col("low") * pl.col("_qfq_ratio")).alias("low"),
+                                (pl.col("close") * pl.col("_qfq_ratio")).alias("close"),
+                            ])
+                            .drop(["_d", "_qfq_ratio"])
+                        )
+
+                # 按交易日原子落盘到隔离目录 kline_minute_30m/date=YYYY-MM-DD/part.parquet
+                fetched_with_date = fetched.with_columns(pl.col("datetime").dt.date().alias("_d"))
+                for part_key, part_df in fetched_with_date.partition_by("_d", as_dict=True).items():
+                    d_val = part_key[0]
+                    part_dir = cache_root / f"date={d_val.isoformat()}"
+                    part_dir.mkdir(parents=True, exist_ok=True)
+                    part_path = part_dir / "part.parquet"
+                    new_rows = part_df.drop("_d")
+                    if part_path.exists():
+                        try:
+                            existing = pl.read_parquet(part_path)
+                            new_rows = pl.concat([existing, new_rows], how="vertical_relaxed")
+                        except Exception:  # noqa: BLE001
+                            pass
+                    new_rows = new_rows.unique(subset=["symbol", "datetime"], keep="last").sort(["symbol", "datetime"])
+                    tmp_path = part_dir / f"part.{os.getpid()}.tmp.parquet"
+                    new_rows.write_parquet(tmp_path)
+                    os.replace(tmp_path, part_path)
+
+                cached = (
+                    pl.concat([cached, fetched], how="vertical_relaxed")
+                    if not cached.is_empty()
+                    else fetched
+                ).unique(subset=["symbol", "datetime"], keep="last")
+
+        if cached.is_empty():
+            return empty
+        min_date = target_dates[0]
+        return (
+            cached.filter(
+                pl.col("symbol").is_in(symbols)
+                & pl.col("datetime").dt.date().is_between(min_date, as_of)
+            )
+            .sort(["symbol", "datetime"])
+        )
 
     def latest_date(self) -> date | None:
         if self.asset_type != "stock":

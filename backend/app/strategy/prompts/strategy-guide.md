@@ -168,6 +168,7 @@ anchor_date = _date.fromisoformat(anchor_raw) if isinstance(anchor_raw, str) els
 - 每标的返回一行，至少包含 `symbol/close/last_datetime`。函数内可生成数值列用于 `META.scoring`，非空权重之和仍为 1。
 - 单分钟涨幅使用本根收盘相对上一根收盘；前 N 分钟均量用 `shift(1)` 后的滚动均值。窗口按标的、交易日和上下午会话隔离，数据缺口、根数不足或零基准不触发，实盘排除当前未完成分钟。
 - 需要日线条件时声明 `META.daily_history_bars`（1..250），入口增加 `*, daily=None`。日线字段不会自动出现在分钟帧中。
+- 要区分分钟信号交易日和日线窗口末日，入口可显式声明 `as_of` 关键字。回测的 `as_of` 是分钟回放日，`daily` 的完成态日线截至前一交易日。回测按 `REQUIRED_FEATURES` 或 `META.required_features` 载入所需的 `ext_` 日线字段。
 - 单次运行读取本地分钟数据，回测需有相应历史覆盖。持续分钟策略提醒尚未接通策略监控中心，保存后不会自动开始监听。
 
 最小代码见 [AI 精简指南的分钟策略章节](strategy-guide-compact.md#minute_filter-分钟策略)，内置 AI 入口与边界见 [AI 策略迭代指南](../../../../docs/strategy-iteration.md#内置-ai-的策略能力与边界)。

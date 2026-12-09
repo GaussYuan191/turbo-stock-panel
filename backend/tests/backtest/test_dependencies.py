@@ -143,6 +143,40 @@ def test_resolver_expands_virtual_scoring_dependencies():
     assert "ma20_bias" not in plan.indicator_columns
 
 
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_minute_panel_joins_only_declared_extensions(monkeypatch, tmp_path, with_evidence):
+    from app.backtest.engine import BacktestEngine
+    from app.backtest.minute_replay import minute_replay_feature_plan
+
+    day = date(2024, 1, 2)
+    panel = pl.DataFrame({"symbol": ["600001.SH"], "date": [day]})
+    repo = types.SimpleNamespace(
+        store=types.SimpleNamespace(data_dir=tmp_path),
+        get_instruments_asset=lambda _: pl.DataFrame(),
+    )
+    engine = BacktestEngine(repo)
+    monkeypatch.setattr(engine, "load_panel", lambda *args, **kwargs: panel)
+    monkeypatch.setattr(engine, "_prepare_panel_features", lambda frame, *args, **kwargs: frame)
+    calls = []
+
+    def attach(frame, *, names=None, **kwargs):
+        if names is None:
+            raise ValueError("unrelated auction table cannot be aligned")
+        calls.append(names)
+        return frame.with_columns(pl.lit(1.0).alias("ext_used_value"))
+
+    monkeypatch.setattr("app.factors.ext_factors.attach_ext_columns", attach)
+    evidence = types.SimpleNamespace(capture_panel=lambda *args: None) if with_evidence else None
+    unused = engine.load_panel_for_backtest(None, day, day, minute_replay_feature_plan(140), evidence=evidence)
+    assert unused.equals(panel)
+    assert calls == []
+
+    plan = minute_replay_feature_plan(140, frozenset({"ext_used_value", "close"}))
+    used = engine.load_panel_for_backtest(None, day, day, plan, evidence=evidence)
+    assert used["ext_used_value"].to_list() == [1.0]
+    assert calls == [frozenset({"ext_used_value"})]
+
+
 def test_resolver_honors_full_scoring_replacement():
     plan = StrategyDependencyResolver().resolve(
         _strategy(),

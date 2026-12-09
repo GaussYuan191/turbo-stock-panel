@@ -129,6 +129,8 @@ class ResolvedFeaturePlan:
     execution_backend: str = "polars_expr"
     # 财务因子列不落 enriched 存储, 由 engine 在加载口按公告日门控附加。
     fundamental_columns: frozenset[str] = frozenset()
+    # None 保留旧面板的扩展加载口径，空集合表示本计划无需扩展列。
+    extension_columns: frozenset[str] | None = None
 
 
 def _merge_resolved_feature_plans(
@@ -2371,7 +2373,7 @@ class StrategyBacktestService:
 
         # 日线面板一次加载: 覆盖首个回测日的日线窗口 + 模拟区间 (含 full 模式尾部)。
         daily_bars = int(s.minute_daily_bars or 0)
-        feature_plan = minute_replay_feature_plan(daily_bars)
+        feature_plan = minute_replay_feature_plan(daily_bars, s.required_features)
         load_start = minute_panel_start(config.start, daily_bars)
         full_horizon_days = int(max_hold_days or config.holding_days or 5)
         load_end = config.end
@@ -2425,11 +2427,12 @@ class StrategyBacktestService:
                 elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
         if not replay.hits:
-            skipped_hint = (
-                f" (区间内 {len(replay.skipped_days)} 个交易日缺分钟K分区被跳过)"
-                if replay.skipped_days else ""
-            )
-            return _err("在指定区间内未产生买入信号" + skipped_hint)
+            hints = []
+            if replay.skipped_days:
+                hints.append(f"{len(replay.skipped_days)} 个交易日未回放")
+            if s.minute_freq == "30m" and replay.max_history_days < s.minute_history_days:
+                hints.append(f"30分钟历史窗口最多有 {replay.max_history_days} 个交易日，策略回看窗口为 {s.minute_history_days} 日")
+            return _err("在指定区间内未产生买入信号" + ("（" + "，".join(hints) + "）" if hints else ""))
 
         # 日频信号网格: 正式区间面板 → time x asset 矩阵, 命中格写入入场价覆盖。
         sim_panel = panel.filter(

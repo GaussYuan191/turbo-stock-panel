@@ -41,7 +41,12 @@ def source_version(repo, asset_type: str, timeframe: str, as_of: date) -> object
             return getter(asset_type).through(as_of)
     folder = {"stock": "kline_minute", "etf": "kline_etf_minute", "index": "kline_index_minute"}[asset_type]
     partition = Path(repo.store.data_dir) / folder / f"date={as_of}"
-    return tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in sorted(partition.glob("*.parquet")))
+    files = list(sorted(partition.glob("*.parquet")))
+    if asset_type == "stock":
+        p30 = Path(repo.store.data_dir) / "kline_minute_30m" / f"date={as_of}"
+        if p30.exists():
+            files.extend(sorted(p30.glob("*.parquet")))
+    return tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in files)
 
 
 def assert_current(repo, engine, asset_type: str, expected: tuple) -> None:
