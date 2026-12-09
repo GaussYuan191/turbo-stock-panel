@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Plus, RefreshCw } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { Modal } from '@/components/Modal'
 import { WatchlistImportDialog } from '@/components/WatchlistImportDialog'
@@ -513,6 +514,15 @@ export default function ObservationPool() {
                   ))}
                 </div>
               </>
+            )}
+
+            {Object.values(trends.data?.items ?? {}).some(t => t.state === 'insufficient') && (
+              <DataRecoveryHint
+                compact
+                className="mb-3"
+                message="部分标的历史日 K 不足，趋势状态显示为「数据不足」。"
+                actions={[{ label: '前往同步日 K', to: '/data?open=daily' }]}
+              />
             )}
 
             {watchlist.data && rows.length === 0 ? (

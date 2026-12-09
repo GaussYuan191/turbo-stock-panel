@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import * as echarts from 'echarts'
 import { Activity } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import type { DashboardWidgetContext } from '@/extensions/types'
 import { useChartTheme } from '@/lib/theme'
 import { type DatedValue, type IndexReading, useMarketReport } from './data'
@@ -85,7 +86,13 @@ export function Trends({ asOf }: DashboardWidgetContext) {
             <HistoryPlot rows={turnover.rows} title="沪深两市成交额（亿元）" bars ma20={turnover.ma20} ma60={turnover.ma60} />
             <p className="text-[11px] text-muted">最新 {yuan(turnover.rows.at(-1)?.value)} · 20 日均 {yuan(turnover.ma20)} · 60 日均 {yuan(turnover.ma60)}</p>
             <p className="text-[11px] text-muted">上证指数 + 深证综指成交额 · 虚线为 20 / 60 日均值</p>
-          </> : <Empty>两市成交额暂不可用。</Empty>}
+          </> : (
+            <DataRecoveryHint
+              compact
+              message="两市成交额暂不可用。"
+              actions={[{ label: '前往数据同步', to: '/data?open=index' }]}
+            />
+          )}
         </Section>
         <Section title="两融余额" hint={margin?.rows.length ? `数据日 ${margin.rows.at(-1)?.date} · T+1 发布` : '东方财富 · T+1 发布'}>
           {margin?.rows.length ? <>
@@ -96,11 +103,23 @@ export function Trends({ asOf }: DashboardWidgetContext) {
               <Metric title="近 5 日融资净买入" value={<Change value={margin.buy5 == null ? null : margin.buy5 / 1e8} unit=" 亿" />}
                 note={margin.ratio == null ? undefined : `融资余额占流通市值 ${num(margin.ratio)}%`} />
             </div>
-          </> : <Empty>两融余额暂不可用。</Empty>}
+          </> : (
+            <DataRecoveryHint
+              compact
+              message="两融余额暂不可用。"
+              actions={[{ label: '数据源配置', to: '/settings?tab=data-sources' }]}
+            />
+          )}
         </Section>
       </div>
       <Section title="沪深 300 估值与国债收益率" hint="中证指数 · 中债国债收益率曲线">
-        {!valuation?.date && !valuation?.bond_date ? <Empty>估值与国债收益率暂不可用。</Empty> : (
+        {!valuation?.date && !valuation?.bond_date ? (
+          <DataRecoveryHint
+            compact
+            message="估值与国债收益率暂不可用。"
+            actions={[{ label: '数据源配置', to: '/settings?tab=data-sources' }]}
+          />
+        ) : (
           <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
             <Metric title="市盈率（总股本）" value={valuation.pe == null ? '—' : `${num(valuation.pe)} 倍`}
               note={valuation.pe_float == null ? undefined : `计算用股本 ${num(valuation.pe_float)} 倍 · ${valuation.date}`} />

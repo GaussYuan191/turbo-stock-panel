@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ArrowDown, ArrowUp, BookmarkPlus, ChevronsUpDown, Clock, Expand, Info, Layers3, ListFilter, ListPlus, Pickaxe, Play, Search, Sparkles, X, Zap } from 'lucide-react'
@@ -641,10 +642,14 @@ function BatchDiscovery({
         {run.isError && !runCancelled && (
           <div className="m-3 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
             {String((run.error as Error).message)}
+            <Link to="/data" className="ml-2 text-xs text-accent underline underline-offset-2">前往数据同步</Link>
           </div>
         )}
         {run.data?.error && (
-          <div className="m-3 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{run.data.error}</div>
+          <div className="m-3 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">
+            {run.data.error}
+            <Link to="/data" className="ml-2 text-xs text-accent underline underline-offset-2">前往数据同步</Link>
+          </div>
         )}
         {!results && !run.isPending && (
           <div className="m-3 rounded-card border border-border bg-surface/60 p-6 text-center">

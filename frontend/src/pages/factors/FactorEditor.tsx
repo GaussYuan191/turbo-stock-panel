@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, CircleAlert, CircleCheck, FlaskConical, PenLine, Play, Save, ShieldQuestion } from 'lucide-react'
 import { toast } from '@/components/Toast'
@@ -472,6 +472,7 @@ export function FactorEditor({ editId = '' }: { editId?: string }) {
             {trial.n_dates === 0 ? (
               <div className="rounded-btn border border-border bg-base/40 px-3 py-2 text-xs text-muted">
                 {trial.message ?? '无有效 IC 截面。'}
+                <Link to="/data" className="ml-2 text-accent hover:underline">前往数据同步</Link>
               </div>
             ) : (
               <>

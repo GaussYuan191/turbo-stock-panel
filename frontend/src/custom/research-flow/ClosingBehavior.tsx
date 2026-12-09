@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api, type ResearchClosingItem, type ResearchClosingTier } from '@/lib/api'
@@ -94,7 +95,27 @@ export default function ClosingBehavior() {
           {tierOrder.map(key => <button type="button" key={key} aria-pressed={tier === key}
             className={`${actionClass} ${tier === key ? 'text-accent' : ''}`} onClick={() => setTier(key)}>{tiers[key]} {counts[key]}</button>)}
         </div>
-        {!visible.length && <p className="text-sm text-secondary">{data.universe ? '当前筛选没有匹配结果。' : '该交易日没有已落盘的个股分钟线。'}</p>}
+        {!visible.length && (
+          data.universe ? (
+            <p className="text-sm text-secondary">当前筛选没有匹配结果。</p>
+          ) : (
+            <DataRecoveryHint
+              message="该交易日没有已落盘的个股分钟线。"
+              hint="可在「数据同步 → 分钟 K」手动补拉当日或指定标的分钟线，或在「设置 → 实时监控」开启盘中全量分钟落盘。"
+              actions={[
+                ...(data.minute_dates.length > 0
+                  ? [{
+                      label: `切换至最新可用日 (${data.minute_dates[data.minute_dates.length - 1]})`,
+                      onClick: () => setDate(''),
+                      primary: true,
+                    }]
+                  : []),
+                { label: '前往同步分钟 K', to: '/data?open=minute', primary: data.minute_dates.length === 0 },
+                { label: '盘中全量分钟设置', to: '/settings?tab=monitoring&highlight=minute-refresh' },
+              ]}
+            />
+          )
+        )}
         {selected && <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)]">
           <div className="self-start rounded-card border border-border bg-surface table-scroll">
             <table className={`${tableClass} min-w-[580px]`}>

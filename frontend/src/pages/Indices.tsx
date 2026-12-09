@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Loader2, Lock, RefreshCw } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { api, type IndexInstrument, type IndexQuote, type KlineRow, type MinuteKlineRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useCapabilityMatrix } from '@/lib/useSharedQueries'
@@ -252,10 +253,27 @@ export function Indices() {
             <PeriodicKlineChart symbol={selectedSymbol} period={period} end={periodEnd ?? range.end} height={620} />
           ) : <>
           {daily.isLoading && <div className="py-10 text-center text-sm text-muted">日K加载中…</div>}
-          {daily.isError && <div className="py-4 text-sm text-danger">指数日K加载失败</div>}
+          {daily.isError && (
+            <div className="py-4">
+              <DataRecoveryHint
+                compact
+                message="指数日K加载失败"
+                actions={[
+                  { label: '同步指数日 K', onClick: () => syncDaily.mutate(), disabled: syncDaily.isPending, primary: true },
+                  { label: '指数日 K 设置', to: '/data?open=index' },
+                ]}
+              />
+            </div>
+          )}
           {!daily.isLoading && !daily.isError && chartRows.length === 0 && (
-            <div className="rounded-card bg-elevated p-6 text-center text-sm text-muted">
-              暂无日K数据。可以先同步指数日K，或选择其他指数。
+            <div className="rounded-card bg-elevated p-6">
+              <DataRecoveryHint
+                message="暂无日K数据。可以先同步指数日K，或选择其他指数。"
+                actions={[
+                  { label: syncDaily.isPending ? '同步中…' : '同步指数日 K', onClick: () => syncDaily.mutate(), disabled: syncDaily.isPending, primary: true },
+                  { label: '指数日 K 设置', to: '/data?open=index' },
+                ]}
+              />
             </div>
           )}
           {chartRows.length > 0 && (
@@ -282,14 +300,38 @@ export function Indices() {
                     <Lock className="h-5 w-5 text-muted" />
                     <div className="text-xs text-secondary">指数分时数据不可用</div>
                     <div className="text-[10px] text-muted">请在数据源设置中选择可用的分钟 K 来源</div>
+                    <Link
+                      to="/settings?tab=data-sources"
+                      className="mt-1 inline-flex items-center rounded-btn border border-border bg-surface px-2.5 py-1 text-xs font-medium text-accent hover:border-accent/40"
+                    >
+                      前往数据源配置
+                    </Link>
                   </div>
                 ) : (
                   <>
                     {minute.isLoading && <div className="py-2 text-xs text-muted">分时加载中…</div>}
-                    {minute.isError && <div className="flex h-full items-center justify-center text-xs text-danger">分时数据加载失败</div>}
+                    {minute.isError && (
+                      <div className="flex h-full items-center justify-center px-4">
+                        <DataRecoveryHint
+                          compact
+                          message="分时数据加载失败"
+                          actions={[
+                            { label: '重新获取', onClick: () => void minute.refetch(), primary: true },
+                            { label: '分钟 K 管理', to: '/data?open=minute' },
+                          ]}
+                        />
+                      </div>
+                    )}
                     {!minute.isLoading && !minute.isError && minuteRows.length === 0 && (
-                      <div className="flex h-full items-center justify-center text-xs text-muted">
-                        暂无分时数据
+                      <div className="flex h-full items-center justify-center px-4">
+                        <DataRecoveryHint
+                          compact
+                          message="暂无分时数据"
+                          actions={[
+                            { label: '重新获取', onClick: () => void minute.refetch(), primary: true },
+                            { label: '分钟 K 管理', to: '/data?open=minute' },
+                          ]}
+                        />
                       </div>
                     )}
                     {minuteRows.length > 0 && (

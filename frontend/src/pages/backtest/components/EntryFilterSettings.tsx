@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { Plus, X } from 'lucide-react'
 import { api, REGIME_STATE_LABELS, type ExtDataConfig } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
@@ -92,7 +93,10 @@ function ExtensionConditions({ tables, rules, onChange, market, loading, error }
       {loading && <p role="status" className="text-xs text-secondary">正在读取扩展时序表…</p>}
       {error && <p role="alert" className="text-xs text-danger">扩展表列表读取失败。可关闭配置后重新打开。</p>}
       {!loading && !error && !choices.length && !rules.length && (
-        <p className="text-xs text-secondary">在「数据 → 扩展数据」导入{market ? '市场级' : '按个股记录的'}历史时序表后可添加条件。</p>
+        <p className="text-xs text-secondary">
+          在「数据 → 扩展数据」导入{market ? '市场级' : '按个股记录的'}历史时序表后可添加条件。
+          <Link to="/data" className="ml-1.5 text-accent hover:underline">前往数据页导入</Link>
+        </p>
       )}
     </div>
   )

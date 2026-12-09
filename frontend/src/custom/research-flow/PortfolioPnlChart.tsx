@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as echarts from 'echarts'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import type { PortfolioPnlHistory, PortfolioPnlPoint } from '@/lib/api'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { portfolioAmount } from './portfolioValuation'
@@ -279,8 +280,15 @@ export function PortfolioPnlChart({
       </div>
 
       {!dates.length && (
-        <div key="pnl-empty" className="flex h-52 items-center justify-center rounded border border-dashed border-border text-sm text-secondary">
-          暂无有效数量的持仓历史日线数据（登记数量与成本价大于 0 后即可追踪每日浮盈变化）。
+        <div key="pnl-empty" className="flex min-h-52 items-center justify-center rounded border border-dashed border-border p-4">
+          <DataRecoveryHint
+            compact
+            message="暂无有效数量的持仓历史日线数据（登记数量与成本价大于 0 后即可追踪每日浮盈变化）。"
+            actions={[
+              { label: '管理持仓批次', to: '/lots' },
+              { label: '前往同步日 K', to: '/data?open=daily' },
+            ]}
+          />
         </div>
       )}
       {dates.length > 0 && view === 'chart' && (

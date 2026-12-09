@@ -18,6 +18,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as echarts from 'echarts'
 import { Activity, Database, RefreshCw, SlidersHorizontal } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { api, type SectorRotationSector } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useChartTheme } from '@/lib/theme'
@@ -1158,12 +1159,28 @@ export function SectorRotationCard({ kind }: { kind: 'concept' | 'industry' }) {
       {rotationQuery.isLoading ? (
         <div className="flex h-36 items-center justify-center text-xs text-muted">正在聚合全市场分钟数据…</div>
       ) : rotationQuery.isError ? (
-        <div className="flex h-36 items-center justify-center text-xs text-danger">
-          板块切换数据加载失败 · {String((rotationQuery.error as Error)?.message || rotationQuery.error)}
+        <div className="flex min-h-36 items-center justify-center px-6">
+          <DataRecoveryHint
+            compact
+            message={`板块切换数据加载失败 · ${String((rotationQuery.error as Error)?.message || rotationQuery.error)}`}
+            actions={[
+              { label: '重试', onClick: () => void rotationQuery.refetch(), primary: true },
+              { label: '前往数据同步', to: '/data' },
+            ]}
+          />
         </div>
       ) : !data || data.status !== 'ok' ? (
-        <div className="flex h-36 items-center justify-center px-6 text-center text-xs text-muted">
-          {NO_DATA_HINTS[data?.reason ?? ''] ?? '暂无板块切换数据 — 请先开启全量分钟能力并获取板块成分'}
+        <div className="flex min-h-36 items-center justify-center px-6">
+          <DataRecoveryHint
+            compact
+            message={NO_DATA_HINTS[data?.reason ?? ''] ?? '暂无板块切换数据 — 请先开启全量分钟能力并获取板块成分'}
+            actions={data?.reason === 'members_missing'
+              ? [{ label: '前往数据同步', to: '/data', primary: true }]
+              : [
+                  { label: '前往同步分钟 K', to: '/data?open=minute', primary: true },
+                  { label: '开启盘中全量分钟', to: '/settings?tab=monitoring&highlight=minute-refresh' },
+                ]}
+          />
         </div>
       ) : (
         <>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -219,6 +220,9 @@ export function CreateTrainingModal({
             {dataSource === 'real' && !hasReal && (
               <p className="mt-1.5 text-[11px] text-warning">
                 当前本地日K数据不足 140 根，开始前请先在「数据」页同步日K，或改选「内置模拟样本」。
+                <Link to="/data?open=daily" onClick={onClose} className="ml-1.5 text-accent underline underline-offset-2">
+                  前往数据页同步日 K
+                </Link>
               </p>
             )}
           </div>

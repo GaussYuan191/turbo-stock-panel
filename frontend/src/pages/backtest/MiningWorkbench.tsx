@@ -721,7 +721,16 @@ export function MiningWorkbench() {
             ) : availabilityQuery.isPending || availabilityQuery.isFetching ? (
               <div className="mt-1.5 flex items-center gap-1 text-[9px] leading-4 text-muted"><LoaderCircle className="h-3 w-3 animate-spin" />正在核验有效交易日…</div>
             ) : availabilityQuery.isError || !availabilityQuery.data ? (
-              <div className="mt-1.5 text-[9px] leading-4 text-danger">无法核验 enriched 交易日，暂不能开始挖掘。</div>
+              <div className="mt-1.5 text-[9px] leading-4 text-danger">
+                无法核验 enriched 交易日，暂不能开始挖掘。
+                <button
+                  type="button"
+                  onClick={() => void availabilityQuery.refetch()}
+                  className="ml-1.5 text-accent underline underline-offset-2"
+                >
+                  重试
+                </button>
+              </div>
             ) : (
               <div className={`mt-1.5 text-[9px] leading-4 ${availabilityQuery.data.eligible ? 'text-secondary' : 'text-warning'}`}>
                 <div>
@@ -733,7 +742,10 @@ export function MiningWorkbench() {
                   </button>
                 )}
                 {!availabilityQuery.data.eligible && !availabilityQuery.data.suggested_start && draft.profile !== 'exploratory' && (
-                  <div>本地历史数据不足；可改用探索档，系统不会自动降档。</div>
+                  <div>
+                    本地历史数据不足；可改用探索档，系统不会自动降档。
+                    <Link to="/data?open=daily" className="ml-1.5 text-accent underline underline-offset-2">去扩展历史日 K</Link>
+                  </div>
                 )}
               </div>
             )}

@@ -1,4 +1,5 @@
-import { AlertTriangle, Check, Copy, RefreshCw, Sparkles, Square, Wand2 } from 'lucide-react'
+import { Check, Copy, RefreshCw, Sparkles, Square, Wand2 } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { MarkdownRenderer } from '@/components/financials/MarkdownRenderer'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
@@ -72,9 +73,12 @@ export function AiDraftPanel({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>{error}（提示：未配置 AI Key 时仍可正常使用全部手动总结、日历与行为统计功能）</span>
+        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+          <DataRecoveryHint
+            compact
+            message={`${error}（提示：未配置 AI Key 时仍可正常使用全部手动总结、日历与行为统计功能）`}
+            actions={[{ label: '前往 AI 配置', to: '/settings?tab=ai' }]}
+          />
         </div>
       )}
 

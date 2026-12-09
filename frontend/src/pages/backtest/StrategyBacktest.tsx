@@ -771,7 +771,11 @@ const StrategyParamInput = memo(function StrategyParamInput({ param, value, onCh
           }}
           className={INPUT_CLS}
         >
-          {(param.options ?? []).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+          {(param.options ?? []).map(opt => {
+            const val = typeof opt === 'string' ? opt : opt.value
+            const lbl = typeof opt === 'string' ? opt : (opt.label ?? opt.value)
+            return <option key={val} value={val}>{lbl}</option>
+          })}
         </select>
       </label>
     )
@@ -1909,10 +1913,25 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 ：逐日回放分钟K，信号分钟收盘价买入；日线条件按 T-1 完成态评估。
                 {minuteDataStatus?.minute?.earliest_date
                   ? ` 本地分钟K ${minuteDataStatus.minute.earliest_date} ~ ${minuteDataStatus.minute.latest_date}（${minuteDataStatus.minute.trading_days} 个交易日），缺分区的日子自动跳过。`
-                  : ' 本地暂无分钟K数据，请先在数据页拉取。'}
+                  : (
+                    <>
+                      {' 本地暂无分钟K数据，请先在数据页拉取。'}
+                      <Link to="/data?open=minute" className="ml-1 underline underline-offset-2 text-accent">前往同步分钟 K</Link>
+                    </>
+                  )}
                 {minuteStartMismatch && (
                   <span className="mt-0.5 block text-amber-400">
                     当前开始日期 {start} 早于分钟数据起点 {minuteEarliest}，运行会被拒绝 — 请把开始日期调整到 {minuteEarliest} 之后，或先用「扩展分钟K历史」拉取。
+                    <button
+                      type="button"
+                      onClick={() => setStart(minuteEarliest)}
+                      className="ml-1.5 underline underline-offset-2 text-accent hover:brightness-110"
+                    >
+                      设为 {minuteEarliest}
+                    </button>
+                    <Link to="/data?open=minute" className="ml-1.5 underline underline-offset-2 text-accent">
+                      前往同步分钟 K
+                    </Link>
                   </span>
                 )}
               </div>
@@ -2303,7 +2322,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         {backtestDataUnavailable && (
           <div className="flex items-start gap-1.5 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] leading-4 text-danger">
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-            <span>缺少{backtestDataLabel}，请先在数据页面同步日K并完成指标计算。</span>
+            <span>
+              缺少{backtestDataLabel}，请先在数据页面同步日K并完成指标计算。
+              <Link to="/data" className="ml-1.5 underline underline-offset-2 text-accent">前往数据同步</Link>
+            </span>
           </div>
         )}
 

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api, type ResearchFirstYinItem, type ResearchFirstYinState } from '@/lib/api'
@@ -398,7 +399,16 @@ export default function FirstYin() {
               {data.date} · 回放近 {data.trading_dates.length} 个交易日 · {items.length} 个分歧事件 · 前复权收盘口径
             </p>
             {data.status === 'waiting_close' && <p className="text-sm text-warning">当日等待收盘；收盘后按日线重新判断。</p>}
-            {data.status === 'daily_missing' && <p className="text-sm text-warning">该日缺少可核对的日线或连板记录。</p>}
+            {data.status === 'daily_missing' && (
+              <DataRecoveryHint
+                className="mb-3"
+                message="该日缺少可核对的日线或连板记录。"
+                actions={[
+                  { label: '前往同步日 K', to: '/data?open=daily', primary: true },
+                  { label: '前往数据同步', to: '/data' },
+                ]}
+              />
+            )}
             {data.status === 'ok' && (
               <>
                 <TrendKpiStrip

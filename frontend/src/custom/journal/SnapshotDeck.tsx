@@ -12,6 +12,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import type { JournalSnapshotPayload, JournalTradeNote } from '@/lib/api'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { cn } from '@/lib/cn'
 import { fmtAmountYi, fmtPctSigned, pctColorCls } from './helpers'
 
@@ -57,15 +58,15 @@ export function SnapshotDeck({
 
   if (!m) {
     return (
-      <div className="flex items-center justify-between rounded-card border border-border bg-surface/80 px-4 py-2.5 text-xs text-secondary">
-        <span>当前日期暂无盘面快照，仍可纯手工撰写复盘总结。</span>
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary hover:text-foreground"
-        >
-          <RefreshCw className="h-3 w-3" />重试拉取
-        </button>
+      <div className="rounded-card border border-border bg-surface/80 px-4 py-2.5">
+        <DataRecoveryHint
+          compact
+          message="当前日期暂无盘面快照，仍可纯手工撰写复盘总结。"
+          actions={[
+            { label: '重试拉取', onClick: onRefresh },
+            { label: '前往数据同步', to: '/data' },
+          ]}
+        />
       </div>
     )
   }

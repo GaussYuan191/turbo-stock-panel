@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { api } from '@/lib/api'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
@@ -192,14 +193,28 @@ export default function MarketResonance() {
         {showProgress && progress?.status === 'failed' && <p role="alert" className="mb-2 text-sm text-danger">
           行业分钟获取中断，已保存的结果仍可查看，点击「获取数据」可补采。
         </p>}
-        {showProgress && progress?.status === 'unsupported' && <p role="status" className="mb-2 text-sm text-warning">当前未启用内置 A 股公开分钟源。</p>}
+        {showProgress && progress?.status === 'unsupported' && (
+          <DataRecoveryHint
+            compact
+            className="mb-2"
+            message="当前未启用内置 A 股公开分钟源。"
+            actions={[{ label: '前往数据源配置', to: '/settings?tab=data-sources' }]}
+          />
+        )}
         {industryStart.variables?.date === selectedDate && industryStart.variables.scope === scope && industryStart.isError &&
           <p role="alert" className="mb-2 text-sm text-danger">{industryStart.error.message}</p>}
         {acquired?.status === 'acquired' && <p role="status" className="mb-2 text-sm text-foreground">已获取 {acquired.rows.length} 根基准分时并保存。</p>}
         {acquired?.status === 'retained' && <p role="status" className="mb-2 text-sm text-secondary">已保留本地较完整的基准分时。</p>}
         {acquired?.status === 'unavailable' && <p role="status" className="mb-2 text-sm text-warning">当前数据源没有该交易日的基准 1 分钟线。
           {acquired.available_dates.length > 0 && ` 可获取日期 ${acquired.available_dates.join('、')}。`}</p>}
-        {acquired?.status === 'unsupported' && <p role="status" className="mb-2 text-sm text-warning">请在数据源设置中选择支持基准分钟线的数据源。</p>}
+        {acquired?.status === 'unsupported' && (
+          <DataRecoveryHint
+            compact
+            className="mb-2"
+            message="请在数据源设置中选择支持基准分钟线的数据源。"
+            actions={[{ label: '前往数据源配置', to: '/settings?tab=data-sources' }]}
+          />
+        )}
         {showAcquisition && acquire.isError && <p role="alert" className="mb-2 text-sm text-danger">{acquire.error.message}</p>}
         {visible.every(row => !row.prices.size) && !acquiringIndustries && <p className="mb-3 text-sm text-warning">
           {useIndices ? <>
@@ -235,7 +250,16 @@ export default function MarketResonance() {
                 row.minute_members ? `${row.sampled ? '样本 ' : ''}${row.minute_members}/${row.members} 只` : '待补采'}</td>
             </tr>)}</tbody>
           </table>
-        </div> : <p className="text-sm text-secondary">暂无行业成分映射。</p>}
+        </div> : (
+          <DataRecoveryHint
+            compact
+            message="暂无行业成分映射。"
+            actions={[
+              { label: '前往行业板块获取成分', to: '/industry-analysis' },
+              { label: '前往数据同步', to: '/data' },
+            ]}
+          />
+        )}
       </>}
     </div>
   </section>

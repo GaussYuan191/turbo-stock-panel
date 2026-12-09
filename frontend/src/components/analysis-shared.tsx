@@ -477,7 +477,7 @@ export function PresetFetchState({
   hint: string
   isLoading: boolean
   error: unknown
-  onFetch: () => void
+  onFetch?: () => void
 }) {
   const errMsg = error instanceof Error ? error.message : error ? String(error) : ''
   // 缺 Key 是「配置问题」而非「拉取失败」: 换引导文案 + 直达设置
@@ -488,17 +488,26 @@ export function PresetFetchState({
         <DownloadCloud className="mx-auto h-10 w-10 text-muted" strokeWidth={1.5} />
         <h2 className="mt-4 text-[16px] leading-6 font-medium text-foreground">{title}</h2>
         <p className="mt-2 text-sm text-secondary leading-relaxed">{hint}</p>
-        <button
-          onClick={onFetch}
-          disabled={isLoading}
-          className="mt-5 inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:brightness-110 disabled:opacity-60"
-        >
-          {isLoading ? (
-            <><RefreshCw className="h-4 w-4 animate-spin" /> 获取中...</>
-          ) : (
-            <><DownloadCloud className="h-4 w-4" /> 获取数据</>
-          )}
-        </button>
+        {onFetch ? (
+          <button
+            onClick={onFetch}
+            disabled={isLoading}
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:brightness-110 disabled:opacity-60"
+          >
+            {isLoading ? (
+              <><RefreshCw className="h-4 w-4 animate-spin" /> 获取中...</>
+            ) : (
+              <><DownloadCloud className="h-4 w-4" /> 获取数据</>
+            )}
+          </button>
+        ) : (
+          <Link
+            to="/data"
+            className="mt-5 inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:brightness-110"
+          >
+            前往数据页配置扩展数据 <ArrowRight className="h-4 w-4" />
+          </Link>
+        )}
         {errMsg && (
           needKey ? (
             <div className="mt-3 rounded-lg border border-warning/30 bg-warning/[0.06] px-3 py-2.5 text-left">

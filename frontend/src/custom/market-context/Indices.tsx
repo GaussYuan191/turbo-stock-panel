@@ -1,5 +1,6 @@
 import { TrendingUp } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import type { DashboardWidgetContext } from '@/extensions/types'
 import { cnToday } from '@/lib/kline'
 import { useMarketReport } from './data'
@@ -18,9 +19,22 @@ export function Indices({ asOf }: DashboardWidgetContext) {
     {!report ? <Empty>{query.isError ? '行情读取失败，请点刷新重试。' : '正在读取指数与全球行情…'}</Empty> : <>
       {query.isError && <p role="status" className="text-xs text-muted">行情更新失败，保留上次结果。</p>}
       <Section title="主要指数" hint={`北京时间 · 取数 ${report.fetched_at.slice(0, 19).replace('T', ' ')}`}>
-        {asOf && businessDate && businessDate < asOf &&
-          <p className="mb-2 text-xs text-muted">{asOf} 暂无指数行情，显示最近可用收盘数据。</p>}
-        {!businessDate && <p className="mb-2 text-xs text-muted">所选日期暂无指数行情。</p>}
+        {asOf && businessDate && businessDate < asOf && (
+          <DataRecoveryHint
+            compact
+            className="mb-2"
+            message={`${asOf} 暂无指数行情，显示最近可用收盘数据。`}
+            actions={[{ label: '前往数据同步', to: '/data?open=index' }]}
+          />
+        )}
+        {!businessDate && (
+          <DataRecoveryHint
+            compact
+            className="mb-2"
+            message="所选日期暂无指数行情。"
+            actions={[{ label: '前往数据同步', to: '/data?open=index' }]}
+          />
+        )}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 2xl:grid-cols-8">
           {report.indices.map(row => <Link key={row.code} to={`/indices?symbol=${encodeURIComponent(row.code)}`} aria-label={`查看${row.name}日 K`} className="min-w-0 rounded-md hover:bg-elevated/60">
             <Metric title={row.name}
@@ -39,7 +53,13 @@ export function Indices({ asOf }: DashboardWidgetContext) {
             {globalQuotes.map(row => <Metric key={row.code} title={`${row.name} · ${row.market}`}
               value={<span className={changeColor(row.change)}>{num(row.value, row.code === 'hf_OIL' ? 3 : 2)}</span>}
               note={<><div><Change value={row.change} /></div><div>{row.source}{row.time && ` · ${row.time.slice(0, 16)}`}</div></>} />)}
-          </div> : <Empty>全球行情暂不可用。</Empty>}
+          </div> : (
+            <DataRecoveryHint
+              compact
+              message="全球行情暂不可用。"
+              actions={[{ label: '数据源配置', to: '/settings?tab=data-sources' }]}
+            />
+          )}
       </Section>
       {report.errors.length > 0 && <p className="text-xs text-muted">部分公开行情暂不可用，请稍后刷新。</p>}
     </>}

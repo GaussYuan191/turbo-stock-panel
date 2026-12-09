@@ -216,7 +216,11 @@ const ParamField = memo(function ParamField({ def, value, onChange, onApplyValue
           }}
           className={`${FIELD_INPUT_CLS} w-full max-w-[240px] px-1.5`}
         >
-          {def.options.map(o => <option key={o} value={o}>{o}</option>)}
+          {def.options.map(o => {
+            const val = typeof o === 'string' ? o : o.value
+            const lbl = typeof o === 'string' ? o : (o.label ?? o.value)
+            return <option key={val} value={val}>{lbl}</option>
+          })}
         </select>
       </div>
     )

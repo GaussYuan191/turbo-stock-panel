@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useDataStatus } from '@/lib/useSharedQueries'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
 import { motion } from 'framer-motion'
 import { Play, BarChart3, BookmarkPlus, Clock } from 'lucide-react'
@@ -97,6 +99,12 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
   const [rebalance, setRebalance] = useState<'daily' | 'weekly' | 'monthly'>('daily')
   const [fees, setFees] = useState('2')
   const [slippage, setSlippage] = useState('5')
+  const dataStatus = useDataStatus()
+  const enrichedMissing =
+    assetType === 'etf'
+      ? dataStatus.data?.etf_enriched?.trading_days === 0
+      : dataStatus.data?.enriched?.trading_days === 0
+
   const [result, setResult] = useState<FactorBacktestResult | null>(null)
 
   const columns = useQuery({
@@ -349,15 +357,24 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
 
       {/* 结果面板 */}
       <section className="min-w-0 space-y-3 bg-base/15 px-3 py-3 xl:overflow-y-auto">
+        {enrichedMissing && (
+          <div className="text-xs text-warning bg-warning/10 border border-warning/30 rounded-btn px-3 py-2">
+            本地尚未完成{assetType === 'etf' ? 'ETF ' : '股票'}指标计算，请先同步日K并生成 enriched 数据。
+            <Link to="/data" className="ml-2 text-accent underline underline-offset-2">前往数据同步</Link>
+          </div>
+        )}
+
         {result?.error && (
           <div className="text-sm text-danger bg-danger/10 border border-danger/30 rounded-btn px-3 py-2">
             {result.error}
+            <Link to="/data" className="ml-2 text-xs text-accent underline underline-offset-2">前往数据同步</Link>
           </div>
         )}
 
         {run.isError && (
           <div className="text-sm text-danger bg-danger/10 border border-danger/30 rounded-btn px-3 py-2">
             {String((run.error as any).message)}
+            <Link to="/data" className="ml-2 text-xs text-accent underline underline-offset-2">前往数据同步</Link>
           </div>
         )}
 

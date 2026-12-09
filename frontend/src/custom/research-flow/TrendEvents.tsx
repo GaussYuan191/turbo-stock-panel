@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api, type TrendEvent } from '@/lib/api'
@@ -318,7 +319,19 @@ export default function TrendEvents() {
           />
         )}
 
-        {source.data && !visible.length && <p className="text-sm text-secondary">当前筛选条件下暂无事件。</p>}
+        {source.data && !visible.length && (
+          events.length === 0 ? (
+            <DataRecoveryHint
+              message="当前暂无趋势事件，可能是本地日线覆盖不足或自选/持仓为空。"
+              actions={[
+                { label: '前往同步日 K', to: '/data?open=daily', primary: true },
+                { label: '管理自选', to: '/watchlist' },
+              ]}
+            />
+          ) : (
+            <p className="text-sm text-secondary">当前筛选条件下暂无事件。</p>
+          )
+        )}
 
         {visible.length > 0 && viewMode === 'stream' && (
           <>

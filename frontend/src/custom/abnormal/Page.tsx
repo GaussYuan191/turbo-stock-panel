@@ -16,9 +16,10 @@ import { toNavItems, type NavItem } from '@/lib/listNav'
 import { fmtPrice, fmtPct, priceColorClass } from '@/lib/format'
 import { boardTag } from '@/components/stock-table/primitives'
 import { PageHeader } from '@/components/PageHeader'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
-import { useQuoteStatus } from '@/lib/useSharedQueries'
+import { useDataStatus, useQuoteStatus } from '@/lib/useSharedQueries'
 
 /**
  * 异动监控 — 全时段异动中心, 按交易时间线分三个 tab:
@@ -361,6 +362,8 @@ function BenchmarkCard({ q, onOpenStock }: {
 function IntradayView({ onPreview }: {
   onPreview: (r: AbnormalIntradayRow, navList?: NavItem[]) => void
 }) {
+  const dataStatus = useDataStatus()
+  const enrichedEmpty = dataStatus.data?.enriched?.trading_days === 0
   const [sigFilter, setSigFilter] = useState<'all' | IntradaySignalKey>('all')
   const [boardFilter, setBoardFilter] = useState<'all' | (typeof BOARDS)[number]>('all')
   const [query, setQuery] = useState('')
@@ -491,7 +494,32 @@ function IntradayView({ onPreview }: {
                 </td>
               </tr>
             ) : rows.length === 0 ? (
-              <tr><td colSpan={8} className="px-3 py-10 text-center text-muted">{data ? '当前筛选下没有命中标的' : '暂无数据'}</td></tr>
+              <tr>
+                <td colSpan={8} className="px-3 py-10 text-center text-muted">
+                  {enrichedEmpty ? (
+                    <div className="flex justify-center">
+                      <DataRecoveryHint
+                        compact
+                        message="本地尚未同步日 K / 指标数据，无法生成盘中信号。"
+                        actions={[{ label: '前往数据同步', to: '/data', primary: true }]}
+                      />
+                    </div>
+                  ) : data ? (
+                    '当前筛选下没有命中标的'
+                  ) : (
+                    <div className="flex justify-center">
+                      <DataRecoveryHint
+                        compact
+                        message="暂无数据"
+                        actions={[
+                          { label: '刷新', onClick: () => void q.refetch() },
+                          { label: '前往数据同步', to: '/data' },
+                        ]}
+                      />
+                    </div>
+                  )}
+                </td>
+              </tr>
             ) : (
               rows.map((r, i) => (
                 <IntradayRowView key={r.symbol} row={r} rank={i + 1} onPreview={handlePreviewRow} />
@@ -592,6 +620,8 @@ const IntradayRowView = memo(function IntradayRowView({ row, rank, onPreview }: 
 function DeviationView({ onPreview }: {
   onPreview: (r: AbnormalRow, navList?: NavItem[]) => void
 }) {
+  const dataStatus = useDataStatus()
+  const dailyEmpty = dataStatus.data?.daily?.trading_days === 0 || dataStatus.data?.index_daily?.trading_days === 0
   // 主开关: 默认关闭, 开启后才轮询计算 (仅控制本页计算, 后台告警由监控规则驱动)
   const [enabled, setEnabled] = useState(() => storage.abnormalEnabled.get(false))
   // 规则口径面板 (工具栏「?」)
@@ -930,7 +960,28 @@ function DeviationView({ onPreview }: {
                 ) : rows.length === 0 ? (
                   <tr>
                     <td colSpan={9} className="px-3 py-10 text-center text-muted">
-                      {view ? '当前没有满足条件的标的' : '暂无数据'}
+                      {dailyEmpty ? (
+                        <div className="flex justify-center">
+                          <DataRecoveryHint
+                            compact
+                            message="本地日 K 或指数日 K 尚未就绪，暂无法计算异动偏离。"
+                            actions={[{ label: '前往数据同步', to: '/data', primary: true }]}
+                          />
+                        </div>
+                      ) : view ? (
+                        '当前没有满足条件的标的'
+                      ) : (
+                        <div className="flex justify-center">
+                          <DataRecoveryHint
+                            compact
+                            message="暂无数据"
+                            actions={[
+                              { label: '刷新', onClick: () => void overview.refetch() },
+                              { label: '前往数据同步', to: '/data' },
+                            ]}
+                          />
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ) : (

@@ -10,6 +10,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { api, type AnalysisColumn, type ExtDataConfig, type ExtDataField } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
@@ -306,10 +307,15 @@ export function ExtDimensionAnalysis({
         ) : menuQuery.isError ? (
           <div className="rounded-card border border-border bg-surface px-5 py-10 text-center text-sm text-muted">分析菜单不存在或已删除。</div>
         ) : !activeConfig ? (
-          <div className="rounded-card border border-border bg-surface px-5 py-10 text-center">
-            <Database className="mx-auto h-8 w-8 text-muted" />
-            <div className="mt-3 text-sm text-secondary">{emptyHint}</div>
-            <div className="mt-1 text-xs text-muted">请先在“数据”页面新增扩展数据，并在“扩展分析”中创建分析菜单。</div>
+          <div className="rounded-card border border-border bg-surface px-5 py-10">
+            <DataRecoveryHint
+              message={emptyHint}
+              hint="请先在「数据同步」页面新增扩展数据，并在「扩展分析」中创建分析菜单。"
+              actions={[
+                { label: '前往数据页新增扩展数据', to: '/data', primary: true },
+                { label: '管理分析菜单', to: '/analysis' },
+              ]}
+            />
           </div>
         ) : (
           <>
@@ -409,7 +415,17 @@ export function ExtDimensionAnalysis({
                       {rowsQuery.isLoading ? (
                         <tr><td className="px-4 py-8 text-center text-muted" colSpan={Math.max(displayColumns.length, 1)}>加载数据中…</td></tr>
                       ) : tableRows.length === 0 ? (
-                        <tr><td className="px-4 py-8 text-center text-muted" colSpan={Math.max(displayColumns.length, 1)}>暂无明细数据</td></tr>
+                        <tr>
+                          <td className="px-4 py-8" colSpan={Math.max(displayColumns.length, 1)}>
+                            <div className="flex justify-center">
+                              <DataRecoveryHint
+                                compact
+                                message="暂无明细数据"
+                                actions={[{ label: '前往数据页同步扩展数据', to: '/data' }]}
+                              />
+                            </div>
+                          </td>
+                        </tr>
                       ) : tableRows.slice(0, 300).map((row, i) => (
                         <tr key={`${row.symbol ?? row.code ?? i}-${i}`} className="hover:bg-elevated/30">
                           {displayColumns.map(col => (

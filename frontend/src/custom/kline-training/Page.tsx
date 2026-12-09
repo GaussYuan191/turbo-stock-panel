@@ -262,8 +262,15 @@ export function KlineTrainingPage() {
               ))}
             </div>
           ) : sessionsQuery.isError ? (
-            <div className="rounded-card border border-danger/30 bg-danger/10 p-5 text-sm text-danger">
-              加载策略训练档案失败，请刷新重试。
+            <div className="flex items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger/10 p-5 text-sm text-danger">
+              <span>加载策略训练档案失败，请刷新重试。</span>
+              <button
+                type="button"
+                onClick={() => void sessionsQuery.refetch()}
+                className="shrink-0 rounded-btn border border-danger/40 bg-surface px-3 py-1 text-xs font-medium text-danger hover:bg-danger/10"
+              >
+                重试
+              </button>
             </div>
           ) : filteredSessions.length === 0 ? (
             <div className="rounded-card border border-dashed border-border bg-surface py-8">

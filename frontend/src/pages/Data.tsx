@@ -19,7 +19,7 @@ import {
   WandSparkles,
   Upload,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { EndpointTestDialog } from '@/components/EndpointTestDialog'
 import { api, type ExtDataConfig } from '@/lib/api'
 import {
@@ -159,7 +159,36 @@ export function Data() {
     },
   })
 
-  const [openSettings, setOpenSettings] = useState<string | null>(null)
+const OPEN_MODAL_KEYS = new Set([
+  'daily',
+  'adj_factor',
+  'enriched',
+  'index',
+  'minute',
+  'financials',
+  'financial-sync',
+  'regime',
+])
+
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [openSettings, setOpenSettings] = useState<string | null>(() => {
+    const param = searchParams.get('open')
+    return param && OPEN_MODAL_KEYS.has(param) ? param : null
+  })
+  useEffect(() => {
+    const param = searchParams.get('open')
+    if (param && OPEN_MODAL_KEYS.has(param)) {
+      setOpenSettings(param)
+    }
+  }, [searchParams])
+  const closeSettings = useCallback(() => {
+    setOpenSettings(null)
+    if (searchParams.has('open')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('open')
+      setSearchParams(next, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
   const [showScheduleEdit, setShowScheduleEdit] = useState(false)
   const [showInstScheduleEdit, setShowInstScheduleEdit] = useState(false)
   const [indexExtendValue, setIndexExtendValue] = useState(6)
@@ -1036,7 +1065,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'daily' && (
-          <SettingsModal title="日 K · 向前扩展历史" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="日 K · 向前扩展历史" onClose={closeSettings}>
             <ExtendHistoryPanel
               hasCap={hasDailyBatchCap}
               isRunning={!!activeJobId}
@@ -1073,7 +1102,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'enriched' && (
-          <SettingsModal title="Enriched · 计算设置" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="Enriched · 计算设置" onClose={closeSettings}>
             <EnrichedRebuildPanel
               isRunning={!!activeJobId}
               onStart={(jobId) => { setActiveJobId(jobId); setOpenSettings(null) }}
@@ -1084,7 +1113,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'financials' && (
-          <SettingsModal title="财务数据 · 换手率重算" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="财务数据 · 换手率重算" onClose={closeSettings}>
             <EnrichedRebuildPanel
               isRunning={!!activeJobId}
               purpose="turnover"
@@ -1094,7 +1123,7 @@ export function Data() {
           </SettingsModal>
         )}
         {openSettings === 'financial-sync' && (
-          <SettingsModal title="财务数据 · 手动拉取" onClose={() => setOpenSettings(null)} width="max-w-lg">
+          <SettingsModal title="财务数据 · 手动拉取" onClose={closeSettings} width="max-w-lg">
             <FinancialSyncPanel />
           </SettingsModal>
         )}
@@ -1102,7 +1131,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'regime' && (
-          <SettingsModal title="市场环境 · 计算设置" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="市场环境 · 计算设置" onClose={closeSettings}>
             <RegimeConfigCard />
           </SettingsModal>
         )}
@@ -1110,7 +1139,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'pipeline-scope' && (
-          <SettingsModal title="盘后管道 · 拉取内容" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="盘后管道 · 拉取内容" onClose={closeSettings}>
             <PipelineScopeConfig />
           </SettingsModal>
         )}
@@ -1118,7 +1147,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'page-settings' && (
-          <SettingsModal title="页面设置 · 数据画像卡片" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="页面设置 · 数据画像卡片" onClose={closeSettings}>
             <PageSettingsModal caps={mergedCaps} />
           </SettingsModal>
         )}
@@ -1126,7 +1155,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'index' && (
-          <SettingsModal title="指数 · 手动获取" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="指数 · 手动获取" onClose={closeSettings}>
             <div className="space-y-4">
               <div className="rounded-card border border-border bg-base/30 p-4 space-y-3">
                 <div>
@@ -1227,15 +1256,15 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'minute' && (
-          <SettingsModal title="分钟 K · 同步设置" width="max-w-4xl" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden" onClose={() => setOpenSettings(null)}>
-            <MinuteSyncConfig hasCap={hasMinuteCap} onClose={() => setOpenSettings(null)} onJobStart={(jobId) => { setActiveJobId(jobId); setOpenSettings(null) }} />
+          <SettingsModal title="分钟 K · 同步设置" width="max-w-4xl" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden" onClose={closeSettings}>
+            <MinuteSyncConfig hasCap={hasMinuteCap} onClose={closeSettings} onJobStart={(jobId) => { setActiveJobId(jobId); setOpenSettings(null) }} />
           </SettingsModal>
         )}
       </AnimatePresence>
 
       <AnimatePresence>
         {openSettings === 'adj_factor' && (
-          <SettingsModal title="除权因子 · 同步设置" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="除权因子 · 同步设置" onClose={closeSettings}>
             <AdjFactorSyncConfig
               hasCap={hasAdjCap}
               providerDisplay={routeProviderDisplay(matrix.data, 'adj_factor')}

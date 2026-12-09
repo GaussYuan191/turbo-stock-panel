@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import * as echarts from 'echarts'
 import {
   Activity, RefreshCw, Loader2, Gauge, TrendingUp, TrendingDown, Minus,
@@ -836,8 +837,17 @@ export function Regime() {
       ) : (
         <div className="regime-placeholder" role={history.isError ? 'alert' : 'status'}>
           {history.isLoading ? '正在加载情绪周期…' : history.isError ? <><p>情绪周期加载失败，请重试。</p><button type="button" onClick={() => history.refetch()}>重新加载</button></>
-            : latest && hasPhaseData ? '最新交易日暂无情绪阶段数据，可点击「重算」补全。'
-              : '市场阶段(情绪周期)数据尚未生成 — 点击右上角「重算」即可回填全部历史阶段与主线'}
+            : (
+              <DataRecoveryHint
+                compact
+                message={latest && hasPhaseData ? '最新交易日暂无情绪阶段数据，可点击「重算」补全。'
+                  : '市场阶段(情绪周期)数据尚未生成 — 点击右上角「重算」即可回填全部历史阶段与主线'}
+                actions={[
+                  { label: recomputing ? '重算中…' : '立即重算', onClick: () => void handleRecompute(), disabled: recomputing, primary: true },
+                  { label: '前往数据同步', to: '/data?open=regime' },
+                ]}
+              />
+            )}
         </div>
       )}
 
@@ -1042,7 +1052,18 @@ export function Regime() {
                         </button>
                       </span>
                     )
-                    : <span className="text-muted">暂无主线数据 — 点击「重算」回填, 或检查过滤设置</span>}
+                    : (
+                      <div className="flex justify-center">
+                        <DataRecoveryHint
+                          compact
+                          message="暂无主线数据 — 点击「重算」回填, 或检查过滤设置"
+                          actions={[
+                            { label: recomputing ? '重算中…' : '立即重算', onClick: () => void handleRecompute(), disabled: recomputing },
+                            { label: '前往数据同步', to: '/data?open=regime' },
+                          ]}
+                        />
+                      </div>
+                    )}
                 </td></tr>
               )}
             </tbody>
@@ -1102,8 +1123,21 @@ export function Regime() {
           </div>
         ) : (
           <div className="regime-placeholder" role={history.isError ? 'alert' : 'status'}>
-            <p>{history.isError ? '环境数据加载失败，请重试。' : '暂无环境数据，请先运行盘后管道或点击「重算」。'}</p>
-            {history.isError && <button type="button" onClick={() => history.refetch()} disabled={history.isFetching}>重新加载</button>}
+            {history.isError ? (
+              <>
+                <p>环境数据加载失败，请重试。</p>
+                <button type="button" onClick={() => history.refetch()} disabled={history.isFetching}>重新加载</button>
+              </>
+            ) : (
+              <DataRecoveryHint
+                compact
+                message="暂无环境数据，请先运行盘后管道或点击「重算」。"
+                actions={[
+                  { label: recomputing ? '重算中…' : '立即重算', onClick: () => void handleRecompute(), disabled: recomputing, primary: true },
+                  { label: '前往数据同步', to: '/data?open=regime' },
+                ]}
+              />
+            )}
           </div>
         )}
 

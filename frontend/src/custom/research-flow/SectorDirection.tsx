@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api } from '@/lib/api'
@@ -39,7 +40,22 @@ export default function SectorDirection() {
           {filters.map(filter => <button type="button" className={`${actionClass} ${direction === filter.key ? 'text-accent' : ''}`}
             key={filter.key} aria-pressed={direction === filter.key} onClick={() => setDirection(filter.key)}>{filter.label}</button>)}
         </div>
-        {!rows.length ? <p className="text-sm text-secondary">{items.length ? '当前筛选没有匹配板块。' : '所选日缺少收盘行情或板块成分。'}</p> :
+        {!rows.length ? (
+          items.length ? (
+            <p className="text-sm text-secondary">当前筛选没有匹配板块。</p>
+          ) : (
+            <DataRecoveryHint
+              message="所选日缺少收盘行情或板块成分。"
+              actions={[
+                { label: '前往同步日 K', to: '/data?open=daily', primary: true },
+                {
+                  label: scope === 'industry' ? '获取行业成分' : '获取概念成分',
+                  to: scope === 'industry' ? '/industry-analysis' : '/concept-analysis',
+                },
+              ]}
+            />
+          )
+        ) :
           <div className="rounded-card border border-border bg-surface table-scroll">
             <table className={`${tableClass} min-w-[680px]`}>
               <thead><tr>{['板块', '等权涨跌幅', '上涨 / 日线覆盖', '成交方向强度（元）', '成交额（元）', '成交额覆盖', '领涨股'].map(title => <th key={title}>{title}</th>)}</tr></thead>

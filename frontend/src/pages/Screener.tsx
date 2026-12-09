@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { ScanSearch, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal } from 'lucide-react'
@@ -1312,7 +1313,25 @@ export function Screener() {
                   title={filterActive(filter) ? '筛选后无命中' : '今日无命中'}
                   hint={filterActive(filter)
                     ? '当前筛选条件过严, 试试放宽或重置筛选。'
-                    : '可能数据未跑盘后管道,或策略条件过于严苛。试试 POST /api/pipeline/run。'}
+                    : '可能尚未同步当日数据，或当前策略条件较严苛。'}
+                  action={!filterActive(filter) ? (
+                    <>
+                      <Link
+                        to="/data"
+                        className="inline-flex items-center rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white hover:brightness-110"
+                      >
+                        前往数据同步
+                      </Link>
+                      {(activeStrategy && strategyMap.get(activeStrategy)?.timeframes?.includes('1m')) && (
+                        <Link
+                          to="/data?open=minute"
+                          className="inline-flex items-center rounded-btn border border-border bg-surface px-3 py-1.5 text-xs font-medium text-secondary hover:border-accent/40 hover:text-accent"
+                        >
+                          同步分钟 K
+                        </Link>
+                      )}
+                    </>
+                  ) : undefined}
                 />
               ) : (
                 <>
@@ -1367,7 +1386,11 @@ export function Screener() {
                 ) : (
                   <>
                     <span className="text-sm text-secondary">点击策略卡片查看策略结果</span>
-                    <span className="text-[11px] text-muted">若提示 enriched 表无数据，请先运行盘后管道</span>
+                    <span className="text-[11px] text-muted">
+                      若提示 enriched 表无数据，请先
+                      <Link to="/data" className="mx-1 text-accent hover:underline">前往数据同步</Link>
+                      运行盘后管道
+                    </span>
                   </>
                 )}
               </div>

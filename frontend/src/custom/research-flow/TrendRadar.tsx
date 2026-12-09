@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import type { TrendWorkbenchDimensions, TrendWorkbenchItem } from '@/lib/api'
@@ -434,7 +435,28 @@ export default function TrendRadar() {
           />
         )}
 
-        {workbench.data && !rows.length && <p className="text-sm text-secondary">当前筛选条件下暂无标的。</p>}
+        {workbench.data && items.some(item => item.state === 'insufficient') && (
+          <DataRecoveryHint
+            compact
+            className="mb-3"
+            message="部分标的历史日 K 不足，趋势评分显示为「数据不足」。"
+            actions={[{ label: '同步日 K 补齐评分', to: '/data?open=daily' }]}
+          />
+        )}
+
+        {workbench.data && !rows.length && (
+          items.length === 0 ? (
+            <DataRecoveryHint
+              message="暂无观察池或登记持仓标的。"
+              actions={[
+                { label: '管理自选', to: '/watchlist', primary: true },
+                { label: '登记持仓', to: '/lots' },
+              ]}
+            />
+          ) : (
+            <p className="text-sm text-secondary">当前筛选条件下暂无标的。</p>
+          )
+        )}
 
         {rows.length > 0 && (
           <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)]">

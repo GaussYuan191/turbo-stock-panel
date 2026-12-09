@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { RefreshCw, ChevronDown, Flame, Settings2, X, Bell, BellOff, AlertCircle } from 'lucide-react'
 import { DatePicker } from '@/components/DatePicker'
@@ -609,11 +609,14 @@ function MonitorMenu({ stock, direction, sealMode, monitorRule, anchorRect, hasD
             </div>
           </div>
 
-          {/* 权限提示 (免费用户) */}
+          {/* 能力提示 */}
           {!hasDepth && (
             <div className="flex items-start gap-1.5 rounded border border-amber-400/30 bg-amber-400/5 px-2 py-1.5 text-[10px] leading-relaxed text-amber-400/90">
               <AlertCircle className="h-3 w-3 shrink-0 mt-px" />
-              <span>当前 Key 权限无法获取五档行情,后续会适配免费数据源</span>
+              <span>
+                当前数据源暂未提供五档盘口。
+                <Link to="/settings?tab=data-sources" className="ml-1 text-accent hover:underline">配置数据源</Link>
+              </span>
             </div>
           )}
         </div>
@@ -1631,8 +1634,68 @@ function LimitLadderView({ search }: { search: string }) {
   if (!data || rawTiers.length === 0) {
     return (
       <div className="flex flex-col h-full">
-        <PageHeader title={direction === 'down' ? '连跌梯队' : '连板梯队'} />
-        <EmptyState icon={Flame} title={direction === 'down' ? '暂无连跌数据' : '暂无连板数据'} hint={direction === 'down' ? '该日期无跌停股或 enriched 数据未就绪' : '该日期无涨停股或 enriched 数据未就绪'} />
+        <PageHeader
+          title={direction === 'down' ? '连跌梯队' : '连板梯队'}
+          titleExtra={
+            <div className="flex items-center rounded-full bg-elevated/60 p-0.5">
+              <button
+                onClick={() => direction !== 'up' && toggleDirection('up')}
+                className={`flex items-center gap-1 px-2.5 h-7 rounded-full text-xs tabular-nums transition-all ${
+                  direction === 'up' ? 'bg-bull/15 text-bull font-semibold' : 'text-muted hover:text-bull/70'
+                }`}
+              >
+                <span>涨停</span>
+                <span>{data?.counts?.up ?? 0}</span>
+              </button>
+              <button
+                onClick={() => direction !== 'down' && toggleDirection('down')}
+                className={`flex items-center gap-1 px-2.5 h-7 rounded-full text-xs tabular-nums transition-all ${
+                  direction === 'down' ? 'bg-bear/15 text-bear font-semibold' : 'text-muted hover:text-bear/70'
+                }`}
+              >
+                <span>跌停</span>
+                <span>{data?.counts?.down ?? 0}</span>
+              </button>
+            </div>
+          }
+          right={
+            <div className="flex items-center gap-2">
+              <DatePicker value={dateValue} onChange={setAsOf} />
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                disabled={isFetching}
+                className="inline-flex items-center gap-1 rounded-btn border border-border px-2.5 py-1 text-xs text-secondary hover:text-foreground disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+                刷新
+              </button>
+            </div>
+          }
+        />
+        <EmptyState
+          icon={Flame}
+          title={direction === 'down' ? '暂无连跌数据' : '暂无连板数据'}
+          hint={direction === 'down' ? '该日期无跌停股或 enriched 数据未就绪' : '该日期无涨停股或 enriched 数据未就绪'}
+          action={
+            <>
+              <Link
+                to="/data"
+                className="inline-flex items-center rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white hover:brightness-110"
+              >
+                前往数据同步
+              </Link>
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                disabled={isFetching}
+                className="inline-flex items-center rounded-btn border border-border bg-surface px-3 py-1.5 text-xs font-medium text-secondary hover:border-accent/40 hover:text-accent disabled:opacity-50"
+              >
+                重新加载
+              </button>
+            </>
+          }
+        />
       </div>
     )
   }

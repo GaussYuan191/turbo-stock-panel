@@ -8,6 +8,7 @@ import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
 import { PageHeader } from '@/components/PageHeader'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { Modal } from '@/components/Modal'
 import { DatePicker } from '@/components/DatePicker'
 import { DateShortcuts } from '@/components/DateShortcuts'
@@ -174,7 +175,16 @@ export function Lots() {
               <div className="mt-1 text-[11px] text-muted/70">记录一笔买入后, 系统会按成本价 ± 止盈/止损% 生成价格监控; 填了到期日则自动生成到期提醒。这里只用于生成提醒, 不是持仓记账。</div>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-border bg-surface/40 shadow-sm">
+            <div className="space-y-3">
+              {!dailyQuery.isLoading && lots.some(lot => lastPrices[lot.symbol] == null) && (
+                <DataRecoveryHint
+                  compact
+                  className="rounded-card border border-warning/30 bg-warning/5 px-3 py-2"
+                  message="部分持仓标的缺少本地日 K，现价与盈亏暂不可算。"
+                  actions={[{ label: '前往同步日 K', to: '/data?open=daily' }]}
+                />
+              )}
+              <div className="overflow-hidden rounded-xl border border-border bg-surface/40 shadow-sm">
               <div className="table-scroll">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -261,6 +271,7 @@ export function Lots() {
                     ))}
                   </tbody>
                 </table>
+              </div>
               </div>
             </div>
           )}

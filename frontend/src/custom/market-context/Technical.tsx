@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CandlestickChart } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import type { DashboardWidgetContext } from '@/extensions/types'
 import { KlinePeriodControls } from '@/components/charts/KlinePeriodControls'
 import { LightweightDaily } from '@/components/charts/LightweightDaily'
@@ -94,6 +95,17 @@ export function Technical({ asOf }: DashboardWidgetContext) {
         {computed.data?.errors.map(item => `${item.name}：${item.message}`).join(' · ') || '指标计算失败，请重试。'}
       </p>}
       {minute && (minutes.query.data?.partial || minutes.refreshFailed) && <p role="status" className="text-xs text-muted">数据源暂不可用，显示已取得的行情。</p>}
-    </> : <Empty>{query.isFetching || (minute && minutes.refreshing) ? '正在读取公开 K 线…' : query.isError || (minute && minutes.refreshFailed) ? 'K 线读取失败，请点刷新重试。' : '所选日期暂无公开 K 线。'}</Empty>}
+    </> : query.isFetching || (minute && minutes.refreshing) ? (
+      <Empty>正在读取公开 K 线…</Empty>
+    ) : (
+      <DataRecoveryHint
+        compact
+        message={query.isError || (minute && minutes.refreshFailed) ? 'K 线读取失败，请点刷新重试。' : '所选日期暂无公开 K 线。'}
+        actions={[
+          { label: '前往数据同步', to: minute ? '/data?open=minute' : '/data?open=index' },
+          { label: '数据源配置', to: '/settings?tab=data-sources' },
+        ]}
+      />
+    )}
   </Widget>
 }

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api, type ResearchDipCandidate } from '@/lib/api'
@@ -447,9 +448,14 @@ export default function DipBuy() {
               <span className="font-mono text-foreground">{items.length}</span> 只候选
             </p>
             {data.status !== 'ok' && (
-              <p className="text-sm text-warning">
-                {data.status === 'missing' ? '所选日无已落盘的收盘数据。' : '前复权日线覆盖不足 31 个交易日。'}
-              </p>
+              <DataRecoveryHint
+                className="mb-3"
+                message={data.status === 'missing' ? '所选日无已落盘的收盘数据。' : '前复权日线覆盖不足 31 个交易日。'}
+                actions={[
+                  { label: '前往同步日 K', to: '/data?open=daily', primary: true },
+                  { label: '查看除权因子', to: '/data?open=adj_factor' },
+                ]}
+              />
             )}
             {data.status === 'ok' && (
               <>

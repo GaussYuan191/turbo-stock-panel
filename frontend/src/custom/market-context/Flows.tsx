@@ -1,4 +1,5 @@
 import { Coins } from 'lucide-react'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import type { DashboardWidgetContext } from '@/extensions/types'
 import { type FlowRow, useMarketReport } from './data'
 import { Change, Empty, Section, Widget, yuan } from './shared'
@@ -53,13 +54,27 @@ export function Flows({ asOf, turnover, openStock }: DashboardWidgetContext) {
           <Change value={row.change_pct == null ? null : row.change_pct * 100} />
           <span className="font-mono tabular-nums">{yuan(row.amount)}</span>
         </li>)}
-      </ul> : <Empty>当前日期暂无成交额排行。</Empty>}
+      </ul> : (
+        <DataRecoveryHint
+          compact
+          message="当前日期暂无成交额排行。"
+          actions={[{ label: '前往数据同步', to: '/data' }]}
+        />
+      )}
     </Section>
     <Section title="龙虎榜" hint={report?.date ? `东方财富 · ${report.date} · 按单条上榜记录净额排序` : '东方财富 · 交易公开信息'}>
       {report?.dragon_in || report?.dragon_out ? <div className="grid grid-cols-2 gap-3">
         {report.dragon_in ? <FlowList rows={report.dragon_in} openStock={openStock} /> : <Empty>龙虎榜净流入暂不可用。</Empty>}
         {report.dragon_out ? <FlowList rows={report.dragon_out} outgoing openStock={openStock} /> : <Empty>龙虎榜净流出暂不可用。</Empty>}
-      </div> : <Empty>{query.isPending ? '正在读取龙虎榜…' : '当前交易日的龙虎榜暂不可用。'}</Empty>}
+      </div> : query.isPending ? (
+        <Empty>正在读取龙虎榜…</Empty>
+      ) : (
+        <DataRecoveryHint
+          compact
+          message="当前交易日的龙虎榜暂不可用。"
+          actions={[{ label: '数据源配置', to: '/settings?tab=data-sources' }]}
+        />
+      )}
     </Section>
     </div>
   </Widget>

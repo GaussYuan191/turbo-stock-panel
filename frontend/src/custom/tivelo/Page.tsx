@@ -380,7 +380,10 @@ export function JobDetail({
                 </div>
               )}
               {!backtestScope && capture.datasets.some(item => item.kind === 'tsp_repository_factors') && (
-                <p className="text-secondary">策略回测需要同一范围的原始日K和完整复权因子。可按下方覆盖信息补齐数据，再生成快照。</p>
+                <p className="text-secondary">
+                  策略回测需要同一范围的原始日K和完整复权因子。可按下方覆盖信息补齐数据，再生成快照。
+                  <Link to="/data" className="ml-1.5 text-accent hover:underline">前往数据页补齐日 K / 复权因子</Link>
+                </p>
               )}
               <ul aria-label="快照数据覆盖" className="divide-y divide-border">
                 {snapshot.data.datasets.map((dataset) => (

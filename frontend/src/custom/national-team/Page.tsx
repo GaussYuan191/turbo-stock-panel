@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Landmark } from 'lucide-react'
 import { DatePicker } from '@/components/DatePicker'
@@ -136,7 +137,11 @@ export function NationalTeam() {
               <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">{formatYi(latest?.size, '亿元')}</dd>
             </div>
           </dl>
-        ) : <QueryStatus>{days.length ? '该统计范围缺少完整的样本份额，可查看单个指数分组。' : '所选日期内暂无 ETF 日频记录。'}</QueryStatus>)}
+        ) : (
+          <QueryStatus retry={() => void etf.refetch()}>
+            {days.length ? '该统计范围缺少完整的样本份额，可查看单个指数分组。' : '所选日期内暂无 ETF 日频记录。'}
+          </QueryStatus>
+        ))}
         {etf.data?.incomplete && <QueryStatus>部分样本档案暂不可用，缺失日期在图表中留空。</QueryStatus>}
         {groups.length > 0 && <details className="px-4 py-2 text-xs leading-loose text-muted">
           <summary className="w-fit cursor-pointer">查看样本范围</summary>
@@ -160,12 +165,38 @@ export function NationalTeam() {
           </div>
           {index.isPending && <QueryStatus>正在加载指数日K…</QueryStatus>}
           {index.isError && <QueryStatus retry={() => void index.refetch()}>指数日K加载失败。</QueryStatus>}
-          {index.isSuccess && !bars.length && <QueryStatus>所选日期内暂无指数日K，可在数据页同步。</QueryStatus>}
+          {index.isSuccess && !bars.length && (
+            <QueryStatus retry={() => void index.refetch()}>
+              所选日期内暂无指数日K，
+              <Link to="/data?open=index" className="text-accent hover:underline">前往同步指数日 K</Link>。
+            </QueryStatus>
+          )}
         </div>
         {bars.length > 0 || days.length > 0 ? <TrendsChart
           key={`${range.start}/${range.end}`} bars={bars} days={days} groups={groups} group={activeGroup}
         /> : !index.isPending && !etf.isPending && <div className={panel}>
-          <EmptyState icon={Landmark} title="暂无可绘制的行情" hint="试试包含交易日的日期区间。" />
+          <EmptyState
+            icon={Landmark}
+            title="暂无可绘制的行情"
+            hint="试试包含交易日的日期区间，或先同步指数日 K。"
+            action={
+              <>
+                <Link
+                  to="/data?open=index"
+                  className="inline-flex items-center rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white hover:brightness-110"
+                >
+                  前往同步指数日 K
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => { void index.refetch(); void etf.refetch() }}
+                  className="inline-flex items-center rounded-btn border border-border bg-surface px-3 py-1.5 text-xs font-medium text-secondary hover:border-accent/40 hover:text-accent"
+                >
+                  重新获取
+                </button>
+              </>
+            }
+          />
         </div>}
       </section>
 

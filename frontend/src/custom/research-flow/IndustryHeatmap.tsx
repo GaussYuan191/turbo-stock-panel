@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api } from '@/lib/api'
@@ -90,9 +91,27 @@ export default function IndustryHeatmap() {
         <p className="mb-3 text-sm text-secondary">
           {actual} {at} · {rows.filter(row => row.change != null).length}/{rows.length} 个行业有涨幅 · 面积按映射成分数 · 行业归属取当前分类快照
         </p>
-        {!data.times.includes(at) && <p className="mb-3 text-sm text-warning">该时点缺少行业分钟数据，收盘视图可显示同日的日线值。</p>}
+        {!data.times.includes(at) && (
+          <DataRecoveryHint
+            compact
+            className="mb-3"
+            message="该时点缺少行业分钟数据，收盘视图可显示同日的日线值。"
+            actions={[
+              { label: '前往同步分钟 K', to: '/data?open=minute' },
+              { label: '盘中全量分钟设置', to: '/settings?tab=monitoring&highlight=minute-refresh' },
+            ]}
+          />
+        )}
         {rows.length ? <ResearchChart option={option} label="行业涨跌分布" onItem={pick} />
-          : <p className="text-sm text-secondary">当前没有可用的行业分类或成分映射。</p>}
+          : (
+            <DataRecoveryHint
+              message="当前没有可用的行业分类或成分映射。"
+              actions={[
+                { label: '前往行业板块获取成分', to: '/industry-analysis', primary: true },
+                { label: '前往数据同步', to: '/data' },
+              ]}
+            />
+          )}
         <div className="mt-4 grid gap-4 xl:grid-cols-2">
           {!!rows.length && <div className="max-h-80 rounded-card border border-border bg-surface table-scroll">
             <table className={tableClass}>
@@ -108,7 +127,14 @@ export default function IndustryHeatmap() {
             <h2 className="px-3 py-2 text-sm font-semibold">{selected.name} · 同日收盘成分</h2>
             {drill.isPending && <p className="px-3 py-2 text-sm text-secondary">正在读取成分行情…</p>}
             {drill.isError && <p role="alert" className="px-3 py-2 text-sm text-danger">成分行情读取失败。</p>}
-            {drill.data && !drill.data.items.length && <p className="px-3 py-2 text-sm text-secondary">该日没有可用的成分收盘数据。</p>}
+            {drill.data && !drill.data.items.length && (
+              <DataRecoveryHint
+                compact
+                className="px-3 py-2"
+                message="该日没有可用的成分收盘数据。"
+                actions={[{ label: '前往同步日 K', to: '/data?open=daily' }]}
+              />
+            )}
             {!!drill.data?.items.length && <table className={tableClass}>
               <thead><tr><th>证券</th><th>收盘涨跌幅</th></tr></thead>
               <tbody>{drill.data.items.map(({ symbol, name, change }) => <tr key={symbol}>

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { DatePicker } from '@/components/DatePicker'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
@@ -88,7 +89,14 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
           <span>最高连板 <strong className="text-foreground">{maxHeight == null ? '—' : `${maxHeight} 板`}</strong></span>
           <span>连板层数 <strong className="text-foreground">{heights.length}</strong></span>
           {monitor && <span>涨停 {data.counts?.up ?? '—'} · 跌停 {data.counts?.down ?? '—'}</span>}
-          <span className={data.sealed_ready ? '' : 'text-warning'}>{data.sealed_ready ? '已取得封单证据' : '封单证据不足'}</span>
+          <span className={data.sealed_ready ? '' : 'text-warning'}>
+            {data.sealed_ready ? '已取得封单证据' : (
+              <>
+                封单证据不足
+                <Link to="/settings?tab=data-sources" className="ml-1.5 text-accent hover:underline">配置数据源</Link>
+              </>
+            )}
+          </span>
         </div>
         {context.isError && <p className="mb-3 text-sm text-warning">题材与换手读取失败，仍可查看梯队。</p>}
         {topThemes.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
@@ -104,7 +112,19 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
             {level} 板 · {count} 只
           </button>)}
         </div>
-        {!filtered.length && <p className="text-sm text-secondary">当前交易日和筛选条件下暂无符合的连板记录。</p>}
+        {!filtered.length && (
+          rows.length > 0 ? (
+            <p className="text-sm text-secondary">当前交易日和筛选条件下暂无符合的连板记录。</p>
+          ) : (
+            <DataRecoveryHint
+              message="当前交易日暂无连板记录或本地行情尚未就绪。"
+              actions={[
+                { label: '前往数据同步', to: '/data', primary: true },
+                { label: '刷新梯队', onClick: () => { void ladder.refetch(); if (actual) void context.refetch() } },
+              ]}
+            />
+          )
+        )}
         {filtered.length > 0 && <div className="rounded-card border border-border bg-surface table-scroll">
           <table className="w-full min-w-[570px] text-left text-sm">
             <thead className="bg-elevated/40 text-secondary"><tr>

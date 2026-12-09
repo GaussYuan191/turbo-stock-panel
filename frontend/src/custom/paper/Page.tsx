@@ -26,6 +26,7 @@ import { cn } from '@/lib/cn'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { boardTag } from '@/components/stock-table/primitives'
 import { PageHeader } from '@/components/PageHeader'
+import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { Modal } from '@/components/Modal'
 import { StrategyExecutionPanel } from './StrategyExecutionPanel'
 import { executionApi, executionListKey } from './executionClient'
@@ -842,7 +843,11 @@ function CandidateCompareCard({ paper }: { paper: PaperCompareStats }) {
         </div>
       ) : (
         <div className="mt-2 text-[11px] leading-relaxed text-muted">
-          在策略页保存回测候选后, 可与模拟盘同口径对比 (累计/年化/回撤/胜率等)。
+          <DataRecoveryHint
+            compact
+            message="在策略页保存回测候选后, 可与模拟盘同口径对比 (累计/年化/回撤/胜率等)。"
+            actions={[{ label: '前往策略回测', to: '/backtest' }]}
+          />
         </div>
       )}
     </div>
@@ -1595,6 +1600,14 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
         }
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        {quoteStatus?.mode === 'none' && (
+          <DataRecoveryHint
+            compact
+            className="mb-4 rounded-card border border-warning/30 bg-warning/5 px-3 py-2"
+            message="实时行情当前不可用 — 模拟盘盘中实时估算与自动跟单无法获取最新价。"
+            actions={[{ label: '前往数据源配置', to: '/settings?tab=data-sources', primary: true }]}
+          />
+        )}
         {cmpQ.isLoading ? (
           <div className="py-16 text-center text-sm text-muted">加载中…</div>
         ) : cmpQ.isError ? (
@@ -2273,7 +2286,15 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
           <div className="min-w-0 space-y-4">
             <div className="rounded-card border border-border bg-surface p-4">
               <div className="text-sm font-medium">净值曲线 <span className="ml-1 text-[10px] text-muted">按交易日收盘定版</span></div>
-              {nav.length > 0 ? <NavChart nav={nav} /> : <div className="py-10 text-center text-xs text-muted">暂无定版净值 — 交易日盘后管道自动结算</div>}
+              {nav.length > 0 ? <NavChart nav={nav} /> : (
+                <div className="flex justify-center py-10">
+                  <DataRecoveryHint
+                    compact
+                    message="暂无定版净值 — 交易日盘后管道自动结算"
+                    actions={[{ label: '前往数据同步', to: '/data' }]}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="rounded-card border border-border bg-surface p-4">

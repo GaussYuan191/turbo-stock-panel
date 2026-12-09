@@ -117,7 +117,7 @@ export function useParamSweep(strategies: StrategyDetail[], onStrategyChange?: (
       const s = sweeps[p.id]
       if (!s?.enabled) continue
       if (p.type === 'bool') grid[p.id] = [true, false]
-      else if (p.type === 'select') grid[p.id] = p.options ?? []
+      else if (p.type === 'select') grid[p.id] = (p.options ?? []).map(o => (typeof o === 'string' ? o : o.value))
       else if (p.type === 'float' || p.type === 'int') grid[p.id] = { min: Number(s.min), max: Number(s.max), step: Number(s.step) }
       // string 等类型不支持范围展开, 跳过不可扫描参数
     }

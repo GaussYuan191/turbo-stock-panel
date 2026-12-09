@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence } from 'framer-motion'
 import {
@@ -412,7 +413,7 @@ export function IndustryAnalysis() {
             hint="从同花顺获取行业分类数据后即可使用行业板块"
             isLoading={fetchMutation.isPending}
             error={fetchMutation.error}
-            onFetch={() => fetchMutation.mutate()}
+            onFetch={activeConfigId ? () => fetchMutation.mutate() : undefined}
           />
         </div>
         <AnimatePresence>
@@ -504,7 +505,19 @@ export function IndustryAnalysis() {
               onFetch={() => fetchMutation.mutate()}
             />
           ) : (
-            <EmptyState icon={Layers3} title="未匹配到行业数据" hint={resolved.hint || '请检查扩展数据是否包含行业/板块相关字段'} />
+            <EmptyState
+              icon={Layers3}
+              title="未匹配到行业数据"
+              hint={resolved.hint || '请检查扩展数据是否包含行业/板块相关字段'}
+              action={
+                <Link
+                  to="/data"
+                  className="inline-flex items-center rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white hover:brightness-110"
+                >
+                  前往数据页检查扩展数据
+                </Link>
+              }
+            />
           )}
         </div>
       </div>
