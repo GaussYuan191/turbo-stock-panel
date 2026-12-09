@@ -114,8 +114,8 @@ def test_assistant_executes_latest_minute_partition(monkeypatch, context):
     }))
     seen = []
 
-    def history(self, as_of, current):
-        seen.append(as_of)
+    def history(self, as_of, current, *, days):
+        seen.append((as_of, days))
         return pl.DataFrame({"symbol": ["600001.SH"], "close": [10.2],
                              "datetime": [datetime(2026, 10, 21, 10, 0)]})
 
@@ -123,7 +123,7 @@ def test_assistant_executes_latest_minute_partition(monkeypatch, context):
     result = assistant_tools._run_strategy({"strategy_id": "custom_minute"}, context)
     assert result["total"] == 1
     assert result["timeframe"] == "1m" and result["as_of"] == str(minute_day)
-    assert seen == [minute_day]
+    assert seen == [(minute_day, 1)]
 
 
 def test_assistant_can_create_existing_intraday_signal(context):
