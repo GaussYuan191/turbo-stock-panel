@@ -78,7 +78,10 @@ def loose_zip(files: dict[str, bytes]) -> bytes:
     with io.BytesIO() as buffer:
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, payload in files.items():
-                archive.writestr(name, payload)
+                info = zipfile.ZipInfo(name)
+                # 保留测试条目原名，避免 Windows 上的 zipfile 写入时自动转换分隔符。
+                info.filename = name
+                archive.writestr(info, payload)
         return buffer.getvalue()
 
 
@@ -151,6 +154,66 @@ def test_non_matrix_signals_are_not_exempted_by_their_names(env):
     preview = resource_bundle.inspect_resources([("custom_a.py", code.encode())])
     item = next(entry for entry in preview["entries"] if entry["kind"] == "strategy")
     assert "缺少依赖: signal_factor_rank_entry" in item["issues"]
+
+
+@pytest.mark.parametrize("backend_in_meta", [False, True])
+def test_minute_scoring_outputs_allow_zip_export_and_import(env, tmp_path, monkeypatch, backend_in_meta):
+    sid = "custom_minute_score"
+    meta = {"id": sid, "name": "分钟评分", "timeframes": ["1m"], "scoring": {"signal_score": 1.0}}
+    if backend_in_meta:
+        meta["execution_backend"] = "minute_filter"
+    code = f"import polars as pl\nMETA: dict = {meta!r}\n"
+    if not backend_in_meta:
+        code += 'EXECUTION_BACKEND: str = "minute_filter"\n'
+    code += '''SCORING = {"setup_quality": 1.0}
+def filter_minute_history(df, params):
+    return df.with_columns(signal_score=pl.lit(1.0), setup_quality=pl.lit(2.0))
+'''
+    strategy_path = f"strategies/custom/{sid}.py"
+    override_path = f"user_data/strategy_overrides/{sid}.json"
+    signal_path = "user_data/custom_signals/minute_cross.json"
+    settings_doc = {"scoring": {"signal_score": 0.4, "setup_quality": 0.3, "uf_shared": 0.2, "csgi_minute_cross": 0.1}}
+    write(env[0] / strategy_path, code)
+    write(env[0] / override_path, settings_doc)
+    write(env[0] / signal_path, {
+        "id": "minute_cross", "name": "盘中均价上穿", "kind": "entry", "timeframe": "intraday", "enabled": True,
+        "conditions": [{"left": "price", "op": "cross_up", "right": "field:vwap"}],
+    })
+    env[1].reload()
+
+    app = FastAPI()
+    app.include_router(definitions_api.router)
+    app.state.strategy_engine = env[1]
+    client = TestClient(app)
+    response = client.post("/api/definitions/resources/export", json={"resources": [{"kind": "strategy", "id": sid}]})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert set(archive.namelist()) == {
+            "manifest.json", strategy_path, override_path, signal_path, "user_data/custom_factors/uf_shared.json",
+        }
+    _, _, legacy = resource_bundle.build_bundle(env[0], env[1], sid)
+    assert legacy.warnings == []
+
+    dest = fresh(tmp_path, monkeypatch)
+    preview = inspect(response.content)
+    assert not any(entry["issues"] for entry in preview["entries"])
+    engine = StrategyEngine(strategy_dirs=[dest / "strategies/custom"])
+    apply(response.content, preview, engine=engine)
+    assert engine.get(sid).meta["scoring"] == {"signal_score": 1.0}
+    assert json.loads((dest / override_path).read_bytes()) == settings_doc
+
+
+def test_minute_scoring_does_not_exempt_missing_external_inputs(env):
+    code = '''META = {"id": "custom_minute", "name": "分钟评分", "timeframes": ["1m"],
+        "scoring": {"signal_score": 0.5, "uf_missing": 0.5}}
+EXECUTION_BACKEND = "minute_filter"
+REQUIRED_FEATURES = ["signal_score"]
+def filter_minute_history(df, params):
+    return df
+'''
+    preview = resource_bundle.inspect_resources([("custom_minute.py", code.encode())])
+    assert set(preview["entries"][0]["issues"]) == {"缺少依赖: signal_score", "缺少依赖: uf_missing"}
 
 
 def test_select_one_strategy_brings_only_its_dependencies(env, tmp_path, monkeypatch):

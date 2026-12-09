@@ -14,7 +14,7 @@ import re
 import stat
 import threading
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -216,14 +216,14 @@ def collect_resources(
             for helper in (data_dir / rel).parent.glob("_*.py"):
                 entries[helper.relative_to(data_dir).as_posix()] = helper.read_bytes()
 
-        # 因子引用: META.scoring + 模块 SCORING + override 里的 scoring
-        factor_refs = {str(k) for k in (child.meta.get("scoring") or {})}
-
-        factor_refs.update(child.scoring_columns)
+        backend = child.execution_backend
+        # 加载后的配置也涵盖静态 AST 无法求值的评分声明。
+        factor_refs = _scoring_input_refs(child.meta.get("scoring") or (), backend)
+        factor_refs.update(_scoring_input_refs(child.scoring_columns, backend))
         factor_refs.update(ref for ref in child.required_features if ref.startswith(("uf_", "cf_", "ext_")))
         code = entries.get(rel, b"").decode("utf-8") if rel else ""
-        native_signals = child.execution_backend == "matrix_native"
-        code_factors, code_signals = _strategy_refs_from_code(code, include_signal_outputs=not native_signals)
+        native_signals = backend == "matrix_native"
+        code_factors, code_signals = _strategy_refs_from_code(code, backend=backend)
         factor_refs.update(code_factors)
         helper_signals: list[str] = []
         if rel is not None:
@@ -244,7 +244,7 @@ def collect_resources(
             signal_refs += [str(r) for r in (override.get("exit_signals") or [])]
         ov_scoring = override.get("scoring")
         if isinstance(ov_scoring, dict):
-            factor_refs.update(str(k) for k in ov_scoring)
+            factor_refs.update(_scoring_input_refs(ov_scoring, backend))
         for condition in override.get("overlay_filter") or []:
             if isinstance(condition, dict):
                 factor_refs.add(str(condition.get("left", "")))
@@ -254,7 +254,10 @@ def collect_resources(
         factor_refs.discard("")
 
         for ref in sorted(factor_refs):
-            _add_factor_ref(ref)
+            if ref.startswith(("csg_", "csgi_")):
+                signal_refs.append(ref)
+            else:
+                _add_factor_ref(ref)
         for ref in signal_refs:
             hit = _match_signal(ref, signal_lookup)
             if hit is not None:
@@ -335,7 +338,7 @@ def parse_bundle(data: bytes, *, allow_resources: bool = False) -> ParsedBundle:
         for info in infos:
             if info.filename == "manifest.json":
                 continue
-            rel = config_backup._safe_rel(info.filename)
+            rel = config_backup._safe_rel(info.orig_filename)
             cls = config_backup._classify(rel, data_dir) if rel is not None else None
             if cls is None or cls[0] not in BUNDLE_CATEGORIES:
                 offenders.append(info.filename)
@@ -350,12 +353,20 @@ def parse_bundle(data: bytes, *, allow_resources: bool = False) -> ParsedBundle:
     return ParsedBundle(manifest=manifest, entries=entries)
 
 
-def _strategy_refs_from_code(code: str, *, include_signal_outputs: bool = True) -> tuple[set[str], list[str]]:
+def _scoring_input_refs(fields: Iterable[Any], backend: str | None) -> set[str]:
+    refs = {str(field) for field in fields}
+    if backend == "minute_filter":
+        # 分钟评分读取 filter_minute_history 返回的列。只有资源命名空间内的评分键才隐含依赖。
+        return {ref for ref in refs if ref.startswith(("uf_", "cf_", "ext_", "csg_", "csgi_"))}
+    return refs
+
+
+def _strategy_refs_from_code(code: str, *, backend: str | None = None) -> tuple[set[str], list[str]]:
     """AST 提取策略源码的引用: (因子引用集合, 信号引用列表)。
 
     只看顶层赋值字面量 (META.scoring / SCORING / ENTRY_SIGNALS / EXIT_SIGNALS),
-    与引擎 getattr(mod, …) 同口径; 不执行任何代码。矩阵策略可排除进出场输出标签,
-    但 REQUIRED_FEATURES、META.required_features 和源码中的显式列输入始终保留。
+    不执行策略代码。矩阵策略的进出场标签和分钟策略的自算评分列可随源码重新生成;
+    REQUIRED_FEATURES、META.required_features 和源码中的显式列输入始终保留。
     """
     factor_refs: set[str] = set()
     signal_refs: list[str] = []
@@ -376,7 +387,7 @@ def _strategy_refs_from_code(code: str, *, include_signal_outputs: bool = True) 
         if "META" in names:
             scoring = value.get("scoring") if isinstance(value, dict) else None
             if isinstance(scoring, dict):
-                factor_refs.update(str(k) for k in scoring)
+                factor_refs.update(_scoring_input_refs(scoring, backend))
             if isinstance(value, dict):
                 for ref in value.get("required_features") or []:
                     if isinstance(ref, str) and ref.startswith(("uf_", "cf_", "ext_")):
@@ -384,8 +395,8 @@ def _strategy_refs_from_code(code: str, *, include_signal_outputs: bool = True) 
                     elif isinstance(ref, str) and ref.startswith(("csg_", "csgi_", "signal_")):
                         signal_refs.append(ref)
         if "SCORING" in names and isinstance(value, dict):
-            factor_refs.update(str(k) for k in value)
-        if include_signal_outputs and names & {"ENTRY_SIGNALS", "EXIT_SIGNALS"} and isinstance(value, (list, tuple)):
+            factor_refs.update(_scoring_input_refs(value, backend))
+        if backend != "matrix_native" and names & {"ENTRY_SIGNALS", "EXIT_SIGNALS"} and isinstance(value, (list, tuple)):
             signal_refs.extend(str(v) for v in value if v)
 
     try:
@@ -513,7 +524,7 @@ def _zip_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
             rel = config_backup._safe_rel(info.filename)
         except config_backup.ConfigBackupError as exc:
             raise StrategyBundleError(str(exc)) from exc
-        if rel.as_posix() != info.filename:
+        if rel.as_posix() != info.orig_filename:
             raise StrategyBundleError(f"非法条目路径: {info.filename}")
         if info.filename in seen:
             raise StrategyBundleError(f"资源包包含重复条目: {info.filename}")
@@ -832,8 +843,8 @@ def _analyze(resources: dict[str, dict]) -> dict[str, registry.FactorSpec]:
                     config_backup._validate_strategy_code(code, is_dependency=kind == "code", dep_names=dep_names)
                     values = _literals(code)
                     metadata = values.get("META")
-                    native_signals = values.get("EXECUTION_BACKEND", metadata.get("execution_backend") if isinstance(metadata, dict) else None) == "matrix_native"
-                    factor_refs, signal_refs = _strategy_refs_from_code(code, include_signal_outputs=not native_signals)
+                    backend = values.get("EXECUTION_BACKEND", metadata.get("execution_backend") if isinstance(metadata, dict) else None)
+                    factor_refs, signal_refs = _strategy_refs_from_code(code, backend=backend)
                     for ref in factor_refs:
                         field(item, ref)
                     for ref in signal_refs:
@@ -846,12 +857,13 @@ def _analyze(resources: dict[str, dict]) -> dict[str, registry.FactorSpec]:
                     override = _json(resources[settings_key]["payload"]) if settings_key in resources else {}
                     if settings_key in resources:
                         item["dependencies"].append(settings_key)
-                    for ref in override.get("scoring") or {}:
-                        field(item, str(ref))
+                    for ref in _scoring_input_refs(override.get("scoring") or (), backend):
+                        field(item, ref)
                     for ref in _condition_refs(override.get("overlay_filter") or []):
                         field(item, ref)
-                    for ref in ([] if native_signals else [*(override.get("entry_signals") or []), *(override.get("exit_signals") or [])]):
-                        field(item, str(ref), is_signal=True)
+                    if backend != "matrix_native":
+                        for ref in [*(override.get("entry_signals") or []), *(override.get("exit_signals") or [])]:
+                            field(item, str(ref), is_signal=True)
                     children = override.get("children") or values.get("META", {}).get("children") or []
                     for child in children:
                         sid = child["strategy_id"]
@@ -965,13 +977,13 @@ def _local_dependents(data_dir: Path) -> dict[str, list[str]]:
                 key = f"strategy:{meta['id']}"
                 labels[key] = str(meta.get("name") or meta["id"])
                 values = _literals(code)
-                native_signals = values.get("EXECUTION_BACKEND", meta.get("execution_backend")) == "matrix_native"
-                factors, signal_refs = _strategy_refs_from_code(code, include_signal_outputs=not native_signals)
+                backend = values.get("EXECUTION_BACKEND", meta.get("execution_backend"))
+                factors, signal_refs = _strategy_refs_from_code(code, backend=backend)
                 override_path = data_dir / "user_data/strategy_overrides" / f"{meta['id']}.json"
                 override = _json(override_path.read_bytes()) if override_path.exists() else {}
-                factors.update(override.get("scoring") or {})
+                factors.update(_scoring_input_refs(override.get("scoring") or (), backend))
                 factors.update(_condition_refs(override.get("overlay_filter") or []))
-                if not native_signals:
+                if backend != "matrix_native":
                     signal_refs += [*(override.get("entry_signals") or []), *(override.get("exit_signals") or [])]
                 edges[key] = {key_for(ref) for ref in factors}
                 edges[key].update(f"signal:{match['id']}" for ref in signal_refs if (match := _match_signal(ref, signals)) is not None)
