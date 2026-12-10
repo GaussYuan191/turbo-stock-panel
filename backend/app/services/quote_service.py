@@ -40,6 +40,8 @@ from app.market_time import CN_TZ, cn_now, cn_today
 from app.parquet import parquet_glob, scan_daily_parquet
 from app.polars_guard import guarded_collect
 from app.services.index_const import CORE_INDEX_SYMBOLS
+from app.services.intraday_monitor import MinuteMonitor, eligible_targets, version_of
+from app.strategy.intraday_monitor import minute_bucket
 from app.strategy.intraday_signals import IntradaySignalEvaluator
 from app.strategy.monitor import format_alert_quote
 
@@ -48,7 +50,7 @@ SOURCE_LABELS = {
     "strategy": "策略", "signal": "信号", "price": "价格",
     "market": "异动", "ladder": "连板梯队", "sector": "板块",
     "volume_delta": "放量", "abnormal": "异动", "date": "日期提醒",
-    "paper": "模拟盘",
+    "paper": "模拟盘", "intraday": "分时预警",
 }
 
 # final 定版确认容差: 快照时间戳允许早于边界 5s 内 (供应商时间戳精度不一)
@@ -296,6 +298,9 @@ class QuoteService:
         # IO/webhook 判定, 留在取数锁内会阻塞下一轮拉取与手动刷新), 此锁保证
         # 两轮评估不并发 (原先由取数锁隐式串行)。
         self._evaluate_lock = threading.Lock()
+        self.minute_monitor = MinuteMonitor()
+        self._minute_worker: threading.Thread | None = None
+        self._minute_dispatch = None
         self._running = False
         self._enabled = False      # 全局开关 (持久化到 preferences)
         # 暂停态: 盘后管道/数据修正运行期间临时暂停取数, 防止与管道写同一批 parquet 竞态。
@@ -763,6 +768,7 @@ class QuoteService:
                 # 管道/数据修正运行期间临时暂停取数, 防止与管道写同一批 parquet 竞态。
                 # 线程继续存活 + 分片 sleep, resume() 后即时恢复, 无需重启线程。
                 if not self._paused:
+                    self._schedule_minute_monitor()
                     phase = self._market_phase()
                     if self._should_fetch_for_phase(phase):
                         is_final = phase in {"morning_final", "close_final"}
@@ -805,6 +811,73 @@ class QuoteService:
             while self._running and self._enabled and waited < self._interval:
                 time.sleep(0.5)
                 waited += 0.5
+                if not self._paused and self._thread is threading.current_thread():
+                    self._schedule_minute_monitor()
+
+    def _schedule_minute_monitor(self) -> None:
+        now = cn_now()
+        bucket = minute_bucket(now)
+        if bucket is None or now.second < 8 or bucket == self._minute_dispatch:
+            return
+        state = self._app_state
+        engine = getattr(state, "monitor_engine", None)
+        if engine is None or not engine.has_rule_type("intraday"):
+            return
+        if self._minute_worker is not None and self._minute_worker.is_alive():
+            return
+        self._minute_dispatch = bucket
+        owner = self._thread
+
+        def evaluate() -> None:
+            try:
+                rules = [rule for rule in engine.rules.values() if rule["type"] == "intraday"]
+                events = self.minute_monitor.poll(state.repo, getattr(state, "capabilities", None), rules, now)
+                if events and self._running and self._enabled and not self._paused and self._thread is owner:
+                    self._deliver_minute_alerts(events, engine)
+            except Exception:
+                logger.exception("分时指标评估失败")
+
+        self._minute_worker = threading.Thread(target=evaluate, name="minute-monitor", daemon=True)
+        self._minute_worker.start()
+
+    def _deliver_minute_alerts(self, events: list[dict], engine) -> None:
+        from app.services import alert_store, personal_watch
+        from app.strategy.intraday_monitor import MAX_DELAY
+
+        repo = self._app_state.repo
+        active = {rid: rule for rid, rule in engine.rules.items() if rule.get("type") == "intraday"}
+        targets = eligible_targets(repo, list(active.values()))
+        membership = {target.symbol: target for target in personal_watch.read(repo.store.data_dir).targets}
+        now = cn_now()
+        received = int(time.time() * 1000)
+        names = None
+        accepted = []
+        for event in events:
+            rule = active.get(event["rule_id"])
+            symbol = event["symbol"]
+            signal = event["monitor_signal"]
+            if (
+                rule is None or symbol not in targets[rule["id"]] or symbol not in membership
+                or version_of(rule) != signal["rule_version"]
+                or not timedelta() <= now - datetime.fromisoformat(signal["signal_time"]) <= MAX_DELAY
+            ):
+                continue
+            if names is None:
+                try:
+                    names = _monitor_name_map(repo)
+                except Exception:  # noqa: BLE001 - Name enrichment is optional for a valid alert.
+                    names = {}
+            target = membership[symbol]
+            roles = [role for role, present in (("holdings", target.qty > 0), ("focused", target.focused)) if present]
+            accepted.append({**event, "watch_roles": roles, "name": names.get(symbol) or symbol, "ts": received + len(accepted)})
+        if not accepted:
+            return
+        accepted = self._format_extension_notifications(accepted)
+        alert_store.append_many(repo.store.data_dir, accepted)
+        self._enrich_alerts_ext(accepted)
+        self._broadcast_alerts(accepted)
+        self._maybe_send_system_notifications([event for event in accepted if event["system_notify"]])
+        self._maybe_send_webhook(accepted, engine)
 
     def _cleanup_day_scoped_state(self) -> None:
         """按日清理 final 同步状态 (键为 (date, phase), 严格无界累积)。
@@ -860,6 +933,7 @@ class QuoteService:
         返回 (daily_df, quote_extra) 快照供调用方在锁外评估监控; 空/失败轮返回 None。
         """
         from app.services import preferences
+        from app.services.quote_demand import holding_symbols
 
         source_stamp = preferences.data_source_stamp()
         provider_name = preferences.get_realtime_data_provider()
@@ -867,6 +941,12 @@ class QuoteService:
         if configured and configured != "tickflow" and provider_name == "tickflow":
             provider_name = configured
         demand = self._wanted_quotes()
+        data_dir = getattr(getattr(self._repo, "store", None), "data_dir", None)
+        holdings = holding_symbols(data_dir) if data_dir is not None else frozenset()
+
+        def quote_priority(symbol: str) -> tuple[bool, str]:
+            return symbol not in holdings, symbol
+
         if provider_name != "tickflow":
             from app.data_providers import custom as custom_sources
             if custom_sources.provider_has_dataset(provider_name, "realtime"):
@@ -880,7 +960,7 @@ class QuoteService:
                     if callable(fetch_symbols):
                         received = {r.get("symbol") for r in records}
                         for asset in ("stock", "etf"):
-                            missing = sorted(demand[asset] - received)
+                            missing = sorted(demand[asset] - received, key=quote_priority)
                             if missing:
                                 try:
                                     supplement = fetch_symbols(missing, asset_type=asset)
@@ -982,7 +1062,7 @@ class QuoteService:
                 _core_syms.extend(sorted(missing))
                 if missing:
                     partial_assets.add(asset)
-            _core_syms = sorted(set(_core_syms))
+            _core_syms = sorted(set(_core_syms), key=quote_priority)
             if _core_syms:
                 from app.tickflow.capabilities import Cap, CapabilitySet
                 from app.tickflow.rate_limits import chunked, resolve_limit, sleep_between_batches
@@ -1439,6 +1519,8 @@ class QuoteService:
 
     def _evaluate_monitors(self, daily_df: pl.DataFrame, quote_extra: pl.DataFrame | None) -> None:
         """行情更新后评估统一监控规则引擎,并刷新策略结果缓存。"""
+        from app.services import personal_watch
+
         try:
             # 仅在「交易日 + 连续竞价时段」评估监控 —— 避开集合竞价指示价、盘前/收盘后
             # 缓冲。轮询窗口(_is_trading_hours)更宽是为盘前预热/收盘捕捉, 但告警不应
@@ -1456,13 +1538,15 @@ class QuoteService:
 
             all_alerts: list[dict] = []
             rule_events: list[dict] = []
-            paper_watch_events: list[dict] = []  # 模拟盘合成规则的沙盒信号 (只喂模拟盘)
+            execution_events: list[dict] = []
+            alert_symbols = None
             engine = None
 
             # 通用监控规则评估 (统一引擎: signal/price/market/strategy)
             if self._app_state:
                 engine = getattr(self._app_state, "monitor_engine", None)
                 if engine and engine.rule_count > 0:
+                    alert_symbols = personal_watch.notification_symbols(self._app_state.repo.store.data_dir)
                     # 预构建 symbol → name 映射 (enriched 已 drop name 列, 引擎触发时回填用)。
                     # 股票 + ETF + 指数三表合并走 _monitor_name_map -> repo.get_name_map()
                     # 的进程内 memo, 避免每轮监控对 ~7000 行维表 iter_rows 重建。
@@ -1544,8 +1628,10 @@ class QuoteService:
                     # 模拟盘钩子, 不进告警流 (留痕/SSE/系统通知/webhook/扩展格式化)。
                     from app.strategy.paper_watch import is_paper_watch_event
 
-                    paper_watch_events = [ev for ev in rule_events if is_paper_watch_event(ev)]
+                    simulated_events = [ev for ev in rule_events if is_paper_watch_event(ev)]
                     rule_events = [ev for ev in rule_events if not is_paper_watch_event(ev)]
+                    execution_events = rule_events + simulated_events
+                    rule_events = personal_watch.filter_alerts(rule_events, alert_symbols)
                     if rule_events:
                         rule_events = self._format_extension_notifications(rule_events)
                         # 落盘到 alerts.jsonl
@@ -1624,9 +1710,8 @@ class QuoteService:
                     for acc_id in paper_trading.list_account_ids(data_dir):
                         paper_events.extend(
                             paper_trading.evaluate_intraday(data_dir, snapshot, account_id=acc_id))
-                        feed = rule_events + paper_watch_events
-                        if feed:
-                            created = paper_auto.on_rule_events(data_dir, feed, account_id=acc_id)
+                        if execution_events:
+                            created = paper_auto.on_rule_events(data_dir, execution_events, account_id=acc_id)
                             paper_events.extend(paper_auto.auto_order_events(created, account_id=acc_id))
                     # 成交/自动跟单下单推送 (V3): 复用监控中心既有管道 —— SSE toast /
                     # 语音 (前端按 source 拼文案) / 系统通知 / alert_store 留痕 /

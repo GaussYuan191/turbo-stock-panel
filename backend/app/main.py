@@ -503,6 +503,13 @@ async def _application_lifespan(app: FastAPI):
         logger.warning("strategy monitor migration failed: %s", e)
 
     try:
+        seeded_monitor_rules = mr_store.seed_intraday_builtins(store.data_dir)
+        if seeded_monitor_rules:
+            logger.info("seeded %d built-in intraday monitor rules", seeded_monitor_rules)
+    except (OSError, ValueError) as e:
+        logger.warning("intraday monitor seeding failed: %s", e)
+
+    try:
         rules = mr_store.load_all(store.data_dir)
         monitor_engine.set_rules(rules)
         logger.info("monitor engine loaded: %d rules", monitor_engine.rule_count)

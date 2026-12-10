@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, ArrowLeftRight, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Minimize2, Minus, MousePointer2, PanelBottom, Pin, Plus, Repeat2, SlidersHorizontal, Undo2, X } from 'lucide-react'
 import { Logo } from '@/components/Logo'
 import { QUOTE_STREAM_PATH, ApiError, api, type WatchlistGroup, type WatchlistQuote } from '@/lib/api'
@@ -39,10 +39,13 @@ function surfaceOpacity(value: number): CSSProperties {
   return { '--watch-alpha': value / 100 } as CSSProperties
 }
 
-function useTickerStream(enabled: boolean, refresh: () => void, onSignal?: (type: 'alert' | 'review', payload: string) => void) {
+function useTickerStream(enabled: boolean, refresh: () => void, refreshMembership: () => void,
+  onSignal?: (type: 'alert' | 'review', payload: string) => void) {
   const [connected, setConnected] = useState(false)
   const latestRefresh = useRef(refresh)
   latestRefresh.current = refresh
+  const latestMembership = useRef(refreshMembership)
+  latestMembership.current = refreshMembership
   const latestAlert = useRef(onSignal)
   latestAlert.current = onSignal
   const listensForAlerts = Boolean(onSignal)
@@ -58,9 +61,11 @@ function useTickerStream(enabled: boolean, refresh: () => void, onSignal?: (type
       timer = undefined
       latestRefresh.current()
     }
-    events.onopen = () => { setConnected(true); flush() }
+    const membership = () => { latestMembership.current(); flush() }
+    events.onopen = () => { setConnected(true); membership() }
     events.onerror = () => setConnected(false)
     events.addEventListener('watchlist_updated', flush)
+    events.addEventListener('personal_watch_updated', membership)
     events.addEventListener('data_updated', flush)
     if (listensForAlerts) {
       events.addEventListener('strategy_alert', (event: MessageEvent<string>) => latestAlert.current?.('alert', event.data))
@@ -163,6 +168,7 @@ function FloatingBall({ quotes, now, active, connected, unauthorized, through, o
 
 export function DesktopWatch() {
   useTheme()
+  const qc = useQueryClient()
   const bridge = useDesktopBridge()
   const params = new URLSearchParams(window.location.search)
   const nativeWindow = params.get('native') === '1'
@@ -170,13 +176,29 @@ export function DesktopWatch() {
   const isCompact = isPet || (nativeWindow && params.get('mode') === 'ball')
   const [prefs, setPrefs] = useState<DesktopWatchPreferences | null>(nativeWindow ? null : DEFAULT_PREFERENCES)
   const [petRevision, setPetRevision] = useState(0)
-  const petExpiry = useRef(0)
   const lastGreeting = useRef<string>()
   const [petConfigOpen, setPetConfigOpen] = useState(false)
   const [pill, setPill] = useState(0)
   const machine = useRef(new PetStateMachine())
   const previousMood = useRef<PetDecision['slot']>('idle')
-  const petSettings = prefs?.pet ?? DEFAULT_PET_SETTINGS
+  const visible = useDocumentVisible() && prefs?.visible !== false
+  const personal = useQuery({
+    queryKey: QK.personalWatchQuotes, queryFn: () => api.personalWatch(true),
+    enabled: visible && prefs !== null, retry: false, staleTime: 1500,
+    refetchInterval: visible && prefs !== null ? 15_000 : false,
+  })
+  const personalMode = personal.data?.enabled === true
+  const legacyBackend = personal.error instanceof ApiError && personal.error.status === 404 && !personal.data
+  const scopeKnown = personal.data !== undefined || legacyBackend
+  const personalSymbols = useMemo(() => new Set(personal.data?.targets.map(target => target.symbol)), [personal.data?.targets])
+  const personalMembership = JSON.stringify([...personalSymbols].sort())
+  const savedPetSettings = prefs?.pet ?? DEFAULT_PET_SETTINGS
+  const petSettings = useMemo(() => personalMode ? {
+    ...savedPetSettings,
+    scope: savedPetSettings.scope === 'paper' ? 'group' as const : savedPetSettings.scope,
+    focus_symbol: personalSymbols.has(savedPetSettings.focus_symbol) ? savedPetSettings.focus_symbol : '',
+    market_alerts: false,
+  } : savedPetSettings, [savedPetSettings, personalMode, personalSymbols])
   const skinList = useQuery({ ...petSkinsQuery, enabled: isPet })
   const selectedSkin = skinList.data?.items.find(item => item.id === petSettings.pet_id)
     ?? skinList.data?.items.find(item => item.id === DEFAULT_PET_SETTINGS.pet_id)
@@ -184,7 +206,6 @@ export function DesktopWatch() {
     enabled: isPet && petConfigOpen && petSettings.scope === 'paper', staleTime: 60_000, retry: false })
   const pushPet = useCallback((signal: PetSignal) => {
     if (!machine.current.push(signal, Date.now())) return false
-    petExpiry.current = signal.ts + (signal.decision.bubble?.ttlMs ?? 3500)
     setPetRevision(revision => revision + 1)
     return true
   }, [])
@@ -202,7 +223,6 @@ export function DesktopWatch() {
   const listRef = useRef<HTMLDivElement>(null)
   const direction = useRef<1 | -1>(1)
   const recoveryRef = useRef<HTMLButtonElement>(null)
-  const visible = useDocumentVisible() && prefs?.visible !== false
   const prefsRequest = useRef(0)
   const group = prefs?.group_id ?? null
   const now = useQuoteClock()
@@ -230,52 +250,70 @@ export function DesktopWatch() {
 
   const snapshot = useQuery({
     queryKey: QK.watchlistQuotes(group), queryFn: () => api.watchlistQuotes(group),
-    enabled: visible && prefs !== null, retry: false, staleTime: 1500,
-    refetchInterval: visible && prefs !== null ? (query) => query.state.error ? 5000 : isPet ? 60_000 : 15_000 : false,
+    enabled: visible && prefs !== null && scopeKnown && !personalMode, retry: false, staleTime: 1500,
+    refetchInterval: visible && prefs !== null && scopeKnown && !personalMode ? (query) => query.state.error ? 5000 : isPet ? 60_000 : 15_000 : false,
   })
-  const unauthorized = snapshot.error instanceof ApiError && [401, 403].includes(snapshot.error.status)
+  const quoteError = personal.error ?? snapshot.error
+  const unauthorized = quoteError instanceof ApiError && [401, 403].includes(quoteError.status)
+  const visibleSnapshot = personalMode ? personal : snapshot
+  const canSignal = scopeKnown && !unauthorized && (!personal.isError || legacyBackend)
   const gardenSkin = isPet && usesMarketMemes(selectedSkin)
   const phase = gardenSession(now, prefs?.trading_day)
   const gardenHoldings = usePortfolioValuation(gardenSkin && visible && !unauthorized && gardenTrading(phase) &&
     petSettings.scope !== 'paper', 'intraday')
   const lots = gardenHoldings.lots.isSuccess ? gardenHoldings.lots.data?.lots : undefined
   const registered = useMemo(() => lots && new Set(lots.map(lot => lot.symbol)), [lots])
-  const held = useMemo(() => new Set(lots?.filter(lot => lot.qty > 0).map(lot => lot.symbol)), [lots])
-  const holdings = gardenHoldings.quotes.isSuccess ? gardenHoldings.rows : undefined
+  const held = useMemo(() => new Set(personalMode
+    ? personal.data?.targets.filter(target => target.qty > 0).map(target => target.symbol)
+    : lots?.filter(lot => lot.qty > 0).map(lot => lot.symbol)), [lots, personalMode, personal.data?.targets])
+  const holdings = gardenHoldings.quotes.isSuccess ? gardenHoldings.rows.filter(row => !personalMode || held.has(row.holding.symbol)) : undefined
   const indexDivergence = !prefs?.expanded && !prefs?.through && !petSettings.pet_dnd &&
     hasGardenIdleAction(selectedSkin, 'garden_index_gap')
   const garden = useMemo(() => gardenSkin
     ? { phase, registered, tradingDay: prefs?.trading_day, holdings: holdings ?? [], indexDivergence } as const : undefined,
     [gardenSkin, phase, registered, prefs?.trading_day, holdings, indexDivergence])
-  const connected = useTickerStream(visible && Boolean(snapshot.data) && !unauthorized, () => {
-    void snapshot.refetch({ cancelRefetch: false })
+  const connected = useTickerStream(visible && prefs !== null && !unauthorized, () => {
+    if (personalMode) void personal.refetch({ cancelRefetch: false })
+    else if (scopeKnown) void snapshot.refetch({ cancelRefetch: false })
+  }, () => {
+    void personal.refetch({ cancelRefetch: false })
+    void qc.invalidateQueries({ queryKey: QK.lots })
+    void qc.invalidateQueries({ queryKey: ['research-portfolio-quotes'] })
   }, isPet ? (type, payload) => {
+    if (!canSignal) return
     if (type === 'review') {
+      if (personalMode) return
       const next = reviewSignal(payload, Date.now())
       if (next) pushPet(next)
       return
     }
     const stamp = Date.now()
     const watched = new Set(petSettings.scope === 'symbol' ? [petSettings.focus_symbol]
-      : snapshot.data?.quotes.map(quote => quote.symbol))
+      : visibleSnapshot.data?.quotes?.map(quote => quote.symbol))
     const symbols = petSettings.market_alerts ? null : new Set([...watched, ...(garden && petSettings.scope === 'group' ? held : [])])
-    const [next] = alertSignals(payload, symbols, stamp, garden && {
+    const alerts = alertSignals(payload, symbols, stamp, garden && {
       phase: gardenSession(stamp, garden.tradingDay), registered, held, watched,
-    })
-    if (next) pushPet(next)
+    }, personalMode, personalSymbols)
+    const otherAlert = alerts.find(signal => !signal.monitor)
+    const monitors = alerts.filter(signal => signal.monitor)
+    if (otherAlert && (!monitors.length || otherAlert.priority >= monitors[0].priority)) pushPet(otherAlert)
+    if (monitors.length && machine.current.enqueueMonitors(monitors, stamp)) setPetRevision(revision => revision + 1)
   } : undefined)
 
   useEffect(() => {
     machine.current = new PetStateMachine(gardenSkin)
-    petExpiry.current = 0
     previousMood.current = 'idle'
     setPetRevision(revision => revision + 1)
-  }, [group, visible, unauthorized, petSettings.scope, petSettings.focus_symbol, gardenSkin])
+  }, [group, visible, unauthorized, petSettings.scope, petSettings.focus_symbol, gardenSkin,
+    personalMode, personalMembership, canSignal])
 
   useEffect(() => {
-    const remaining = petExpiry.current - Date.now()
-    if (!isPet || !visible || remaining <= 0) return
-    const timer = window.setTimeout(() => setPetRevision(revision => revision + 1), remaining + 5)
+    const expiresAt = machine.current.expiresAt
+    if (!isPet || !visible || !expiresAt) return
+    const timer = window.setTimeout(() => {
+      machine.current.advance(Date.now())
+      setPetRevision(revision => revision + 1)
+    }, Math.max(0, expiresAt - Date.now()) + 5)
     return () => window.clearTimeout(timer)
   }, [isPet, visible, petRevision])
   useEffect(() => {
@@ -300,12 +338,12 @@ export function DesktopWatch() {
   }, [])
 
   useEffect(() => {
-    if (group === null || snapshot.data?.group_id !== null) return
+    if (personalMode || group === null || snapshot.data?.group_id !== null) return
     // The workbench deleted the selected group. Keep the ticker usable and
     // persist the fallback so reopening the window starts with the same list.
     setPrefs(previous => previous && { ...previous, group_id: null })
     if (bridge?.watch_set_group) void run(() => bridge.watch_set_group!(null, group))
-  }, [bridge, group, run, snapshot.data])
+  }, [bridge, group, run, snapshot.data, personalMode])
 
   async function selectGroup(value: string) {
     const next = value || null
@@ -321,13 +359,13 @@ export function DesktopWatch() {
   if (snapshot.data) groupsRef.current = snapshot.data.groups
   const groups = groupsRef.current
   const groupListed = group === 'ungrouped' || groups.some(item => item.id === group)
-  const quotes = unauthorized ? [] : snapshot.data?.quotes ?? []
-  usePetSignals(isPet && visible && Boolean(prefs?.pet) && !unauthorized, now, petSettings, quotes, pushPet, garden)
+  const quotes = unauthorized || !scopeKnown ? [] : visibleSnapshot.data?.quotes ?? []
+  usePetSignals(isPet && visible && Boolean(prefs?.pet) && canSignal, now, petSettings, quotes, pushPet, garden, personalMode)
   const panelRows = Math.min(quotes.length, 6)
   const expanded = Boolean(prefs?.expanded)
-  usePortfolioCloseSignal(isPet && visible && !expanded && !prefs?.through && !unauthorized && Boolean(selectedSkin?.actions.noodles),
-    prefs?.trading_day, now, petSettings, pushPet)
-  const petQuoteState = isPet ? quoteSignal(quotes, petSettings, now, previousMood.current, connected, prefs?.trading_day, garden) : { baseline: IDLE }
+  usePortfolioCloseSignal(isPet && visible && !expanded && !prefs?.through && canSignal && Boolean(selectedSkin?.actions.noodles),
+    prefs?.trading_day, now, petSettings, pushPet, personalMode ? held : undefined)
+  const petQuoteState = isPet && canSignal ? quoteSignal(quotes, petSettings, now, previousMood.current, connected, prefs?.trading_day, garden) : { baseline: IDLE }
   useGardenIdleActions(gardenSkin && visible && Boolean(prefs?.pet) && !expanded && !prefs?.through &&
     !unauthorized && !petSettings.pet_dnd, phase, petQuoteState.baseline.slot, selectedSkin, pushPet)
   const petDecision = machine.current.current(Date.now(), petQuoteState.baseline, petSettings.pet_dnd)
@@ -356,13 +394,14 @@ export function DesktopWatch() {
   }, [isPet, visible, petSettings.show_quote_pill, quotes.length])
   const displayedQuote = petSettings.show_quote_pill ? quotes[pill % quotes.length] : undefined
   const noticeHeight = petDecision.bubble ? (petDecision.bubble.detail ? 64 : 44) : 0
-  const captionHeight = petDecision.sequence?.some(slot => selectedSkin?.actions[slot] && actionCaption(selectedSkin, slot)) ? 26 : 0
+  const monitorNotice = Boolean(petDecision.monitorMetric && petDecision.bubble)
+  const captionHeight = !petDecision.monitorMetric && petDecision.sequence?.some(slot => selectedSkin?.actions[slot] && actionCaption(selectedSkin, slot)) ? 26 : 0
   useEffect(() => {
     if (!isPet || expanded || !prefs || !bridge?.watch_fit_pet) return
     const scale = petSettings.pet_scale
-    void bridge.watch_fit_pet(Math.round(160 * scale),
+    void bridge.watch_fit_pet(Math.max(Math.round(160 * scale), monitorNotice ? 196 : 0),
       Math.round(150 * scale) + (displayedQuote ? 19 : 0) + noticeHeight + captionHeight).catch(() => {})
-  }, [isPet, expanded, Boolean(prefs), bridge, petSettings.pet_scale, Boolean(displayedQuote), noticeHeight, captionHeight])
+  }, [isPet, expanded, Boolean(prefs), bridge, petSettings.pet_scale, Boolean(displayedQuote), noticeHeight, captionHeight, monitorNotice])
   const tickerLayout = prefs?.ticker_layout ?? DEFAULT_PREFERENCES.ticker_layout
   const toolbarVisible = !isCompact && toolbarOpen
   const columns = Math.min(tickerLayout.columns, tickerLayout.max_columns)
@@ -461,7 +500,7 @@ export function DesktopWatch() {
     opacityTimers.current.set(kind, { value, timer: window.setTimeout(() => void commitOpacity(kind), 180) })
   }
 
-  const status = unauthorized ? '登录已失效' : snapshot.isError ? '连接中断' : connected ? '已连接' : '正在连接'
+  const status = unauthorized ? '登录已失效' : visibleSnapshot.isError ? '连接中断' : connected ? '已连接' : '正在连接'
   const openMain = (login = false, watchlist = false) => bridge?.watch_open_main
     ? void run(() => bridge.watch_open_main!(login, watchlist)) : window.location.assign(login ? '/login' : '/watchlist')
   const openQuote = (symbol: string) => bridge?.watch_open_stock
@@ -506,6 +545,7 @@ export function DesktopWatch() {
       }}
       onExpand={() => void expand(true)} onNotice={target => {
         machine.current.dismiss()
+        machine.current.advance(Date.now())
         setPetRevision(revision => revision + 1)
         if (target?.kind === 'stock') openQuote(target.symbol)
         else if (target?.kind === 'page') {
@@ -539,13 +579,13 @@ export function DesktopWatch() {
             <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-accent' : 'bg-warning'}`} />{status}
           </span>
         </div>
-        <select aria-label="自选分组" value={group ?? ''} onChange={event => void selectGroup(event.target.value)}
+        {personalMode ? <span className="shrink-0 px-1 text-xs text-accent">个人盯盘</span> : <select aria-label="自选分组" value={group ?? ''} onChange={event => void selectGroup(event.target.value)}
           disabled={unauthorized || prefs === null || changingGroup} className={`${isCompact ? 'max-w-[84px]' : 'max-w-[130px]'} h-7 rounded-btn border border-border/60 bg-surface/35 px-1.5 text-xs text-foreground [&>option]:bg-surface`}>
           <option value="">全部自选</option>
           <option value="ungrouped">未分组</option>
           {group && !groupListed && <option value={group}>当前分组</option>}
           {groups.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
+        </select>}
         {bridge?.watch_set_opacity && prefs?.composited && <button type="button" title="调整背景透明度" aria-label="背景透明度"
           aria-expanded={appearance} className={`${ICON_BUTTON} ${appearance ? '!text-accent' : ''}`}
           onClick={() => { setLayoutOpen(false); setAppearance(current => !current) }}><SlidersHorizontal size={14} aria-hidden="true" /></button>}
@@ -594,7 +634,8 @@ export function DesktopWatch() {
         </div>
         {isPet && petConfigOpen && <div className="grid grid-cols-2 gap-2 py-2 text-xs [&_input]:max-w-20">
           <label>口径 <select className="bg-surface" value={petSettings.scope} onChange={e => void savePet({ scope: e.target.value as DesktopPetSettings['scope'] })}>
-            <option value="group">自选组均值</option><option value="symbol">重点个股</option><option value="paper">模拟盘账户</option>
+            <option value="group">{personalMode ? '个人盯盘名单' : '自选组均值'}</option><option value="symbol">重点个股</option>
+            {!personalMode && <option value="paper">模拟盘账户</option>}
           </select></label>
           {petSettings.scope === 'symbol' && <label>标的 <select className="max-w-[115px] bg-surface" value={petSettings.focus_symbol}
             onChange={e => void savePet({ focus_symbol: e.target.value })}>
@@ -621,13 +662,13 @@ export function DesktopWatch() {
               className="ml-1 w-16 rounded border border-border bg-surface" key={petSettings.feast_gain}
               defaultValue={petSettings.feast_gain ?? 200}
               onBlur={e => { if (e.target.checkValidity() && e.target.value) void savePet({ feast_gain: e.target.valueAsNumber }) }} /></label>
-            <label>上证关口 <input type="number" min={100} max={100_000} step={1} className="ml-1 w-16 rounded border border-border bg-surface"
+            {!personalMode && <label>上证关口 <input type="number" min={100} max={100_000} step={1} className="ml-1 w-16 rounded border border-border bg-surface"
               key={petSettings.defense_point} defaultValue={petSettings.defense_point ?? 3000}
-              onBlur={e => { if (e.target.checkValidity() && e.target.value) void savePet({ defense_point: e.target.valueAsNumber }) }} /></label>
+              onBlur={e => { if (e.target.checkValidity() && e.target.value) void savePet({ defense_point: e.target.valueAsNumber }) }} /></label>}
           </>}
           <label><input type="checkbox" checked={petSettings.pet_dnd} onChange={e => void savePet({ pet_dnd: e.target.checked })} /> 专注静默</label>
           <label><input type="checkbox" checked={petSettings.show_quote_pill} onChange={e => void savePet({ show_quote_pill: e.target.checked })} /> 行情胶囊</label>
-          <label><input type="checkbox" checked={petSettings.market_alerts} onChange={e => void savePet({ market_alerts: e.target.checked })} /> 全市场异动</label>
+          {!personalMode && <label><input type="checkbox" checked={petSettings.market_alerts} onChange={e => void savePet({ market_alerts: e.target.checked })} /> 全市场异动</label>}
           {selectedSkin && GARDEN_IDLE_ACTIONS.some(slot => selectedSkin.actions[slot]) && <label className="col-span-2 flex items-center gap-2">
             {selectedSkin.id === DEFAULT_PET_SETTINGS.pet_id ? '播放花园动作' : '播放待机动作'}
             <select className="min-w-0 flex-1 rounded border border-border bg-surface" value="" onChange={e => void playGardenAction(e.target.value)}>
@@ -699,8 +740,8 @@ export function DesktopWatch() {
       ) : (
         <div className="flex min-h-0 flex-1 items-center justify-center gap-2 px-3 text-xs text-muted">
           <Activity size={15} className="shrink-0 text-accent" aria-hidden="true" />
-          <span>{unauthorized ? '请登录 TSP 后查看自选行情' : snapshot.isError ? '行情暂不可用，正在重试' : !snapshot.data ? '正在读取自选行情…' : '这个分组暂无自选'}</span>
-          {(unauthorized || snapshot.data && !snapshot.isError) && <button type="button" className="shrink-0 rounded-btn border border-border px-2 py-1 text-accent hover:border-accent/60" onClick={() => openMain(unauthorized, true)}>
+          <span>{unauthorized ? '请登录 TSP 后查看行情' : visibleSnapshot.isError || personal.isError && !scopeKnown ? '名单暂不可用，正在重试' : !visibleSnapshot.data ? '正在读取盯盘行情…' : personalMode ? '暂无盯盘标的' : '这个分组暂无自选'}</span>
+          {(unauthorized || visibleSnapshot.data && !visibleSnapshot.isError) && <button type="button" className="shrink-0 rounded-btn border border-border px-2 py-1 text-accent hover:border-accent/60" onClick={() => openMain(unauthorized, true)}>
             {unauthorized ? '打开登录' : '管理自选'}
           </button>}
         </div>

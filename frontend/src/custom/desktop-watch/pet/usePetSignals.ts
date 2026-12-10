@@ -25,15 +25,15 @@ interface GardenInputs {
 }
 
 export function usePetSignals(enabled: boolean, now: number, settings: DesktopPetSettings,
-  quotes: WatchlistQuote[], emit: (signal: PetSignal) => boolean, garden?: GardenInputs) {
+  quotes: WatchlistQuote[], emit: (signal: PetSignal) => boolean, garden?: GardenInputs, personalOnly = false) {
   const today = cnToday(new Date(now))
   const common = { enabled, retry: false, staleTime: TRADING_REFRESH, refetchInterval: TRADING_REFRESH }
   const slow = { ...common, staleTime: SLOW_REFRESH, refetchInterval: SLOW_REFRESH }
   const trading = !garden || gardenTrading(garden.phase)
   const moves = useQuery({ ...common, enabled: enabled && trading, queryKey: QK.abnormalIntraday(500), queryFn: () => api.abnormalIntraday(500) })
   const edges = useQuery({ ...common, queryKey: QK.abnormalOverview(0.7, 200), queryFn: () => api.abnormalOverview(0.7, 200) })
-  const regime = useQuery({ ...slow, queryKey: QK.regimeLatest, queryFn: api.regimeLatest })
-  const mainline = useQuery({ ...slow, queryKey: QK.regimeMainline('concept'), queryFn: () => api.regimeMainline() })
+  const regime = useQuery({ ...slow, enabled: enabled && !personalOnly, queryKey: QK.regimeLatest, queryFn: api.regimeLatest })
+  const mainline = useQuery({ ...slow, enabled: enabled && !personalOnly, queryKey: QK.regimeMainline('concept'), queryFn: () => api.regimeMainline() })
   const calendar = useQuery({ ...slow, queryKey: QK.eventCalendar(today, 7), queryFn: ({ signal }) => readEventCalendar(7, signal) })
   const paper = useQuery({ ...common, enabled: enabled && settings.scope === 'paper',
     queryKey: QK.paperOverview(settings.paper_account), queryFn: () => api.paperOverview(settings.paper_account || undefined) })
@@ -100,7 +100,7 @@ export function usePetSignals(enabled: boolean, now: number, settings: DesktopPe
     if (move) once(petSignal('abnormal', `abnormal.intraday_move:${move.symbol}:${move.signals[0]}`, stamp, 70, 'alert', 'gold', 'flame',
       '盘中异动', move.name || move.symbol, { kind: 'stock', symbol: move.symbol }))
 
-    const state = regime.data?.row?.state
+    const state = !personalOnly ? regime.data?.row?.state : undefined
     if (trading && state && trends.current.regime && trends.current.regime !== state && state !== 'range') {
       const strong = state === 'strong' || state === 'lean_strong'
       once(petSignal('regime', `regime.${strong ? 'strong' : 'weak'}`, stamp, 30,
@@ -108,7 +108,7 @@ export function usePetSignals(enabled: boolean, now: number, settings: DesktopPe
         strong ? '市场环境转偏强' : '市场环境转偏弱', '查看市场环境', { kind: 'page', path: '/regime' }))
     }
     if (state) trends.current.regime = state
-    const sector = mainline.data?.rows.filter(row => row.rank === 1).reduce<{ date: string; member: string } | undefined>(
+    const sector = !personalOnly && mainline.data?.rows.filter(row => row.rank === 1).reduce<{ date: string; member: string } | undefined>(
       (latest, row) => !latest || row.date > latest.date ? row : latest, undefined)?.member
     if (trading && sector && trends.current.sector && sector !== trends.current.sector) once(petSignal(
       'regime', `regime.mainline_shift:${sector}`, stamp, 29, 'think', 'gold', 'book',
@@ -123,7 +123,7 @@ export function usePetSignals(enabled: boolean, now: number, settings: DesktopPe
     if (event) once(petSignal('calendar', `calendar.upcoming_event:${event.symbol}:${event.date}:${event.kind}`, stamp, 40,
       'study', 'calm', 'clock', '自选日程提醒', `${event.name} · ${event.date} ${event.title}`, { kind: 'page', path: '/event-calendar' }))
     const due = calendar.data?.verdicts.due.length
-    if (due) once(petSignal('calendar', 'calendar.verdict_due', stamp, 45, 'think', 'gold', 'clock',
+    if (due && !personalOnly) once(petSignal('calendar', 'calendar.verdict_due', stamp, 45, 'think', 'gold', 'clock',
       '判据待复核', `${due} 条研究论点等待裁决`, { kind: 'page', path: '/event-calendar' }))
 
     const account = settings.scope === 'paper' && paper.data?.initialized ? paper.data : undefined
@@ -146,5 +146,5 @@ export function usePetSignals(enabled: boolean, now: number, settings: DesktopPe
     }
     if (drawdown < settings.plunge / 200) trends.current.drawdown = false
   }, [enabled, today, settings, quotes, emit, moves.data, moves.isSuccess, edges.data, regime.data, regime.isSuccess,
-    mainline.data, calendar.data, paper.data, trading, indexEnabled, index.data, index.isSuccess, garden, now])
+    mainline.data, calendar.data, paper.data, trading, indexEnabled, index.data, index.isSuccess, garden, now, personalOnly])
 }

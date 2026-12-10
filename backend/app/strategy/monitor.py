@@ -719,7 +719,7 @@ class MonitorRuleEngine:
         for rule_id, rule in list(self._rules.items()):
             if rule.get("asset_type", "stock") != asset_type:
                 continue
-            if rule.get("type") in ("sector", "abnormal", "date"):
+            if rule.get("type") in ("sector", "abnormal", "date", "intraday"):
                 # 三者不走行情 DataFrame 评估, 各走 evaluate_sectors / evaluate_abnormal /
                 # evaluate_date_rules 专用路径
                 continue

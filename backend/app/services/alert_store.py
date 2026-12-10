@@ -84,6 +84,9 @@ def list_recent(
     limit: int = MAX_RECORDS,
     source: str | None = None,
     type: str | None = None,
+    symbol: str | None = None,
+    trade_date: str | None = None,
+    watch_role: str | None = None,
 ) -> list[dict]:
     """读取近 N 天记录,按时间倒序,支持按 source/type 过滤。
 
@@ -110,6 +113,13 @@ def list_recent(
                 if source and ev.get("source") != source:
                     continue
                 if type and ev.get("type") != type:
+                    continue
+                event_symbol = ev.get("symbol") or ""
+                if symbol and symbol not in (event_symbol, event_symbol.partition(".")[0]):
+                    continue
+                if trade_date and (ev.get("monitor_signal") or {}).get("signal_time", "")[:10] != trade_date:
+                    continue
+                if watch_role and watch_role not in (ev.get("watch_roles") or ()):
                     continue
                 out.append(ev)
     except Exception as e:

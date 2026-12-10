@@ -7,11 +7,19 @@ import threading
 import time
 from pathlib import Path
 
-from app.services import watchlist
+from app.services import personal_watch, watchlist
 
 LEASE_SECONDS = 90
 _SYMBOL = re.compile(r"\d{6}\.(SH|SZ|BJ)\Z")
 logger = logging.getLogger(__name__)
+
+
+def holding_symbols(data_dir: Path) -> frozenset[str]:
+    try:
+        return personal_watch.holdings(data_dir)
+    except Exception:
+        logger.exception("持仓行情订阅读取失败")
+        return frozenset()
 
 
 class QuoteDemand:
@@ -63,6 +71,7 @@ class QuoteDemand:
                     self._watchlist = (signature, saved)
         else:
             saved = cached[1]
+        holdings = holding_symbols(data_dir)
         with self._lock:
             self._expire(now)
-            return set(saved).union(*(v[1] for v in self._leases.values()))
+            return set(saved).union(holdings, *(v[1] for v in self._leases.values()))

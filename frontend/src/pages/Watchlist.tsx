@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Trash2, RefreshCw, Star, X, Search, LayoutGrid, List, Rows3, BarChart3, Settings2, Plus, Check, Filter, Eye, EyeOff, Minus, ChevronsUp, Clock, RotateCcw, FileUp, FolderOpen, FolderMinus, FolderPlus } from 'lucide-react'
+import { Bell, Trash2, RefreshCw, Star, X, Search, LayoutGrid, List, Rows3, BarChart3, Settings2, Plus, Check, Filter, Eye, EyeOff, Minus, ChevronsUp, Clock, RotateCcw, FileUp, FolderOpen, FolderMinus, FolderPlus } from 'lucide-react'
 import { api, type KlineRow, type MinuteKlineRow, type WatchlistGroup, type WatchlistGroupColor } from '@/lib/api'
 import { ExtSparkChart } from '@/components/screener/ExtSparkChart'
 import { MINUTE_SEED_MAX } from '@/lib/minuteBatchIncremental'
@@ -37,6 +37,7 @@ import {
 } from '@/components/WatchlistGroups'
 import { WatchlistGroupCards } from '@/components/WatchlistGroupCards'
 import { WatchlistGroupStatsBar } from '@/components/WatchlistGroupStatsBar'
+import { WatchlistHoldings } from '@/components/WatchlistHoldings'
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
 
 // 分时列开放排序 (StockDataTable 实例级白名单; 表头眼睛/刷新按钮已 stopPropagation)
@@ -492,6 +493,19 @@ function useCardColumnCount(): number {
   return count
 }
 
+function FocusButton({ symbol, active, disabled, onToggle }: {
+  symbol: string; active: boolean; disabled: boolean; onToggle: (symbol: string, focused: boolean) => void
+}) {
+  const label = active ? '取消盯盘' : '加入盯盘'
+  return (
+    <button type="button" title={label} aria-label={`${label} ${symbol}`} aria-pressed={active} disabled={disabled}
+      onClick={() => onToggle(symbol, !active)}
+      className={cn('shrink-0 rounded p-1 hover:bg-accent/10 disabled:opacity-50', active ? 'text-accent' : 'text-muted hover:text-accent')}>
+      <Bell className="h-3.5 w-3.5" fill={active ? 'currentColor' : 'none'} aria-hidden="true" />
+    </button>
+  )
+}
+
 const StockCard = React.memo(function StockCard({
   r,
   candleRows,
@@ -510,6 +524,9 @@ const StockCard = React.memo(function StockCard({
   groups,
   onToggleMember,
   groupChangePending,
+  focused,
+  focusPending,
+  onFocus,
 }: {
   r: any
   candleRows: KlineRow[]
@@ -529,6 +546,9 @@ const StockCard = React.memo(function StockCard({
   groups: WatchlistGroup[]
   onToggleMember: (symbol: string, groupId: string, member: boolean) => void
   groupChangePending: boolean
+  focused: boolean
+  focusPending: boolean
+  onFocus: (symbol: string, focused: boolean) => void
 }) {
   const board = boardTag(r.symbol)
   const price = r.rt_price ?? r.close
@@ -573,6 +593,7 @@ const StockCard = React.memo(function StockCard({
           </div>
         ) : (
           <div className="flex items-center gap-0.5" onClick={e => e.stopPropagation()}>
+            <FocusButton symbol={r.symbol} active={focused} disabled={focusPending} onToggle={onFocus} />
             <WatchlistGroupPicker
               groups={groups}
               groupIds={r.group_ids ?? []}
@@ -890,6 +911,24 @@ export function Watchlist() {
   // 实时行情状态 (提前到此处: 分时轮询判断需要 realtimeRunning)
   const quoteStatus = useQuoteStatus()
   const realtimeRunning = quoteStatus.data?.running ?? false
+  const personal = useQuery({
+    queryKey: QK.personalWatchQuotes,
+    queryFn: () => api.personalWatch(true),
+    refetchInterval: realtimeRunning ? 15_000 : 60_000,
+    retry: false,
+  })
+  const [focusedOnly, setFocusedOnly] = useState(false)
+  const focus = useMutation({
+    mutationFn: ({ symbol, focused }: { symbol: string; focused: boolean }) => api.setPersonalWatchFocus(symbol, focused),
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: QK.personalWatch }),
+        qc.invalidateQueries({ queryKey: QK.watchlist }),
+        qc.invalidateQueries({ queryKey: ['watchlist-enriched'] }),
+      ])
+    },
+  })
+  const setFocus = useCallback((symbol: string, focused: boolean) => focus.mutate({ symbol, focused }), [focus.mutate])
 
   // 批量日k数据 (天数由列配置决定; 分组卡片视图不展示蜡烛, 挂起请求)。
   const klineBatch = useWatchlistDailyBatch(symbols, candleDays, dailyKVisible && !groupCardsOpen)
@@ -993,6 +1032,7 @@ export function Watchlist() {
       qc.invalidateQueries({ queryKey: QK.watchlist })
       qc.invalidateQueries({ queryKey: ['watchlist-enriched'] })
       qc.invalidateQueries({ queryKey: ['kline-batch'] })
+      qc.invalidateQueries({ queryKey: QK.personalWatch })
     },
   })
 
@@ -1015,6 +1055,7 @@ export function Watchlist() {
       // 立即清空 enriched 缓存
       qc.setQueryData(['watchlist-enriched', extColumnsParam], { rows: [], as_of: null, elapsed_ms: 0 })
       qc.invalidateQueries({ queryKey: QK.watchlist })
+      qc.invalidateQueries({ queryKey: QK.personalWatch })
       qc.invalidateQueries({ queryKey: ['watchlist-enriched'] })
       qc.invalidateQueries({ queryKey: ['kline-batch'] })
     },
@@ -1090,16 +1131,27 @@ export function Watchlist() {
     setGroupCardsOpen(false)
   }, [])
 
-  const listEntries = list.data?.symbols ?? []
+  const holdingSymbols = useMemo(
+    () => new Set(personal.data?.targets.filter(target => target.qty > 0).map(target => target.symbol)),
+    [personal.data?.targets],
+  )
+  const focusedSymbols = useMemo(
+    () => new Set(personal.data?.targets.filter(target => target.focused).map(target => target.symbol)),
+    [personal.data?.targets],
+  )
+  const listEntries = useMemo(
+    () => (list.data?.symbols ?? []).filter(entry => !holdingSymbols.has(entry.symbol)),
+    [list.data?.symbols, holdingSymbols],
+  )
   const allSymbols = listEntries.map(s => s.symbol)
   // 兼容旧服务返回的重复行情，表格、卡片、分组统计与导航共用同一份行集合。
   const rows = useMemo(
-    () => uniqueBy(enriched.data?.rows ?? [], row => row.symbol),
-    [enriched.data?.rows],
+    () => uniqueBy(enriched.data?.rows ?? [], row => row.symbol).filter(row => !holdingSymbols.has(row.symbol)),
+    [enriched.data?.rows, holdingSymbols],
   )
   const groupBySymbol = useMemo(
-    () => new Map(listEntries.map(entry => [entry.symbol, entry.group_ids ?? []])),
-    [listEntries],
+    () => new Map((list.data?.symbols ?? []).map(entry => [entry.symbol, entry.group_ids ?? []])),
+    [list.data?.symbols],
   )
   // 分组等权平均涨跌幅 (实时优先 rt_pct, 收盘兜底 change_pct; 与表格同源)
   const groupPcts = useMemo(
@@ -1135,7 +1187,7 @@ export function Watchlist() {
   const rowsInSelectedGroup = useMemo(() => {
     const prev = mergedRowsCacheRef.current
     const next = new Map<string, { src: any; gids: readonly string[]; merged: any }>()
-    const rowsWithGroup = rows.map(row => {
+    const rowsWithGroup = rows.filter(row => !focusedOnly || focusedSymbols.has(row.symbol)).map(row => {
       const gids = groupBySymbol.get(row.symbol) ?? EMPTY_GROUP_IDS
       const hit = prev.get(row.symbol)
       if (hit && hit.src === row && hit.gids === gids) {
@@ -1150,7 +1202,7 @@ export function Watchlist() {
     if (selectedGroup === 'all') return rowsWithGroup
     if (selectedGroup === 'ungrouped') return rowsWithGroup.filter(row => row.group_ids.length === 0)
     return rowsWithGroup.filter(row => row.group_ids.includes(selectedGroup))
-  }, [groupBySymbol, rows, selectedGroup])
+  }, [groupBySymbol, rows, selectedGroup, focusedOnly, focusedSymbols])
   const watchlistContentLoading = list.isLoading || (allSymbols.length > 0 && enriched.isLoading)
 
   // 实时监控圆点: 仅 Free/低档 "按自选实时监控" 模式 (mode === 'watchlist') 下显示;
@@ -1161,8 +1213,8 @@ export function Watchlist() {
   const showRealtimeDot = realtimeRunning && realtimeMode === 'watchlist'
   // 真正被监控的标的集合 (自选列表前 watchlistMonitoredCount 个)
   const monitoredSymbols = useMemo(
-    () => showRealtimeDot ? new Set(allSymbols.slice(0, watchlistMonitoredCount)) : new Set<string>(),
-    [showRealtimeDot, allSymbols, watchlistMonitoredCount],
+    () => showRealtimeDot ? new Set(symbols.slice(0, watchlistMonitoredCount)) : new Set<string>(),
+    [showRealtimeDot, symbols, watchlistMonitoredCount],
   )
 
   // ===== 筛选 =====
@@ -1430,6 +1482,9 @@ export function Watchlist() {
       groups={groups}
       onToggleMember={handleToggleMember}
       groupChangePending={addGroupMember.isPending || removeGroupMember.isPending}
+      focused={focusedSymbols.has(r.symbol)}
+      focusPending={focus.isPending}
+      onFocus={setFocus}
     />
   )
 
@@ -1568,7 +1623,7 @@ export function Watchlist() {
             >
               <RefreshCw className={`h-4 w-4 ${enriched.isFetching ? 'animate-spin' : ''}`} />
             </button>
-            {allSymbols.length > 0 && (
+            {symbols.length > 0 && (
               <>
                 <div className="w-px h-5 bg-border" />
                 <button
@@ -1712,7 +1767,23 @@ export function Watchlist() {
 
       {/* 可滚动列表区 — 占满剩余高度，内部独立滚动，表头 sticky 固定 */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className={cn('px-5 py-3', viewMode === 'table' && !groupCardsOpen && 'h-full')}>
+        <div className="px-5 py-3">
+          <WatchlistHoldings snapshot={personal.data} isError={personal.isError} updatedAt={personal.dataUpdatedAt}
+            focusPending={focus.isPending} onFocus={setFocus} onPreview={(symbol, name) => {
+              setPreviewNavList(toNavItems((personal.data?.targets ?? []).filter(target => target.qty > 0)))
+              handleCardPreview(symbol, name)
+            }} />
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-foreground">手动自选</h2>
+            <button type="button" aria-pressed={focusedOnly} onClick={() => {
+              setGroupCardsOpen(false)
+              setFocusedOnly(value => !value)
+            }}
+              className={cn('rounded-btn border border-border px-2 py-1 text-xs', focusedOnly ? 'bg-accent/10 text-accent' : 'text-secondary hover:text-accent')}>
+              已加入盯盘
+            </button>
+          </div>
+          {focus.isError && <p role="alert" className="mb-2 text-xs text-danger">盯盘标记保存失败，请重试。</p>}
           {/* 列表 */}
           {watchlistContentLoading ? (
             <div className="text-sm text-muted">加载中…</div>
@@ -1729,7 +1800,7 @@ export function Watchlist() {
           ) : rowsInSelectedGroup.length === 0 ? (
             <EmptyState
               icon={FolderOpen}
-              title="该分组暂无标的"
+              title={focusedOnly ? '当前分组暂无已加入盯盘的标的' : '该分组暂无标的'}
               hint="使用右上角搜索添加、通过股票旁的分组按钮移入，或用导入弹窗把整批标的并入本组。"
             />
           ) : groupCardsOpen ? (
@@ -1867,6 +1938,7 @@ export function Watchlist() {
                           {monitoredSymbols.has(r.symbol) && <span className="ml-2"><RealtimeDot /></span>}
                         </button>
                         <QuoteFreshnessBadge freshness={r.quote_freshness} compact />
+                        <FocusButton symbol={r.symbol} active={focusedSymbols.has(r.symbol)} disabled={focus.isPending} onToggle={setFocus} />
                         {/* 删除入口：从分组移除 + 从自选移除(二次确认) + 移到顶部 */}
                         <div className="ml-auto pl-1 shrink-0">
                           {confirmRemove === r.symbol ? (
@@ -2068,7 +2140,7 @@ export function Watchlist() {
             >
               <h3 className="text-sm font-medium text-foreground mb-2">确认清空自选</h3>
               <p className="text-xs text-secondary mb-5">
-                将移除全部 {allSymbols.length} 只自选，此操作不可恢复。
+                将移除全部 {symbols.length} 只手动自选及其盯盘标记。已登记持仓仍在持仓区。
               </p>
               <div className="flex items-center justify-end gap-2">
                 <button

@@ -81,6 +81,8 @@ export const QK = {
   watchlistGroups:      ['watchlist-groups'] as const,
   watchlistPrepare:     (symbols: string[]) => ['watchlist-prepare', symbols] as const,
   watchlistQuotes:      (groupId: string | null = null) => ['watchlist-quotes', groupId] as const,
+  personalWatch:        ['personal-watch'] as const,
+  personalWatchQuotes:  ['personal-watch', 'quotes'] as const,
   observationTrends:    (symbols: string[]) => ['research-observation-trends', symbols] as const,
   trendWorkbench:       ['research-trend-workbench'] as const,
   observationLabels:    ['research-observation-labels'] as const,

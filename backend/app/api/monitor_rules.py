@@ -5,13 +5,18 @@
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from app.market_time import cn_now
+from app.services import intraday_monitor, personal_watch
 from app.strategy import monitor_rules
+from app.strategy.intraday_monitor import minute_bucket
 from app.strategy.intraday_signals import INTRADAY_SIGNAL_LABELS, uses_intraday_signals
 
 logger = logging.getLogger(__name__)
@@ -84,6 +89,19 @@ class SectorTargetModel(BaseModel):
     member_count: int = 0
 
 
+class IntradayRuleModel(BaseModel):
+    metric: str
+    scope: Literal["personal", "holdings", "focused", "selected"] = "personal"
+    window_minutes: int = 5
+    baseline_minutes: int = 20
+    confirm_minutes: int = 1
+    threshold: float = 0.018
+    min_amount: float | None = None
+    direction: Literal["up", "down"] = "up"
+    desktop_pet: bool = True
+    system_notify: bool = False
+
+
 class RuleModel(BaseModel):
     id: str
     name: str
@@ -126,6 +144,13 @@ class RuleModel(BaseModel):
     threshold_amount: float = 1e6    # metric=amount 时: 单轮增量 >= 此值(元)时报警
     # 基础过滤 (与策略 basic_filter 语义对齐): 值为 null 表示不过滤
     basic_filter: dict = {}
+    intraday: IntradayRuleModel | None = None
+
+
+class IntradayPreviewModel(BaseModel):
+    rule: RuleModel
+    symbol: str
+    trade_date: date | None = None
 
 
 # ── 字段选项 ─────────────────────────────────────────────
@@ -226,6 +251,35 @@ def list_rules(request: Request):
     from app.services.kline_sync import intraday_monitor_support
 
     support = intraday_monitor_support(getattr(request.app.state, "capabilities", None))
+    minute_rules = [rule for rule in rules if rule["type"] == "intraday"]
+    if minute_rules:
+        try:
+            member_map = intraday_monitor.eligible_targets(repo, minute_rules)
+        except Exception:  # noqa: BLE001 - Unavailable memberships must never widen coverage.
+            member_map = None
+        quotes = getattr(request.app.state, "quote_service", None)
+        live = getattr(quotes, "minute_monitor", None)
+        active = minute_bucket(cn_now()) is not None
+        for rule in minute_rules:
+            members = member_map[rule["id"]] if member_map is not None else []
+            cached = live.status.get(rule["id"], {}) if active and live is not None else {}
+            cached_symbols = cached.get("symbols", {})
+            status = (
+                "手动停用" if not rule.get("enabled") else
+                "名单暂不可用" if member_map is None else
+                "无匹配标的" if not members else
+                "等待交易时段" if not active else
+                "实时监控已关闭" if quotes is not None and not quotes.status().get("enabled") else
+                "预热或等待分钟行情" if support["available"] else "等待本地分钟行情"
+            )
+            results = {symbol: cached_symbols.get(symbol, status) for symbol in members}
+            can_run = sum(value == "正在监控" for value in results.values())
+            if active and rule.get("enabled") and members:
+                status = ("正在监控" if can_run == len(members) else "部分覆盖") if can_run else next(iter(results.values()))
+            rule["intraday_runtime"] = {
+                "status": status, "eligible": len(members), "running": can_run,
+                "last_checked": cached.get("last_checked"), "symbols": results,
+            }
     intraday_rules = [
         rule for rule in rules
         if rule.get("enabled", True) and uses_intraday_signals(rule)
@@ -358,9 +412,44 @@ def save_rule(req: RuleModel, request: Request):
                 status_code=400,
                 detail=f"当前分时数据能力最多监听 {max_symbols} 只标的,当前规则合计 {len(symbols)} 只",
             )
+    if rule["type"] == "intraday":
+        rule["intraday_revision"] = uuid4().hex[:12]
     monitor_rules.save_one(_data_dir(request), rule)
     _sync_engine(request)
     return {"ok": True, "rule": rule}
+
+
+@router.post("/intraday-preview")
+def preview_intraday(req: IntradayPreviewModel, request: Request):
+    repo = request.app.state.repo
+    rule = monitor_rules.normalize(req.rule.model_dump())
+    if rule.get("type") != "intraday":
+        raise HTTPException(status_code=400, detail="请选择分时指标")
+    try:
+        monitor_rules.validate(rule)
+        targets = intraday_monitor.eligible_targets(repo, [rule])[rule["id"]]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if req.symbol not in targets:
+        raise HTTPException(status_code=400, detail="标的须在当前规则覆盖的个人盯盘范围内")
+    today = cn_now().date()
+    if req.trade_date and req.trade_date >= today:
+        raise HTTPException(status_code=400, detail="请选择已结束的历史交易日")
+    days = [req.trade_date] if req.trade_date else sorted(repo.list_minute_dates(today - timedelta(days=14), today - timedelta(days=1)), reverse=True)
+    partial = None
+    for day in days:
+        try:
+            frame = repo.get_minute_for_backtest([req.symbol], [day])
+        except ValueError:
+            continue
+        result = intraday_monitor.preview(frame, rule, req.symbol, day)
+        if result["minutes"] == result["expected_minutes"]:
+            return result
+        if partial is None and result["minutes"]:
+            partial = result
+    if partial is not None:
+        return partial
+    raise HTTPException(status_code=404, detail="没有可用于预览的本地 1 分钟成交行情")
 
 
 # ── 删除 ───────────────────────────────────────────────
@@ -704,6 +793,9 @@ def trigger_ladder(request: Request):
 
     if not rule_events:
         raise HTTPException(status_code=400, detail="当前无 ladder 规则满足触发条件 (封单均 > 阈值)")
+    rule_events = personal_watch.filter_alerts(
+        rule_events, personal_watch.notification_symbols(repo.store.data_dir),
+    )
 
     # 1. 落盘到 alerts.jsonl
     try:

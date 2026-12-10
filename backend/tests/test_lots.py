@@ -83,6 +83,12 @@ def test_lot_to_rules_optional_parts():
     assert price is None and date_rule is not None
 
 
+def test_positive_quantity_can_be_registered_without_reminders():
+    lot = _lot(target_pct=0, stop_pct=0, remind_date=None)
+    lots_domain.validate_lot(lot)
+    assert lots_domain.lot_to_rules(lot) == (None, None)
+
+
 def test_validate_lot_rules_and_errors():
     lots_domain.validate_lot(lots_domain.normalize_lot(_lot()))
     for overrides in (
@@ -94,7 +100,7 @@ def test_validate_lot_rules_and_errors():
         {"lead_days": -1},
         {"remind_date": "2026/09/01"},
         {"buy_date": "bad"},
-        {"target_pct": 0, "stop_pct": 0, "remind_date": None},
+        {"qty": 0, "target_pct": 0, "stop_pct": 0, "remind_date": None},
     ):
         with pytest.raises(ValueError):
             lots_domain.validate_lot({**_lot(), **overrides})

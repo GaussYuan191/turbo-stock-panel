@@ -37,6 +37,7 @@ let root: ReturnType<typeof createRoot>
 let client: QueryClient
 
 beforeEach(() => {
+  vi.spyOn(api, 'personalWatch').mockResolvedValue({ enabled: false, targets: [] })
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.useFakeTimers()
   document.body.append(host)

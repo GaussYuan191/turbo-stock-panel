@@ -46,6 +46,7 @@ def data_source_stamp() -> tuple:
     data.pop("chart_indicators", None)
     data.pop("stock_preview_daily_bars", None)
     data.pop("stock_info_bar_layout", None)
+    data.pop("personal_monitoring_enabled", None)
     result = [hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()]
     for name in ("secrets.json",):
         path = settings.data_dir / "user_data" / name

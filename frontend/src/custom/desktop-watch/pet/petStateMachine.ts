@@ -1,4 +1,4 @@
-import type { PetActionSlot, PetDecision, PetManifest, PetSignal } from './contracts'
+import { MONITOR_ALERT_MAX_AGE_MS, type PetActionSlot, type PetDecision, type PetManifest, type PetSignal } from './contracts'
 
 const FALLBACK: Partial<Record<PetActionSlot, PetActionSlot>> = {
   rocket: 'bullish', panic: 'bearish', busy: 'idle', study: 'idle', poke: 'cheer',
@@ -35,8 +35,33 @@ export function quoteMood(change: number | undefined, previous: PetActionSlot, s
 export class PetStateMachine {
   private active?: { signal: PetSignal; until: number }
   private cooldowns = new Map<string, number>()
+  private monitorQueue: PetSignal[] = []
 
   constructor(private readonly keepEqualPriority = false) {}
+
+  get expiresAt() { return this.active?.until ?? 0 }
+
+  enqueueMonitors(signals: PetSignal[], now: number) {
+    this.monitorQueue = this.monitorQueue.filter(signal => now - signal.ts < MONITOR_ALERT_MAX_AGE_MS)
+    const ids = new Set(this.monitorQueue.map(signal => signal.id))
+    for (const signal of signals) {
+      if (!signal.monitor || ids.has(signal.id) || (this.cooldowns.get(signal.id) ?? 0) > now) continue
+      ids.add(signal.id)
+      this.monitorQueue.push(signal)
+    }
+    this.monitorQueue.sort((a, b) => b.priority - a.priority || a.ts - b.ts)
+    this.monitorQueue = this.monitorQueue.slice(0, 12)
+    return this.advance(now)
+  }
+
+  advance(now: number): boolean {
+    if (this.expiresAt > now) return false
+    this.active = undefined
+    for (let signal = this.monitorQueue.shift(); signal; signal = this.monitorQueue.shift()) {
+      if (now - signal.ts <= MONITOR_ALERT_MAX_AGE_MS && this.push({ ...signal, ts: now }, now)) return true
+    }
+    return false
+  }
 
   push(signal: PetSignal, now: number) {
     const duration = signal.decision.bubble?.ttlMs ?? 3500

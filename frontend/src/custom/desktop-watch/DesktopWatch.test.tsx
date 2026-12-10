@@ -17,6 +17,7 @@ it('pages by whole visible cards and recalculates the page size when the width c
   document.body.append(host)
   const root = createRoot(host)
   const client = new QueryClient()
+  client.setQueryData(QK.personalWatchQuotes, { enabled: false, targets: [] })
   const names = ['甲', '乙', '丙', '丁', '戊', '己', '庚']
   let width = 0
   let measure!: () => void
@@ -93,6 +94,16 @@ it.each([
   document.body.append(host)
   const root = createRoot(host)
   const client = new QueryClient()
+  const personalMode = skin === 'tsp-bronze-yak'
+  const quote = {
+    symbol: '600000.SH', name: '浦发银行', asset_type: 'stock', price: 10, change_pct: 0, change_amount: 0,
+    quote_freshness: { state: 'historical', message: '', data_date: null, quote_ts: null, checked_at: Date.now(), max_age_ms: 60_000 },
+  } as const
+  client.setQueryData(QK.personalWatchQuotes, {
+    enabled: personalMode,
+    targets: personalMode ? [{ symbol: quote.symbol, qty: 100 }] : [],
+    quotes: personalMode ? [quote] : [],
+  })
   let stream: EventTarget | undefined
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   client.setQueryData(QK.desktopPets, { items: [{
@@ -116,14 +127,11 @@ it.each([
       group_id: 'sample', visible: true, resident: false, tray: true, through: false, expanded: false,
       composited: true, shortcut: null, pet_edge: 'left', trading_day: false, opacity: { ball: 88, panel: 88, ticker: 92 },
       ticker_layout: { dock: 'free', columns: 6, max_columns: 20, auto_scroll: false },
-      pet: { ...DEFAULT_PET_SETTINGS, pet_id: skin },
+      pet: { ...DEFAULT_PET_SETTINGS, pet_id: skin, market_alerts: personalMode },
     }),
   } })
   client.setQueryData(QK.watchlistQuotes('sample'), {
-    groups: [], group_id: 'sample', quotes: [{
-      symbol: '600000.SH', name: '浦发银行', asset_type: 'stock', price: 10, change_pct: 0, change_amount: 0,
-      quote_freshness: { state: 'historical', message: '', data_date: null, quote_ts: null, checked_at: Date.now(), max_age_ms: 60_000 },
-    }],
+    groups: [], group_id: 'sample', quotes: personalMode ? [{ ...quote, symbol: '600001.SH' }] : [quote],
   } satisfies WatchlistQuoteSnapshot)
   const send = (symbol: string) => stream!.dispatchEvent(new MessageEvent('strategy_alert', {
     data: JSON.stringify({ alerts: [{ source: 'price', symbol, name: '浦发银行' }] }),

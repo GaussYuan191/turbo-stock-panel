@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import random
 import time
+from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.services import alert_store
+from app.services import alert_store, personal_watch
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
@@ -26,6 +28,9 @@ def list_alerts(
     source: str | None = None,
     type: str | None = None,
     ext_columns: str | None = None,
+    symbol: str | None = None,
+    trade_date: date | None = None,
+    watch_role: Literal["holdings", "focused"] | None = None,
 ):
     """查询触发记录 (时间倒序)。
 
@@ -33,7 +38,8 @@ def list_alerts(
     每条记录附带 {configId}__{fieldName} 键 (与 watchlist/screener 一致)。
     """
     events = alert_store.list_recent(
-        _data_dir(request), days=days, limit=limit, source=source, type=type,
+        _data_dir(request), days=days, limit=limit, source=source, type=type, symbol=symbol,
+        trade_date=trade_date.isoformat() if trade_date else None, watch_role=watch_role,
     )
     if ext_columns and events:
         try:
@@ -44,7 +50,7 @@ def list_alerts(
                 events = _rows_with_ext(events, value_maps)
         except Exception:  # noqa: BLE001
             pass
-    total = alert_store.count(_data_dir(request))
+    total = len(events) if source == "intraday" or any((symbol, trade_date, watch_role)) else alert_store.count(_data_dir(request))
     return {"alerts": events, "total": total}
 
 
@@ -134,7 +140,9 @@ def seed_demo_alerts(request: Request, count: int = 12, recent: bool = True):
             "signals": signals,
             "severity": severity,
         })
-    alert_store.append_many(_data_dir(request), events)
+    data_dir = _data_dir(request)
+    events = personal_watch.filter_alerts(events, personal_watch.notification_symbols(data_dir))
+    alert_store.append_many(data_dir, events)
 
     # 同步推入 SSE 队列, 让所有连着 SSE 的客户端实时收到 (不依赖轮询)
     qs = getattr(request.app.state, "quote_service", None)

@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowUpRight, CalendarClock, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { api, type Lot } from '@/lib/api'
 import { fetchDailyBatchChunked } from '@/lib/klineBatchChunked'
@@ -54,6 +54,16 @@ export function Lots() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [editing, setEditing] = useState<Lot | null>(null) // null=关闭
+  const [searchParams, setSearchParams] = useSearchParams()
+  useEffect(() => {
+    if (searchParams.get('new') !== '1') return
+    setEditing(emptyDraft())
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous)
+      next.delete('new')
+      return next
+    }, { replace: true })
+  }, [searchParams, setSearchParams])
   const [accountFilter, setAccountFilter] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
@@ -109,6 +119,7 @@ export function Lots() {
     mutationFn: api.lotDelete,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: QK.lots })
+      qc.invalidateQueries({ queryKey: QK.personalWatch })
       qc.invalidateQueries({ queryKey: QK.monitorRules })
       qc.invalidateQueries({ queryKey: QK.portfolioAccounts })
       qc.invalidateQueries({ queryKey: ['research-portfolio-pnl-history'] })
@@ -131,7 +142,7 @@ export function Lots() {
 
   return (
     <div className="flex flex-col h-full">
-      <PageHeader title="持仓提醒" subtitle="记录个股 / ETF 买入批次, 自动生成止盈止损 / 到期监控规则" />
+      <PageHeader title="持仓提醒" subtitle="登记股票和 ETF 的买入批次，持仓自动同步到自选" />
       <div className="flex-1 min-h-0 px-5 py-4">
         <div className="mx-auto max-w-5xl space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -172,7 +183,7 @@ export function Lots() {
           ) : lots.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center">
               <div className="text-sm text-muted">还没有批次</div>
-              <div className="mt-1 text-[11px] text-muted/70">记录一笔买入后, 系统会按成本价 ± 止盈/止损% 生成价格监控; 填了到期日则自动生成到期提醒。这里只用于生成提醒, 不是持仓记账。</div>
+              <div className="mt-1 text-[11px] text-muted/70">登记正数数量即可同步持仓，可按需设置止盈、止损或到期提醒。</div>
             </div>
           ) : (
             <div className="space-y-3">
@@ -277,7 +288,7 @@ export function Lots() {
           )}
 
           <div className="flex items-center justify-center gap-1 text-[11px] text-muted">
-            生成的止盈止损 / 到期提醒规则已同步至监控中心
+            已设置的止盈、止损及到期规则可在监控中心查看
             <button onClick={() => navigate('/monitor')} className="inline-flex items-center gap-0.5 text-accent hover:text-accent/80 cursor-pointer">
               去查看 <ArrowUpRight className="h-3 w-3" />
             </button>
@@ -330,6 +341,7 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
       api.lotSave({ ...draft, ...vals, symbol: draft.symbol.trim(), account: normalizeAcc(draft.account) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: QK.lots })
+      qc.invalidateQueries({ queryKey: QK.personalWatch })
       qc.invalidateQueries({ queryKey: QK.monitorRules })
       qc.invalidateQueries({ queryKey: QK.portfolioAccounts })
       qc.invalidateQueries({ queryKey: ['research-portfolio-pnl-history'] })
@@ -357,8 +369,8 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
     if ((vals.qty ?? 0) < 0 || (vals.target_pct ?? 0) < 0 || (vals.stop_pct ?? 0) < 0 || (vals.lead_days ?? 0) < 0) {
       return setError('数量 / 百分比 / 提前天数不能为负数')
     }
-    if (!((vals.target_pct ?? 0) > 0 || (vals.stop_pct ?? 0) > 0 || draft.remind_date)) {
-      return setError('止盈% / 止损% / 到期日 至少设置一项')
+    if (!((vals.qty ?? 0) > 0 || (vals.target_pct ?? 0) > 0 || (vals.stop_pct ?? 0) > 0 || draft.remind_date)) {
+      return setError('仅设置提醒时，请填写止盈、止损或到期日中的至少一项')
     }
     save.mutate(vals)
   }
@@ -367,7 +379,7 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
     <Modal onClose={onClose} ariaLabel={lot.id ? '编辑批次' : '新增批次'} panelClassName="w-[92vw] max-w-md bg-surface border border-border rounded-card shadow-xl">
       <div className="flex items-center justify-between border-b border-border/60 px-4 py-3">
         <span className="text-sm font-medium text-foreground">{lot.id ? '编辑批次' : '新增批次'}</span>
-        <span className="text-[10px] text-muted">保存后自动同步监控规则</span>
+        <span className="text-[10px] text-muted">止盈、止损及到期日选填</span>
       </div>
       <div className="space-y-3 px-4 py-4">
         {/* 标的 */}
@@ -444,7 +456,7 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
 
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1.5">
-            <span className="text-[11px] text-muted">数量 (参考)</span>
+            <span className="text-[11px] text-muted">持仓数量</span>
             <input type="number" min={0} placeholder="0" {...numField('qty')} className="h-9 w-full rounded-btn border border-border bg-base px-3 text-xs text-foreground" />
           </label>
           <label className="space-y-1.5">

@@ -1,4 +1,5 @@
 import type { DesktopPetRoute } from '@/lib/desktopWatchBridge'
+import type { IntradayMonitorMetric, IntradayMonitorSignal } from '@/lib/api'
 
 export const CORE_ACTIONS = ['idle', 'bullish', 'bearish', 'alert', 'sleep'] as const
 export const CLASSIC_MEMES = ['noodles', 'rooftop', 'catch_knife', 'bicycle', 'breakeven', 'icu', 'defend_3000', 'chives'] as const
@@ -22,6 +23,7 @@ export const PET_ACTIONS = [
 ] as const
 export type PetActionSlot = typeof PET_ACTIONS[number]
 export type PetMood = 'surge' | 'drop' | 'broken' | 'lunch' | 'review' | 'comfort'
+export const MONITOR_ALERT_MAX_AGE_MS = 120_000
 export type PetRouteTarget =
   | { kind: 'stock'; symbol: string }
   | { kind: 'page'; path: DesktopPetRoute; query?: Record<string, string> }
@@ -45,6 +47,7 @@ export interface PetDecision {
   mood?: PetMood
   sequence?: readonly PetActionSlot[]
   bubble?: PetBubbleSpec
+  monitorMetric?: IntradayMonitorMetric
 }
 export interface PetSignal {
   id: string
@@ -53,6 +56,7 @@ export interface PetSignal {
   cooldownMs?: number
   ts: number
   decision: PetDecision
+  monitor?: IntradayMonitorSignal
 }
 export interface PetAction {
   sheet: string

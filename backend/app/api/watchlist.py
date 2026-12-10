@@ -19,7 +19,7 @@ from app.price_limits import (
     polars_limit_price,
     polars_price_limit_pct,
 )
-from app.services import watchlist
+from app.services import personal_watch, preferences, watchlist
 from app.services.watchlist_csv import import_watchlist_codes, import_watchlist_csv
 from app.services.watchlist_ocr import import_watchlist_image
 from app.services.watchlist_ocr.provider import get_ocr_provider
@@ -151,6 +151,62 @@ def add_batch(req: BatchAddRequest, request: Request):
 @router.get("/groups")
 def list_groups():
     return {"groups": watchlist.list_groups()}
+
+
+@router.get("/personal")
+def personal_list(request: Request, quotes: bool = False):
+    from app.services.quote_freshness import QuoteFreshness
+    from app.services.watchlist_quotes import read_symbol_quotes
+
+    repo = request.app.state.repo
+    snapshot = personal_watch.read(repo.store.data_dir)
+    symbols = [target.symbol for target in snapshot.targets]
+    names = repo.get_name_map(symbols) if symbols else {}
+    response = {
+        "enabled": personal_watch.enabled(),
+        "targets": [{
+            "symbol": target.symbol,
+            "name": names.get(target.symbol),
+            "asset_type": repo.resolve_asset_type(target.symbol),
+            "qty": target.qty,
+            "accounts": [{"name": name, "qty": qty} for name, qty in target.accounts],
+            "saved": target.saved,
+            "focused": target.focused,
+            "group_ids": target.group_ids,
+        } for target in snapshot.targets],
+    }
+    if quotes:
+        response["quotes"] = read_symbol_quotes(
+            repo, getattr(request.app.state, "quote_service", None), symbols, QuoteFreshness.for_request(request),
+        )
+    return response
+
+
+class PersonalModeRequest(BaseModel):
+    enabled: bool
+
+
+@router.put("/personal")
+def set_personal_mode(body: PersonalModeRequest):
+    preferences.save({personal_watch.PREFERENCE: body.enabled})
+    return {"enabled": body.enabled}
+
+
+class FocusRequest(BaseModel):
+    focused: bool
+
+
+@router.put("/personal/focus/{symbol}")
+def set_personal_focus(symbol: str, body: FocusRequest, request: Request):
+    try:
+        # A holding can be explicitly saved for continued monitoring after closing it.
+        watchlist.set_focus(
+            symbol, body.focused,
+            allow_add=body.focused and symbol in personal_watch.holdings(request.app.state.repo.store.data_dir),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="请先收藏标的或登记持仓") from exc
+    return {"ok": True}
 
 
 @router.get("/quotes")

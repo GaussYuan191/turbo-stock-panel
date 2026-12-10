@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from datetime import date as _date
+from math import isfinite
 from pathlib import Path
+from threading import Lock
 
 from app.definitions import JsonDefinitionStore
 from app.strategy import monitor_rules
@@ -19,6 +21,18 @@ _ID = monitor_rules.ID_RE
 _MAX_ID_LEN = 40 - 2  # 派生规则 id 后缀 "_p" / "_d"
 DEFAULT_ACCOUNT = "默认账户"
 _MAX_ACCOUNT_LEN = 40
+_revision_lock = Lock()
+_revision = 0
+
+
+def revision() -> int:
+    return _revision
+
+
+def _changed() -> None:
+    global _revision
+    with _revision_lock:
+        _revision += 1
 
 
 def _now_iso() -> str:
@@ -36,11 +50,11 @@ def validate_lot(lot: dict) -> None:
     if not (lot.get("symbol") or "").strip():
         raise ValueError("symbol 不能为空")
     cost = lot.get("cost_price")
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost <= 0:
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not isfinite(cost) or cost <= 0:
         raise ValueError("cost_price 必须是正数")
     for key, label in (("qty", "数量"), ("target_pct", "止盈%"), ("stop_pct", "止损%")):
         v = lot.get(key, 0)
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not isfinite(v) or v < 0:
             raise ValueError(f"{label} 不能为负数")
     lead = lot.get("lead_days", 0)
     if isinstance(lead, bool) or not isinstance(lead, int) or lead < 0:
@@ -52,7 +66,7 @@ def validate_lot(lot: dict) -> None:
                 _date.fromisoformat(raw)
             except ValueError:
                 raise ValueError(f"{label} 必须是 YYYY-MM-DD: {raw!r}") from None
-    if not (lot.get("target_pct", 0) > 0 or lot.get("stop_pct", 0) > 0 or lot.get("remind_date")):
+    if not (lot.get("qty", 0) > 0 or lot.get("target_pct", 0) > 0 or lot.get("stop_pct", 0) > 0 or lot.get("remind_date")):
         raise ValueError("止盈% / 止损% / 到期日 至少设置一项 (否则无监控点)")
     account = lot.get("account")
     if account is not None:
@@ -92,10 +106,14 @@ def load_all(data_dir: Path) -> list[dict]:
 
 def save_one(data_dir: Path, lot: dict) -> None:
     _LOT_STORE.save_one(data_dir, lot)
+    _changed()
 
 
 def delete_one(data_dir: Path, lot_id: str) -> bool:
-    return _LOT_STORE.delete_one(data_dir, lot_id)
+    deleted = _LOT_STORE.delete_one(data_dir, lot_id)
+    if deleted:
+        _changed()
+    return deleted
 
 
 # ── 批次 → 监控规则 (纯映射) ───────────────────────────

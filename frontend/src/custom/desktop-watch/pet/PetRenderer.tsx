@@ -3,8 +3,9 @@ import type { PetActionSlot, PetManifest } from './contracts'
 import { actionCaption } from './memes'
 import { resolveAction } from './petStateMachine'
 
-export function PetRenderer({ slot, sequence, active, manifest, asset }: {
+export function PetRenderer({ slot, sequence, active, manifest, asset, hideCaption }: {
   slot: PetActionSlot; sequence?: readonly PetActionSlot[]; active: boolean; manifest?: PetManifest; asset?: (name: string) => string
+  hideCaption?: boolean
 }) {
   const clips = useMemo(() => sequence?.filter(clip => manifest?.actions[clip]), [manifest, sequence])
   const [progress, setProgress] = useState<{ clips: PetActionSlot[]; index: number }>()
@@ -66,7 +67,7 @@ export function PetRenderer({ slot, sequence, active, manifest, asset }: {
   }, [active, action, pose, sheet, url, mode, clips, clipIndex])
 
   if (!action || !sheet) return null
-  const caption = actionCaption(manifest, pose)
+  const caption = hideCaption ? undefined : actionCaption(manifest, pose)
   return <>
     <canvas ref={canvas} width={256} height={256} className="watch-pet-sprite" data-pose={pose} aria-hidden="true" />
     {caption && <span className="watch-pet-caption">

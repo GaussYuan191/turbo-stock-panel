@@ -2,12 +2,14 @@ import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
-import { AlertTriangle, RadioTower, Plus, Trash2, Settings2, Zap, Bell, ListChecks, BellRing, TrendingUp, TrendingDown, Flame, Tags } from 'lucide-react'
+import { AlertTriangle, RadioTower, Copy, Plus, Trash2, Settings2, Zap, Bell, ListChecks, BellRing, TrendingUp, TrendingDown, Flame, Tags } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
+import { coversTarget, PersonalWatchPanel, usePersonalWatchScope } from './PersonalWatchPanel'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
 import { Skeleton } from '@/components/data/Skeleton'
-import { api, type MonitorRule, type AlertEvent, type MonitorCondition, type MonitorExtFieldItem } from '@/lib/api'
+import { api, genRuleId, type MonitorRule, type AlertEvent, type MonitorCondition, type MonitorExtFieldItem } from '@/lib/api'
+import { INTRADAY_METRICS, IntradayEvidence, IntradayRuleDialog, intradaySummary } from './IntradayRuleDialog'
 import { QK } from '@/lib/queryKeys'
 import { fmtPrice, fmtPct, priceColorClass } from '@/lib/format'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
@@ -26,7 +28,7 @@ import { usePreferences, useQuoteStatus } from '@/lib/useSharedQueries'
 
 const TYPE_LABEL: Record<string, string> = {
   signal: '信号', price: '价格/涨跌', market: '市场异动', strategy: '策略监控', sector: '板块监控',
-  abnormal: '异动监控', volume_delta: '轮询放量', date: '日期提醒',
+  abnormal: '异动监控', volume_delta: '轮询放量', date: '日期提醒', intraday: '分时预警',
 }
 
 /** 严重级别 → 左侧色条 + 图标 */
@@ -123,6 +125,8 @@ export function Monitor() {
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<MonitorRule | null>(null)
   const [editorPreset, setEditorPreset] = useState<Partial<MonitorRule> | null>(null)
+  const [intradayEditor, setIntradayEditor] = useState<MonitorRule | null | undefined>(undefined)
+  const [activePane, setActivePane] = useState<'events' | 'rules'>('events')
 
   // 深链: /monitor?new=abnormal (异动监控页「告警规则」入口) → 直接弹出预置类型的编辑器
   const [searchParams, setSearchParams] = useSearchParams()
@@ -137,7 +141,11 @@ export function Monitor() {
   }, [searchParams, setSearchParams])
 
   // 触发记录: 过滤 + 统计 (提升到主组件, 供 header 行使用)
-  const [filter, setFilter] = useState<'all' | 'strategy' | 'signal' | 'price' | 'market' | 'sector' | 'abnormal' | 'volume_delta' | 'date'>('all')
+  const [filter, setFilter] = useState<'all' | 'strategy' | 'signal' | 'price' | 'market' | 'sector' | 'abnormal' | 'volume_delta' | 'date' | 'intraday'>('all')
+  const [alertMetric, setAlertMetric] = useState('')
+  const [alertSymbol, setAlertSymbol] = useState('')
+  const [alertDate, setAlertDate] = useState('')
+  const [alertRole, setAlertRole] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const [confirmClearRules, setConfirmClearRules] = useState(false)
 
@@ -157,23 +165,33 @@ export function Monitor() {
     return parts.length > 0 ? parts.join(',') : undefined
   }, [monitorExtFields])
 
+  const intradayFilters = filter === 'intraday' ? {
+    type: alertMetric || undefined, symbol: alertSymbol.trim().toUpperCase() || undefined,
+    tradeDate: alertDate || undefined, watchRole: alertRole || undefined,
+  } : {}
   const alertsQuery = useQuery({
-    queryKey: [...QK.alerts(filter === 'all' ? undefined : filter), extColumnsParam ?? ''],
-    queryFn: () => api.alertsList({ days: 7, limit: 500, source: filter === 'all' ? undefined : filter, extColumns: extColumnsParam }),
+    queryKey: [...QK.alerts(filter === 'all' ? undefined : filter), extColumnsParam ?? '', intradayFilters],
+    queryFn: () => api.alertsList({ days: 7, limit: 500, source: filter === 'all' ? undefined : filter, extColumns: extColumnsParam, ...intradayFilters }),
     // 10s 轮询仅作 SSE strategy_alert 事件的兜底; 后台标签页不再拉 500 条全量。
     // 非交易时段无新告警可拉, 降为 120s 探活; is_trading_hours 字段缺失时保持原频率
     refetchInterval: () => (quoteStatus?.is_trading_hours === false ? 120_000 : 10_000),
     // 切筛选 tab 沿用上一份同 source 记录, 整表不闪没 (跨 source 不透传)
     placeholderData: (prev: any, prevQuery: any) => {
       const prevKey = prevQuery?.queryKey as readonly unknown[] | undefined
-      return prevKey?.[1] === (filter === 'all' ? undefined : filter) ? prev : undefined
+      return filter !== 'intraday' && prevKey?.[1] === (filter === 'all' ? undefined : filter) ? prev : undefined
     },
   })
   const total = alertsQuery.data?.total ?? 0
 
   // 规则个数
-  const rulesQuery = useQuery({ queryKey: QK.monitorRules, queryFn: api.monitorRulesList })
+  const rulesQuery = useQuery({ queryKey: QK.monitorRules, queryFn: api.monitorRulesList, refetchInterval: 15_000 })
+  const personal = usePersonalWatchScope()
   const rulesCount = rulesQuery.data?.rules.length ?? 0
+  const targets = personal.data?.targets ?? []
+  const minuteRules = rulesQuery.data?.rules.filter(rule => rule.type === 'intraday' && rule.enabled) ?? []
+  const running = new Set(minuteRules.flatMap(rule => Object.entries(rule.intraday_runtime?.symbols ?? {})
+    .filter(([, state]) => state === '正在监控').map(([symbol]) => symbol)))
+  const lastCheck = minuteRules.flatMap(rule => rule.intraday_runtime?.last_checked ?? []).sort().at(-1)
 
   // 清除全部规则 (逐条删除)
   const clearRulesMut = useMutation({
@@ -200,6 +218,16 @@ export function Monitor() {
   return (
     <div className="flex flex-col h-full">
       <PageHeader title="监控中心" subtitle="实时信号与规则管理" />
+      <PersonalWatchPanel rules={rulesQuery.data?.rules ?? []} rulesReady={rulesQuery.isSuccess} snapshot={personal} />
+      <section aria-label="分时预警运行概况" className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-secondary">
+          <strong className="text-foreground">分时预警</strong>
+          <span>持仓 {targets.filter(t => t.qty > 0).length} · 主动关注 {targets.filter(t => t.focused).length}</span>
+          <span>可评估 {running.size} 只{lastCheck ? ` · 最近评估 ${lastCheck.slice(11, 16)}` : ''}</span>
+          {minuteRules.length > 0 && <span>{[...new Set(minuteRules.map(rule => rule.intraday_runtime?.status).filter(Boolean))].join(' · ')}</span>}
+        </div>
+        <button onClick={() => setIntradayEditor(null)} className="rounded-btn bg-accent/15 px-3 py-1.5 font-medium text-accent hover:bg-accent/25">新建分时预警</button>
+      </section>
       {realtimeUnavailable && (
         <div className="px-5 pb-1">
           <div className="mx-auto flex max-w-7xl items-center gap-2.5 rounded-xl border border-warning/30 bg-warning/[0.06] px-4 py-2.5">
@@ -218,13 +246,17 @@ export function Monitor() {
       )}
       <div className="flex-1 min-h-0 px-5 py-4">
         <div className="mx-auto flex h-full max-w-7xl flex-col gap-4 lg:flex-row">
+          <div className="flex gap-2 lg:hidden">
+            <button className={cn('rounded-btn px-2 py-1 text-xs', activePane === 'events' && 'bg-accent/15 text-accent')} onClick={() => setActivePane('events')}>触发记录</button>
+            <button className={cn('rounded-btn px-2 py-1 text-xs', activePane === 'rules' && 'bg-accent/15 text-accent')} onClick={() => setActivePane('rules')}>监控规则</button>
+          </div>
           {/* 左栏: 触发记录 */}
-          <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface/40 shadow-lg shadow-black/5">
+          <section className={cn('min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface/40 shadow-lg shadow-black/5 lg:flex', activePane === 'events' ? 'flex' : 'hidden')}>
             <div className="flex items-center gap-3 border-b border-border/60 bg-surface/60 px-4 py-2.5">
               <SectionHeader icon={BellRing} title="触发记录" />
               {/* 过滤标签 — 单行横向滚动, 不折行 (缩放/窄窗口下保持一行) */}
               <div className="flex min-w-0 flex-nowrap items-center gap-0.5 overflow-x-auto [&>button]:shrink-0">
-                {(['all', 'strategy', 'signal', 'price', 'market', 'sector', 'abnormal', 'volume_delta', 'date'] as const).map(f => (
+                {(['all', 'intraday', 'strategy', 'signal', 'price', 'market', 'sector', 'abnormal', 'volume_delta', 'date'] as const).map(f => (
                   <button
                     key={f}
                     onClick={() => setFilter(f)}
@@ -260,13 +292,24 @@ export function Monitor() {
                 )}
               </div>
             </div>
+            {filter === 'intraday' && <div className="flex flex-wrap gap-2 border-b border-border px-4 py-2 text-xs">
+              <select aria-label="筛选指标" value={alertMetric} onChange={e => setAlertMetric(e.target.value)} className="rounded border border-border bg-background px-1">
+                <option value="">全部指标</option>
+                {Object.entries(INTRADAY_METRICS).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
+              </select>
+              <input aria-label="筛选代码" placeholder="证券代码" value={alertSymbol} onChange={e => setAlertSymbol(e.target.value)} className="w-24 rounded border border-border bg-background px-1" />
+              <input aria-label="筛选交易日" type="date" value={alertDate} onChange={e => setAlertDate(e.target.value)} className="rounded border border-border bg-background px-1" />
+              <select aria-label="筛选名单来源" value={alertRole} onChange={e => setAlertRole(e.target.value)} className="rounded border border-border bg-background px-1">
+                <option value="">全部名单来源</option><option value="holdings">持仓</option><option value="focused">主动关注</option>
+              </select>
+            </div>}
             <div className="min-h-0 flex-1 overflow-auto p-3.5">
               <AlertsList alertsQuery={alertsQuery} confirmClear={confirmClear} setConfirmClear={setConfirmClear} total={total} enterTs={enterTsRef.current} monitorExtFields={monitorExtFields} />
             </div>
           </section>
 
           {/* 右栏: 监控规则 */}
-          <section className="flex min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-surface/40 shadow-lg shadow-black/5 lg:w-[400px] lg:shrink-0">
+          <section className={cn('min-h-0 w-full flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface/40 shadow-lg shadow-black/5 lg:flex lg:w-[400px] lg:flex-none', activePane === 'rules' ? 'flex' : 'hidden')}>
             <div className="flex items-center gap-3 border-b border-border/60 bg-surface/60 px-4 py-2.5">
               <SectionHeader icon={ListChecks} title="监控规则" />
               <span className="rounded-md bg-elevated/50 px-1.5 py-0.5 text-[10px] font-medium text-muted">{rulesCount}</span>
@@ -291,13 +334,19 @@ export function Monitor() {
             <div className="min-h-0 flex-1 overflow-auto p-3.5">
               <RulesList
                 rulesQuery={rulesQuery}
-                onEdit={(r) => { setEditingRule(r); setEditorOpen(true) }}
+                personal={personal.data}
+                onEdit={(r) => {
+                  if (r.type === 'intraday') setIntradayEditor(r)
+                  else { setEditingRule(r); setEditorOpen(true) }
+                }}
+                onCopy={(r) => setIntradayEditor({ ...r, id: genRuleId(), name: `${r.name}（副本）`, enabled: false })}
               />
             </div>
           </section>
         </div>
       </div>
 
+      {intradayEditor !== undefined && <IntradayRuleDialog existing={intradayEditor} targets={targets} onClose={() => setIntradayEditor(undefined)} />}
       <RuleEditorDialog
         open={editorOpen}
         rule={editingRule}
@@ -424,7 +473,7 @@ function AlertsList({ alertsQuery, confirmClear, setConfirmClear, total, enterTs
             const isNew = ev.ts > enterTs
             return (
               <motion.div
-                key={`${ev.ts}-${ev.symbol ?? ''}-${ev.rule_name ?? ''}`}
+                key={ev.monitor_signal?.event_id ?? `${ev.ts}-${ev.symbol ?? ''}-${ev.rule_name ?? ''}`}
                 initial={isNew ? { opacity: 0, y: -8, scale: 0.98 } : { opacity: 0, y: 4 }}
                 animate={isNew ? {
                   opacity: [0, 1, 1, 0.85, 1],
@@ -566,7 +615,12 @@ function AlertsList({ alertsQuery, confirmClear, setConfirmClear, total, enterTs
                         </span>
                       </div>
                       {/* 详情行: 实际命中信号为主 (有 signals 时); 无 truth 命中则回退条件摘要 */}
-                      {ev.signals && ev.signals.length > 0 ? (
+                      {ev.monitor_signal ? (
+                        <details className="mt-1 min-w-0 flex-1 text-xs">
+                          <summary className="cursor-pointer text-accent">{ev.message}</summary>
+                          <IntradayEvidence signal={ev.monitor_signal} symbol={ev.symbol} />
+                        </details>
+                      ) : ev.signals && ev.signals.length > 0 ? (
                         <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
                           <span className="text-muted">命中</span>
                           {ev.signals.map((s: string, j: number) => (
@@ -702,9 +756,11 @@ function AlertsList({ alertsQuery, confirmClear, setConfirmClear, total, enterTs
 }
 
 // ── 监控规则列表 ──────────────────────────────────────
-function RulesList({ rulesQuery, onEdit }: {
+function RulesList({ rulesQuery, personal, onEdit, onCopy }: {
   rulesQuery: ReturnType<typeof useQuery>
+  personal?: ReturnType<typeof usePersonalWatchScope>['data']
   onEdit: (rule: MonitorRule) => void
+  onCopy: (rule: MonitorRule) => void
 }) {
   const qc = useQueryClient()
   const [confirmId, setConfirmId] = useState<string | null>(null)
@@ -768,7 +824,7 @@ function RulesList({ rulesQuery, onEdit }: {
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.monitorRules }),
   })
   const toggleEnabled = (rule: MonitorRule) => {
-    const { runtime_warning: _runtimeWarning, ...persistedRule } = rule
+    const { runtime_warning: _runtimeWarning, intraday_runtime: _intradayRuntime, ...persistedRule } = rule
     api.monitorRuleSave({ ...persistedRule, enabled: !rule.enabled }).then(() =>
       qc.invalidateQueries({ queryKey: QK.monitorRules }),
     )
@@ -810,6 +866,7 @@ function RulesList({ rulesQuery, onEdit }: {
         />
       ) : (
         rules.map(r => {
+          const scopePaused = personal?.enabled && r.enabled && !personal.targets.some(target => coversTarget(r, target))
           // 名称截取: "策略监控 · MACD金叉" → "MACD金叉", "信号监控 · 300750.SZ" → "信号监控"
           const dotIdx = r.name.indexOf(' · ')
           const displayName = dotIdx >= 0 ? r.name.slice(dotIdx + 3) : r.name
@@ -835,9 +892,11 @@ function RulesList({ rulesQuery, onEdit }: {
                   <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold', SOURCE_BADGE_STYLE[r.type] ?? 'bg-elevated text-muted')}>
                     {TYPE_LABEL[r.type]}
                   </span>
+                  {r.builtin && <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[9px] text-secondary">内置</span>}
                   {r.lot_id && (
                     <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-400/10 text-emerald-500" title="由「持仓提醒」页托管, 请在持仓提醒页修改或删除">批次</span>
                   )}
+                  {scopePaused && <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[9px] text-muted">个人范围外</span>}
                   {r.asset_type === 'index' && (
                     <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-sky-500/10 text-sky-400">指数</span>
                   )}
@@ -885,6 +944,9 @@ function RulesList({ rulesQuery, onEdit }: {
                     </span>
                   ) : (
                     <>
+                      {r.intraday && <button onClick={() => onCopy(r)} title="复制分时规则" className="rounded p-1 text-muted hover:bg-hover">
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>}
                       <button
                         onClick={() => toggleEnabled(r)}
                         title={r.enabled ? '停用' : '启用'}
@@ -933,7 +995,15 @@ function RulesList({ rulesQuery, onEdit }: {
               )}
 
               {/* 第二行: 类型摘要 */}
-              {r.type === 'sector' ? (
+              {r.intraday ? (
+                <div className="mt-1 space-y-1 text-[11px] text-secondary">
+                  <p>{intradaySummary(r.intraday)}</p>
+                  {r.intraday_runtime && <details>
+                    <summary className="cursor-pointer">{r.intraday_runtime.status} · 可评估 {r.intraday_runtime.running}/{r.intraday_runtime.eligible} 只</summary>
+                    {Object.entries(r.intraday_runtime.symbols).map(([symbol, state]) => <p key={symbol} className="pl-2">{symbol} · {state}</p>)}
+                  </details>}
+                </div>
+              ) : r.type === 'sector' ? (
                 <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1 pl-0.5">
                   {(r.sector_targets ?? []).slice(0, 3).map(target => (
                     <span key={target.key} className="max-w-28 truncate rounded bg-cyan-500/8 px-1.5 py-0.5 text-[9px] text-cyan-700 dark:text-cyan-300">

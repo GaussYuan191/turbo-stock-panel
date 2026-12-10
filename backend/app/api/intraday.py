@@ -168,7 +168,7 @@ async def quote_stream(request: Request):
     事件由 QuoteService 广播 — 多客户端 (多标签页/设备) 各自收到全量事件。
     此前四通道共用服务级 Event + pop 取走语义, 告警只会被先醒的连接消费。
     """
-    from app.services import watchlist
+    from app.services import personal_watch, watchlist
 
     qs = _get_quote_service(request)
 
@@ -180,6 +180,8 @@ async def quote_stream(request: Request):
 
         sub = qs.subscribe()
         watchlist_revision = watchlist.revision()
+        data_dir = request.app.state.repo.store.data_dir
+        personal_revision = None
         try:
             while True:
                 # 等待任一通道有新信号 (5s 超时保持循环, 便于断线时尽快退出)
@@ -191,8 +193,29 @@ async def quote_stream(request: Request):
                     watchlist_revision = revision
                     yield {"event": "watchlist_updated", "data": json.dumps({"revision": revision})}
 
+                try:
+                    revision = personal_watch.revision(data_dir)
+                except OSError:
+                    revision = None
+                if revision != personal_revision:
+                    personal_revision = revision
+                    yield {"event": "personal_watch_updated", "data": "{}"}
+
                 # 告警 (分片推送, 避免单条 SSE 过大)
                 alerts = data["alerts"]
+                if alerts:
+                    allowed = personal_watch.notification_symbols(data_dir)
+                    if allowed is None and any(event.get("source") == "intraday" for event in alerts):
+                        try:
+                            targets = personal_watch.read(data_dir).symbols
+                        except (OSError, ValueError):
+                            targets = frozenset()
+                        alerts = [
+                            event for event in alerts
+                            if event.get("source") != "intraday" or event.get("symbol") in targets
+                        ]
+                    else:
+                        alerts = personal_watch.filter_alerts(alerts, allowed)
                 for chunk_start in range(0, len(alerts), 20):
                     chunk = alerts[chunk_start:chunk_start + 20]
                     yield {

@@ -367,6 +367,7 @@ export interface WatchlistEntry {
   name?: string | null
   /** 所属分组 id 列表 (同一标的可属于多个分组; 空数组=未分组) */
   group_ids?: string[]
+  focused?: boolean
 }
 
 export type WatchlistGroupColor =
@@ -428,6 +429,23 @@ export interface WatchlistQuoteSnapshot {
   groups: WatchlistGroup[]
   group_id: string | null
   quotes: WatchlistQuote[]
+}
+
+export interface PersonalWatchTarget {
+  symbol: string
+  name: string | null
+  asset_type: WatchlistQuote['asset_type']
+  qty: number
+  accounts: { name: string; qty: number }[]
+  saved: boolean
+  focused: boolean
+  group_ids: string[]
+}
+
+export interface PersonalWatchSnapshot {
+  enabled: boolean
+  targets: PersonalWatchTarget[]
+  quotes?: WatchlistQuote[]
 }
 
 export type ObservationTrendState = 'strengthening' | 'strong' | 'stable' | 'weakening' | 'broken' | 'insufficient' | 'unsupported'
@@ -1550,13 +1568,55 @@ export interface AbnormalIntradayPayload {
   rows?: AbnormalIntradayRow[]
 }
 
+export type IntradayMonitorMetric = 'rapid_rise' | 'rapid_fall' | 'pullback' | 'rebound' | 'vwap_cross' | 'volume_ratio'
+export interface IntradayMonitorConfig {
+  metric: IntradayMonitorMetric
+  scope: 'personal' | 'holdings' | 'focused' | 'selected'
+  window_minutes: number
+  baseline_minutes: number
+  confirm_minutes: number
+  threshold: number
+  min_amount: number | null
+  direction: 'up' | 'down'
+  desktop_pet: boolean
+  system_notify: boolean
+}
+export interface IntradayMonitorSignal {
+  schema_version: 1
+  event_id: string
+  rule_version: string
+  metric: IntradayMonitorMetric
+  label: string
+  direction: 'up' | 'down'
+  unit: 'ratio' | 'multiple'
+  signal_time: string
+  window_start: string
+  anchor_time: string
+  anchor_price: number | null
+  price: number
+  amount: number | null
+  baseline_amount: number | null
+  value: number
+  threshold: number
+  window_minutes: number
+  parameters: IntradayMonitorConfig
+}
+export interface IntradayMonitorPreview {
+  date: string
+  minutes: number
+  expected_minutes: number
+  evaluated: number
+  hits: number
+  samples: IntradayMonitorSignal[]
+}
+
 export interface MonitorRule {
   id: string
   name: string
   enabled: boolean
-  type: 'strategy' | 'signal' | 'price' | 'market' | 'ladder' | 'sector' | 'abnormal' | 'volume_delta' | 'date'
+  type: 'strategy' | 'signal' | 'price' | 'market' | 'ladder' | 'sector' | 'abnormal' | 'volume_delta' | 'date' | 'intraday'
   asset_type?: 'stock' | 'etf' | 'index'
-  scope: 'symbols' | 'all' | 'sector' | 'watchlist_group'
+  scope: 'symbols' | 'all' | 'sector' | 'watchlist_group' | 'personal'
   symbols: string[]
   /** scope=watchlist_group 时绑定的自选分组 id (成员动态解析, 增删自选自动生效) */
   group_id?: string | null
@@ -1583,6 +1643,15 @@ export interface MonitorRule {
   webhook_channels?: string[]  // 合法值: feishu | wecom | custom | email
   created_at?: string
   runtime_warning?: string
+  builtin?: boolean
+  intraday?: IntradayMonitorConfig
+  intraday_runtime?: {
+    status: string
+    eligible: number
+    running: number
+    last_checked: string | null
+    symbols: Record<string, string>
+  }
   // ladder 专属: 封单监控; volume_delta 复用 metric 表示阈值口径 (volume=手数, amount=金额)
   metric?: 'sealed_vol' | 'sealed_amount' | 'volume' | 'amount'
   threshold?: number                        // 封单 <= 此值时报警
@@ -1867,6 +1936,7 @@ export interface AlertEvent {
   rule_name?: string
   source: string
   type: string
+  monitor_signal?: IntradayMonitorSignal
   symbol?: string
   name?: string | null
   message: string
@@ -4440,6 +4510,16 @@ export const api = {
     ),
   watchlistClear: () =>
     request<{ removed: number }>('/api/watchlist', { method: 'DELETE' }),
+  personalWatch: (quotes = false) => request<PersonalWatchSnapshot>(
+    `/api/watchlist/personal${quotes ? '?quotes=true' : ''}`, { quiet: true },
+  ),
+  setPersonalWatchMode: (enabled: boolean) => request<{ enabled: boolean }>(
+    '/api/watchlist/personal', { method: 'PUT', body: JSON.stringify({ enabled }) },
+  ),
+  setPersonalWatchFocus: (symbol: string, focused: boolean) => request<{ ok: boolean }>(
+    `/api/watchlist/personal/focus/${encodeURIComponent(symbol)}`,
+    { method: 'PUT', body: JSON.stringify({ focused }) },
+  ),
   watchlistQuotes: (groupId: string | null = null) => request<WatchlistQuoteSnapshot>(
     `/api/watchlist/quotes${groupId ? `?group_id=${encodeURIComponent(groupId)}` : ''}`,
     { quiet: true, timeoutMs: 8_000 },
@@ -6054,6 +6134,12 @@ export const api = {
       body: JSON.stringify(rule),
     }),
 
+  monitorIntradayPreview: (rule: MonitorRule, symbol: string, trade_date?: string) =>
+    request<IntradayMonitorPreview>('/api/monitor-rules/intraday-preview', {
+      method: 'POST',
+      body: JSON.stringify({ rule, symbol, trade_date }),
+    }),
+
   monitorRuleDelete: (id: string) =>
     request<{ ok: boolean }>(`/api/monitor-rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -6183,13 +6269,19 @@ export const api = {
     request<{ ok: boolean; generated: number }>('/api/monitor-rules/seed', { method: 'POST' }),
 
   // ===== Alerts (触发记录) =====
-  alertsList: (params?: { days?: number; limit?: number; source?: string; type?: string; extColumns?: string }) => {
+  alertsList: (params?: {
+    days?: number; limit?: number; source?: string; type?: string; extColumns?: string
+    symbol?: string; tradeDate?: string; watchRole?: string
+  }) => {
     const qs = new URLSearchParams()
     if (params?.days) qs.set('days', String(params.days))
     if (params?.limit) qs.set('limit', String(params.limit))
     if (params?.source) qs.set('source', params.source)
     if (params?.type) qs.set('type', params.type)
     if (params?.extColumns) qs.set('ext_columns', params.extColumns)
+    if (params?.symbol) qs.set('symbol', params.symbol)
+    if (params?.tradeDate) qs.set('trade_date', params.tradeDate)
+    if (params?.watchRole) qs.set('watch_role', params.watchRole)
     const s = qs.toString()
     return request<{ alerts: AlertEvent[]; total: number }>(`/api/alerts${s ? `?${s}` : ''}`)
   },

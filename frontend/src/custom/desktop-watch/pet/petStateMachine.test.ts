@@ -1,11 +1,68 @@
 import { describe, expect, it } from 'vitest'
-import type { WatchlistQuote } from '@/lib/api'
+import type { IntradayMonitorMetric, IntradayMonitorSignal, WatchlistQuote } from '@/lib/api'
 import { DEFAULT_PET_SETTINGS } from '@/lib/desktopWatchBridge'
 import type { PetManifest } from './contracts'
 import { IDLE, PetStateMachine, quoteMood, resolveAction } from './petStateMachine'
-import { alertSignals, petSignal, quoteSignal, reviewSignal } from './signalHub'
+import { alertSignals, monitorPetSignal, petSignal, quoteSignal, reviewSignal } from './signalHub'
+
+const eventTime = Date.parse('2026-12-10T10:05:00+08:00')
+function minuteSignal(metric: IntradayMonitorMetric, direction: 'up' | 'down' = 'up'): IntradayMonitorSignal {
+  const signal_time = '2026-12-10T10:05:00+08:00'
+  return {
+    schema_version: 1, event_id: `sample:${metric}:${direction}`, rule_version: '1', label: '测试',
+    metric, direction, unit: metric === 'volume_ratio' ? 'multiple' : 'ratio', signal_time, window_start: signal_time,
+    anchor_time: signal_time, price: 10.2, anchor_price: 10, amount: 120_000, baseline_amount: null,
+    value: metric === 'volume_ratio' ? 2.4 : 0.02, threshold: 0.01, window_minutes: 5,
+    parameters: {
+      metric, scope: 'personal', window_minutes: 5, baseline_minutes: 20, confirm_minutes: 1,
+      threshold: 0.01, min_amount: null, direction, desktop_pet: true, system_notify: false,
+    },
+  }
+}
 
 describe('desktop pet signals', () => {
+  it.each([
+    ['rapid_rise', 'up', 'rocket_rise', '分时快速拉升', '5 分钟上涨 2.00%'],
+    ['rapid_fall', 'down', 'catch_knife', '分时快速下跌', '5 分钟下跌 2.00%'],
+    ['pullback', 'down', 'thigh_slap', '冲高回落', '5 分钟距高点 −2.00%'],
+    ['rebound', 'up', 'bull_ride', '探底回升', '5 分钟距低点 +2.00%'],
+    ['vwap_cross', 'up', 'find_good_news', '上穿分时均价', '较均价 +2.00%'],
+    ['vwap_cross', 'down', 'find_good_news', '下穿分时均价', '较均价 −2.00%'],
+    ['volume_ratio', 'up', 'count_cash', '窗口放量', '5 分钟成交额 2.40 倍'],
+  ] as const)('renders %s %s with its own clip and measured bubble', (metric, direction, clip, title, detail) => {
+    const signal = minuteSignal(metric, direction)
+    expect(monitorPetSignal(signal, '600000.SH', '浦发银行', eventTime)).toMatchObject({
+      id: signal.event_id, monitor: signal,
+      decision: {
+        monitorMetric: metric, sequence: [clip],
+        bubble: { title, body: '浦发银行', detail, route: { kind: 'stock', symbol: '600000.SH' } },
+      },
+    })
+  })
+
+  it('queues concurrent personal monitor signals and ignores ordinary favorites and duplicate IDs', () => {
+    const alert = (symbol: string, metric: IntradayMonitorMetric, desktop_pet = true) => ({
+      source: 'intraday', symbol, desktop_pet, ts: eventTime, monitor_signal: minuteSignal(metric),
+    })
+    const batch = JSON.stringify({ alerts: [
+      alert('600000.SH', 'rapid_rise'), alert('600000.SH', 'rapid_rise'),
+      alert('000001.SZ', 'volume_ratio'), alert('600519.SH', 'rapid_fall'),
+      alert('000001.SZ', 'pullback', false),
+    ] })
+    const personalSymbols = new Set(['600000.SH', '000001.SZ'])
+    const signals = alertSignals(batch, null, eventTime, undefined, false, personalSymbols)
+    expect(signals.map(signal => signal.monitor?.metric)).toEqual(['rapid_rise', 'rapid_rise', 'volume_ratio'])
+    expect(alertSignals(batch, null, eventTime + 120_001, undefined, false, personalSymbols)).toEqual([])
+    const pet = new PetStateMachine()
+    expect(pet.enqueueMonitors(signals, eventTime)).toBe(true)
+    expect(pet.current(eventTime, IDLE).monitorMetric).toBe('rapid_rise')
+    expect(pet.enqueueMonitors(signals, eventTime + 100)).toBe(false)
+    expect(pet.advance(pet.expiresAt)).toBe(true)
+    expect(pet.current(eventTime + 4500, IDLE).bubble?.route).toEqual({ kind: 'stock', symbol: '000001.SZ' })
+    expect(pet.advance(pet.expiresAt)).toBe(false)
+    expect(pet.current(eventTime + 9000, IDLE)).toBe(IDLE)
+  })
+
   it('keeps the high priority alert, applies cooldown, and preserves pose in focus mode', () => {
     const engine = new PetStateMachine()
     const low = petSignal('calendar', 'review.generating', 50_000, 30, 'busy', 'calm', 'book', '复盘')

@@ -1131,6 +1131,7 @@ def intraday_monitor_support(capset: CapabilitySet | None) -> dict[str, object]:
 
 def fetch_intraday_monitor_batch(
     symbols: list[str], capset: CapabilitySet | None, *, now: datetime | None = None,
+    raw_basis: bool = False,
 ) -> pl.DataFrame:
     """按当前能力获取分时信号所需的当日分钟数据，不落盘。"""
     if not symbols:
@@ -1148,6 +1149,7 @@ def fetch_intraday_monitor_batch(
             symbols, start_time=start_time, end_time=now,
             batch_size=limits.batch if limits else None,
             rpm=limits.rpm if limits else None,
+            raw_basis=raw_basis,
         )
 
     tf = get_client()
@@ -1164,7 +1166,8 @@ def fetch_intraday_monitor_batch(
             raw = tf.klines.intraday(symbols[0], count=300, as_dataframe=False)
             df = _normalize_minute(_compact_klines_to_df(raw, default_symbol=symbols[0]))
         elif source == "minute_single":
-            raw = tf.klines.get(symbols[0], period="1m", count=300, as_dataframe=False)
+            kwargs = {"adjust": "none"} if raw_basis else {}
+            raw = tf.klines.get(symbols[0], period="1m", count=300, as_dataframe=False, **kwargs)
             df = _normalize_minute(_compact_klines_to_df(raw, default_symbol=symbols[0]))
         else:
             df = pl.DataFrame()

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, Bell, BookOpen, Coffee, Heart, Snowflake, Sparkles, TrendingDown } from 'lucide-react'
+import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, Bell, BookOpen, Coffee, Heart, Snowflake, Sparkles, TrendingDown, TrendingUp } from 'lucide-react'
 import type { WatchlistQuote } from '@/lib/api'
 import type { DesktopPetEdge } from '@/lib/desktopWatchBridge'
 import type { PetDecision, PetManifest, PetRouteTarget } from './pet/contracts'
@@ -25,6 +25,10 @@ interface WatchPetProps {
 
 const BADGES = { none: '', alert_dot: '●', flame: '▲', ice: '❄', clock: '◷', book: '▤', zzz: 'Zz', wifi_off: '离线' }
 const MOOD_ICONS = { surge: Sparkles, drop: Snowflake, broken: TrendingDown, lunch: Coffee, review: BookOpen, comfort: Heart }
+const MONITOR_ICONS = {
+  rapid_rise: TrendingUp, rapid_fall: TrendingDown, pullback: ArrowDownRight,
+  rebound: ArrowUpRight, vwap_cross: Activity, volume_ratio: BarChart3,
+}
 
 export function WatchPet({ decision, edge, active, through, composited, scale = 1, quote, manifest, asset,
   previewReplay, onExpand, onPoke, onNotice }: WatchPetProps) {
@@ -76,6 +80,8 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
   const hasArtwork = sequence?.some(clip => manifest?.actions[clip])
   const mood = motion === 'drag' || hasArtwork ? undefined : decision.mood
   const MoodIcon = mood && MOOD_ICONS[mood]
+  const metric = decision.monitorMetric
+  const NoticeIcon = metric ? MONITOR_ICONS[metric] : Bell
 
   return <main className={`watch-pet${composited ? '' : ' desktop-watch-shell'}`} aria-label="盯盘桌宠"
     style={{ '--watch-pet-size': `${144 * scale}px` } as React.CSSProperties}
@@ -84,7 +90,8 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
     <div className="watch-pet-figure">
       <span className="watch-pet-halo" aria-hidden="true" />
       <Fragment key={previewReplay}>
-        <PetRenderer slot={shownPose} sequence={sequence} active={active && !through} manifest={manifest} asset={asset} />
+        <PetRenderer slot={shownPose} sequence={sequence} active={active && !through} manifest={manifest} asset={asset}
+          hideCaption={Boolean(metric)} />
         {MoodIcon && <span className="watch-pet-mood" aria-hidden="true"><MoodIcon size="60%" strokeWidth={2.2} /></span>}
       </Fragment>
       {decision.overlay.badge !== 'none' && <span className="watch-pet-badge">{BADGES[decision.overlay.badge]}</span>}
@@ -118,9 +125,9 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
     {quote && <button type="button" className="watch-pet-quote" disabled={through} onClick={onExpand}>
       {quote.name || quote.symbol} · {fmtPct(quote.change_pct)}
     </button>}
-    {shownNotice && <button type="button" className="watch-pet-notice" title={[shownNotice.title, shownNotice.body, shownNotice.detail].filter(Boolean).join(' · ')}
+    {shownNotice && <button type="button" className="watch-pet-notice" data-monitor={metric} title={[shownNotice.title, shownNotice.body, shownNotice.detail].filter(Boolean).join(' · ')}
       onClick={() => onNotice(shownNotice.route)}>
-      <Bell size={14} className="watch-pet-notice-bell" aria-hidden="true" />
+      <NoticeIcon size={14} className="watch-pet-notice-bell" aria-hidden="true" />
       <span><strong>{shownNotice.title}</strong><small>{shownNotice.body}</small>
         {shownNotice.detail && <small>{shownNotice.detail}</small>}</span>
       <ArrowUpRight size={13} aria-hidden="true" />

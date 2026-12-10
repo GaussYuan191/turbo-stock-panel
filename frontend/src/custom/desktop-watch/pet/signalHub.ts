@@ -1,15 +1,27 @@
-import type { WatchlistQuote } from '@/lib/api'
+import type { IntradayMonitorMetric, IntradayMonitorSignal, WatchlistQuote } from '@/lib/api'
 import type { DesktopPetSettings } from '@/lib/desktopWatchBridge'
 import { advanceQuoteFreshness } from '@/lib/quote-freshness'
 import { fmtPct } from '@/lib/format'
 import { cnToday } from '@/lib/kline'
-import type { PetDecision, PetMood, PetRouteTarget, PetSignal } from './contracts'
+import { MONITOR_ALERT_MAX_AGE_MS, type PetDecision, type PetMood, type PetRouteTarget, type PetSignal } from './contracts'
 import { rallySequence } from './memes'
 import { EXTREME_COOLDOWN, gardenSession, gardenTrading, PET_PRIORITY, QUOTE_COOLDOWN, shanghaiTime } from './marketSession'
 import { IDLE, quoteMood } from './petStateMachine'
 
 const symbolPattern = /^\d{6}\.(SH|SZ|BJ)$/
 const stock = (symbol: string): PetRouteTarget => ({ kind: 'stock', symbol })
+
+const MONITOR_ACTIONS = {
+  rapid_rise: { slot: 'rocket', clip: 'rocket_rise', halo: 'bull', badge: 'flame', mood: 'surge', priority: 85 },
+  rapid_fall: { slot: 'panic', clip: 'catch_knife', halo: 'warn', badge: 'ice', mood: 'drop', priority: 90 },
+  pullback: { slot: 'bearish', clip: 'thigh_slap', halo: 'bear', badge: 'alert_dot', mood: 'broken', priority: 87 },
+  rebound: { slot: 'cheer', clip: 'bull_ride', halo: 'bull', badge: 'flame', mood: 'comfort', priority: 84 },
+  vwap_cross: { slot: 'think', clip: 'find_good_news', halo: 'calm', badge: 'book', mood: 'review', priority: 82 },
+  volume_ratio: { slot: 'alert', clip: 'count_cash', halo: 'gold', badge: 'clock', mood: 'lunch', priority: 80 },
+} as const satisfies Record<IntradayMonitorMetric, {
+  slot: PetDecision['slot']; clip: PetDecision['slot']; halo: PetDecision['overlay']['halo']
+  badge: PetDecision['overlay']['badge']; mood: PetMood; priority: number
+}>
 
 export function petSignal(category: PetSignal['category'], id: string, now: number, priority: number,
   slot: PetDecision['slot'], halo: PetDecision['overlay']['halo'], badge: PetDecision['overlay']['badge'],
@@ -102,9 +114,47 @@ export function quoteSignal(quotes: WatchlistQuote[], settings: DesktopPetSettin
   return { baseline, event: signal }
 }
 
+/** Keep the measured move separate from the skin's animation caption. */
+export function monitorPetSignal(signal: IntradayMonitorSignal, symbol: string, name: string, now: number,
+  receivedAt = Date.parse(signal.signal_time)): PetSignal | undefined {
+  const age = now - receivedAt
+  if (signal.schema_version !== 1 || typeof signal.event_id !== 'string' || !signal.event_id
+    || !Number.isFinite(age) || age < -5000 || age > MONITOR_ALERT_MAX_AGE_MS || !Number.isFinite(signal.value)
+    || !Object.hasOwn(MONITOR_ACTIONS, signal.metric)) return
+  const action = MONITOR_ACTIONS[signal.metric]
+  const pct = `${(signal.value * 100).toFixed(2)}%`
+  const window = `${signal.window_minutes} 分钟`
+  const downward = signal.direction === 'down'
+  const titles = {
+    rapid_rise: '分时快速拉升', rapid_fall: '分时快速下跌',
+    pullback: '冲高回落', rebound: '探底回升',
+    vwap_cross: downward ? '下穿分时均价' : '上穿分时均价', volume_ratio: '窗口放量',
+  }
+  const details = {
+    rapid_rise: `${window}上涨 ${pct}`, rapid_fall: `${window}下跌 ${pct}`,
+    pullback: `${window}距高点 −${pct}`, rebound: `${window}距低点 +${pct}`,
+    vwap_cross: `较均价 ${downward ? '−' : '+'}${pct}`,
+    volume_ratio: `${window}成交额 ${signal.value.toFixed(2)} 倍`,
+  }
+  return {
+    id: signal.event_id, category: 'alert', ts: Math.min(now, receivedAt), priority: action.priority, cooldownMs: MONITOR_ALERT_MAX_AGE_MS,
+    monitor: signal,
+    decision: {
+      slot: action.slot, sequence: [action.clip], mood: action.mood, monitorMetric: signal.metric,
+      overlay: { halo: action.halo, badge: action.badge },
+      bubble: {
+        title: titles[signal.metric], body: name || symbol, detail: details[signal.metric],
+        level: downward ? 'warn' : signal.metric === 'volume_ratio' ? 'info' : 'positive',
+        route: stock(symbol), ttlMs: 4500,
+      },
+    },
+  }
+}
+
 export function alertSignals(payload: string, symbols: Set<string> | null, now: number,
   garden?: { phase: ReturnType<typeof gardenSession>; registered?: ReadonlySet<string>;
-    held: ReadonlySet<string>; watched: ReadonlySet<string> }): PetSignal[] {
+    held: ReadonlySet<string>; watched: ReadonlySet<string> }, personalOnly = false,
+  personalSymbols?: ReadonlySet<string>): PetSignal[] {
   try {
     const alerts: unknown = JSON.parse(payload)?.alerts
     if (!Array.isArray(alerts)) return []
@@ -112,8 +162,14 @@ export function alertSignals(payload: string, symbols: Set<string> | null, now: 
       if (!alert || typeof alert !== 'object') return []
       const { source, type, symbol, name, message, rule_id, signals } = alert
       const hasSymbol = typeof symbol === 'string' && symbolPattern.test(symbol)
+      if (source === 'intraday') {
+        if (!hasSymbol || !personalSymbols?.has(symbol) || alert.desktop_pet !== true || !alert.monitor_signal) return []
+        const next = monitorPetSignal(alert.monitor_signal, symbol, typeof name === 'string' ? name : '', now, alert.ts)
+        return next ? [next] : []
+      }
       if (symbols && hasSymbol && !symbols.has(symbol)) return []
-      if (symbols && !hasSymbol && source !== 'strategy') return []
+      if (symbols && !hasSymbol && (personalOnly || source !== 'strategy')) return []
+      if (personalOnly && source === 'paper') return []
       const parts = Array.isArray(signals) ? signals : []
       const broken = source === 'market' && parts.includes('signal_broken_limit_up')
       const limit = source === 'market' && parts.includes('signal_limit_up')

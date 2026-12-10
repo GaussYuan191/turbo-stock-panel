@@ -20,12 +20,14 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from app.definitions import JsonDefinitionStore
+from app.services.fs_utils import atomic_write_text
 from app.strategy.custom_signals import ALLOWED_FIELDS
+from app.strategy.intraday_monitor import METRICS, validate_config
 from app.strategy.intraday_signals import uses_intraday_signals
 
 # ── 常量 ────────────────────────────────────────────────
 ID_RE = re.compile(r"^[a-z0-9_]{1,40}$")
-RULE_TYPES = {"strategy", "signal", "price", "market", "ladder", "sector", "abnormal", "volume_delta", "date"}
+RULE_TYPES = {"strategy", "signal", "price", "market", "ladder", "sector", "abnormal", "volume_delta", "date", "intraday"}
 SCOPES = {"symbols", "all", "sector", "watchlist_group"}
 LOGICS = {"and", "or"}
 DIRECTIONS = {"entry", "exit", "both"}
@@ -58,6 +60,15 @@ VD_BASIC_FILTER_DEFAULTS: dict = {
 
 # 布尔信号列前缀 (op=truth 时 field 取这些)
 _SIGNAL_PREFIXES = ("signal_", "csg_")
+_INTRADAY_DEFAULTS = {
+    "rapid_rise": (5, 0.018),
+    "rapid_fall": (5, 0.018),
+    "pullback": (10, 0.02),
+    "rebound": (10, 0.02),
+    "vwap_cross": (3, 0.0),
+    "volume_ratio": (3, 2.0),
+}
+_INTRADAY_BUILTIN_IDS = frozenset(f"builtin_intraday_{metric}" for metric in _INTRADAY_DEFAULTS)
 
 
 # ── 持久化 (镜像 custom_signals.py) ─────────────────────
@@ -113,6 +124,11 @@ def validate(rule: dict) -> None:
         raise ValueError("规则 name 不能为空")
     if rule.get("type") not in RULE_TYPES:
         raise ValueError(f"type 必须是 {RULE_TYPES} 之一")
+    if rule["type"] == "intraday":
+        validate_config(rule)
+        if rule.get("severity") not in SEVERITIES or not 0 <= rule.get("cooldown_seconds", -1) <= 86400:
+            raise ValueError("提醒等级或冷却时间无效")
+        return
 
     # 指数规则: 仅 signal/price + symbols 作用域 + 不含分时信号
     # (指数无涨跌停/策略/封单语义; 无本地分钟K, 分时信号会静默不触发)
@@ -303,6 +319,16 @@ def normalize(rule: dict) -> dict:
     # sector/abnormal 默认全市场 (sector 随后强制 all; abnormal 支持指定标的)
     r.setdefault("scope", "all" if r.get("type") in {"sector", "abnormal", "volume_delta"} else "symbols")
     r.setdefault("symbols", [])
+    if r.get("type") == "intraday" and isinstance(r.get("intraday"), dict):
+        if r["intraday"].get("scope") != "selected":
+            r["symbols"] = []
+        if r.get("id") in _INTRADAY_BUILTIN_IDS:
+            r["builtin"] = True
+        else:
+            r.pop("builtin", None)
+    else:
+        r.pop("intraday", None)
+        r.pop("builtin", None)
     r.setdefault("group_id", None)
     # watchlist_group 作用域: 成员动态来自分组, symbols 不参与; 其他作用域清掉残留 group_id
     if r.get("scope") == "watchlist_group":
@@ -383,6 +409,48 @@ def normalize(rule: dict) -> dict:
 _RULE_STORE = JsonDefinitionStore(
     "user_data/monitor_rules", label="monitor rule", normalize=normalize
 )
+
+
+def seed_intraday_builtins(data_dir: Path) -> int:
+    """Install the initial personal rule set once per instance."""
+    marker = _RULE_STORE.dir(data_dir) / ".seeded_intraday_v1"
+    if marker.exists():
+        return 0
+    custom_metrics = {
+        rule["intraday"].get("metric")
+        for rule in load_all(data_dir)
+        if rule.get("type") == "intraday" and isinstance(rule.get("intraday"), dict) and not rule.get("builtin")
+    }
+    written = 0
+    for metric, (window, threshold) in _INTRADAY_DEFAULTS.items():
+        identifier = f"builtin_intraday_{metric}"
+        if _RULE_STORE.path(data_dir, identifier).exists():
+            continue
+        rule = normalize({
+            "id": identifier,
+            "name": METRICS[metric],
+            "type": "intraday",
+            "scope": "personal",
+            "enabled": metric not in custom_metrics,
+            "cooldown_seconds": 600,
+            "intraday": {
+                "metric": metric,
+                "scope": "personal",
+                "window_minutes": window,
+                "threshold": threshold,
+                "baseline_minutes": 20,
+                "confirm_minutes": 1,
+                "direction": "up",
+                "min_amount": None,
+                "desktop_pet": True,
+                "system_notify": False,
+            },
+        })
+        validate(rule)
+        save_one(data_dir, rule)
+        written += 1
+    atomic_write_text(marker, f"seeded: {written}\n")
+    return written
 
 
 # 策略监控自动迁移的规则 id 前缀 (固定, 保证幂等)

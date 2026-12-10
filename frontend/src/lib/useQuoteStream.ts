@@ -166,6 +166,7 @@ export function useQuoteStream(
         invalidatePrefixes(SSE_INVALIDATE_PREFIXES.filter(p => pagesRef.current?.[p] !== false))
         refreshStrategies()
         void qc.invalidateQueries({ queryKey: QK.dataVersions })
+        void qc.invalidateQueries({ queryKey: QK.personalWatch, refetchType: refetchType() })
       }
 
       // sse-starlette ping 心跳走 SSE comment，不会到达这里
@@ -174,6 +175,12 @@ export function useQuoteStream(
         void qc.invalidateQueries({ queryKey: QK.watchlist, refetchType: refetchType() })
         void qc.invalidateQueries({ queryKey: QK.watchlistGroups, refetchType: refetchType() })
         invalidatePrefixes(['watchlist-enriched'])
+      })
+
+      es.addEventListener('personal_watch_updated', () => {
+        void qc.invalidateQueries({ queryKey: QK.personalWatch, refetchType: refetchType() })
+        void qc.invalidateQueries({ queryKey: QK.lots, refetchType: refetchType() })
+        void qc.invalidateQueries({ queryKey: QK.monitorRules, refetchType: refetchType() })
       })
 
       es.addEventListener('quotes_updated', (e: MessageEvent) => {

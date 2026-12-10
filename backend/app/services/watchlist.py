@@ -18,7 +18,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -60,6 +60,7 @@ _ENTRY_SCHEMA = {
     "added_at": pl.Utf8,
     "note": pl.Utf8,
     "group_ids": pl.List(pl.Utf8),
+    "focused": pl.Boolean,
 }
 
 
@@ -96,6 +97,8 @@ def _read_entries() -> pl.DataFrame:
         df = df.with_columns(pl.lit("", dtype=pl.Utf8).alias("added_at"))
     if "note" not in df.columns:
         df = df.with_columns(pl.lit(None, dtype=pl.Utf8).alias("note"))
+    if "focused" not in df.columns:
+        df = df.with_columns(pl.lit(False).alias("focused"))
     return df.select(list(_ENTRY_SCHEMA))
 
 
@@ -213,9 +216,10 @@ def add_batch(
                     gids.append(gid)
             rows.insert(0, {
                 "symbol": symbol,
-                "added_at": datetime.utcnow().isoformat(timespec="seconds"),
+                "added_at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
                 "note": note,
                 "group_ids": gids,
+                "focused": bool((existing or {}).get("focused")),
             })
         out = pl.DataFrame(rows, schema=_ENTRY_SCHEMA) if rows else _empty_entries()
         _write_entries(out)
@@ -227,6 +231,27 @@ def remove(symbol: str) -> list[dict]:
         df = _read_entries().filter(pl.col("symbol") != symbol)
         _write_entries(df)
         return df.to_dicts()
+
+
+def set_focus(symbol: str, focused: bool, *, allow_add: bool = False) -> None:
+    """Update a saved entry, or save a holding when explicitly requested."""
+    with _LOCK:
+        rows = _read_entries().to_dicts()
+        for row in rows:
+            if row["symbol"] == symbol:
+                if bool(row["focused"]) != focused:
+                    row["focused"] = focused
+                    _write_entries(pl.DataFrame(rows, schema=_ENTRY_SCHEMA))
+                return
+        if not focused:
+            return
+        if not allow_add:
+            raise KeyError(symbol)
+        rows.insert(0, {
+            "symbol": symbol, "added_at": datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds"),
+            "note": "", "group_ids": [], "focused": True,
+        })
+        _write_entries(pl.DataFrame(rows, schema=_ENTRY_SCHEMA))
 
 
 def move_to_top(symbol: str) -> list[dict]:
