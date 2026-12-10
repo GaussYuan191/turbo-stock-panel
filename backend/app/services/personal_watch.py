@@ -98,10 +98,12 @@ def _read(data_dir: Path, revision: tuple) -> PersonalWatch:
     return PersonalWatch(tuple(targets), frozenset(t.symbol for t in targets))
 
 
-def notification_symbols(data_dir: Path) -> frozenset[str] | None:
+def notification_symbols(data_dir: Path | None) -> frozenset[str] | None:
     """None keeps the legacy scope. An unreadable personal list permits no stock alerts."""
     if not enabled():
         return None
+    if data_dir is None:
+        return frozenset()
     try:
         return read(data_dir).symbols
     except Exception:

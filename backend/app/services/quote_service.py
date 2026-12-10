@@ -1539,14 +1539,12 @@ class QuoteService:
             all_alerts: list[dict] = []
             rule_events: list[dict] = []
             execution_events: list[dict] = []
-            alert_symbols = None
             engine = None
 
             # 通用监控规则评估 (统一引擎: signal/price/market/strategy)
             if self._app_state:
                 engine = getattr(self._app_state, "monitor_engine", None)
                 if engine and engine.rule_count > 0:
-                    alert_symbols = personal_watch.notification_symbols(self._app_state.repo.store.data_dir)
                     # 预构建 symbol → name 映射 (enriched 已 drop name 列, 引擎触发时回填用)。
                     # 股票 + ETF + 指数三表合并走 _monitor_name_map -> repo.get_name_map()
                     # 的进程内 memo, 避免每轮监控对 ~7000 行维表 iter_rows 重建。
@@ -1631,7 +1629,12 @@ class QuoteService:
                     simulated_events = [ev for ev in rule_events if is_paper_watch_event(ev)]
                     rule_events = [ev for ev in rule_events if not is_paper_watch_event(ev)]
                     execution_events = rule_events + simulated_events
-                    rule_events = personal_watch.filter_alerts(rule_events, alert_symbols)
+                    if rule_events:
+                        repo = getattr(self._app_state, "repo", None)
+                        data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+                        rule_events = personal_watch.filter_alerts(
+                            rule_events, personal_watch.notification_symbols(data_dir),
+                        )
                     if rule_events:
                         rule_events = self._format_extension_notifications(rule_events)
                         # 落盘到 alerts.jsonl
