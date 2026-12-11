@@ -71,7 +71,6 @@ def test_import_install_serve_and_uninstall(tmp_path):
 @pytest.mark.parametrize(("identifier", "name"), [
     ("tsp-bronze-yak", "青铜小牦牛「守线」"),
     ("tsp-zhenpan-tiger", "盯盘虎「镇盘」"),
-    ("tsp-garden-panda", "花园熊猫"),
     ("tsp-bow-panda", "蝴蝶结熊猫"),
 ])
 def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
@@ -106,58 +105,34 @@ def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
             ("garden_family", "garden_robot", "garden_flower", "garden_water"),
             ("garden_tea", "garden_leaf", "garden_clean", "garden_nap"),
         )
-        garden_sheets = ("garden-idle-stock-a.png", "garden-idle-stock-b.png", "garden-idle-family.png", "garden-idle-routines.png")
-        idle_sheets = garden_sheets if identifier == "tsp-garden-panda" else tuple(f"idle-actions-{part}-v1.png" for part in "abcd")
-
-        if identifier == "tsp-garden-panda":
-            assert skin["render_mode"] == "spritesheet"
-            for sheet, slots in (
-                ("stock-memes-a.png", ("noodles", "rooftop", "catch_knife", "bicycle")),
-                ("stock-memes-b.png", ("breakeven", "icu", "defend_3000", "chives")),
-                ("trading-memes-a.png", ("thigh_slap", "zen", "double_down", "missed_rocket")),
-                ("trading-memes-b.png", ("long_wait", "forced_hold", "eat_dirt", "find_good_news")),
-                ("rally-memes-a.png", ("bull_ride", "count_cash", "boss_chair", "feast")),
-                ("rally-memes-b.png", ("stock_god", "shopping", "rocket_rise", "seaview")),
-            ):
-                assert skin["sheets"][sheet] == {"rows": 4, "cols": 4}
-                response = client.get(f"{base}/{identifier}/{sheet}")
-                assert response.status_code == 200
-                with Image.open(io.BytesIO(response.content)) as atlas:
-                    assert atlas.size == (1024, 1024)
-                    for row, slot in enumerate(slots):
-                        action = skin["actions"][slot]
-                        assert (action["sheet"], action["start"], action["frames"], action["loop"]) == (sheet, row * 4, 4, False)
-                        frames = [atlas.crop((col * 256, row * 256, (col + 1) * 256, (row + 1) * 256)) for col in range(4)]
-                        assert len({frame.tobytes() for frame in frames}) == 4
-                        assert all(frame.getchannel("A").getextrema() == (0, 255) for frame in frames)
-        else:
-            slots = ("noodles", "rooftop", "catch_knife", "bicycle", "breakeven", "icu", "defend_3000", "chives",
-                     "thigh_slap", "zen", "double_down", "missed_rocket", "long_wait", "forced_hold", "eat_dirt",
-                     "find_good_news", "bull_ride", "count_cash", "boss_chair", "feast", "stock_god", "shopping",
-                     "rocket_rise", "seaview", "opening_watch", "broken_board")
-            assert skin["render_mode"] == "spritesheet"
-            assert set(slots) <= skin["actions"].keys()
-            for filename, sheet in skin["sheets"].items():
-                if filename == "sprite.png" or filename in idle_sheets:
-                    continue
-                result = client.get(f"{base}/{identifier}/{filename}")
-                assert result.status_code == 200
-                with Image.open(io.BytesIO(result.content)) as atlas:
-                    assert atlas.width % sheet["cols"] == atlas.height % sheet["rows"] == 0
-                    width, height = atlas.width // sheet["cols"], atlas.height // sheet["rows"]
-                    for slot in slots:
-                        action = skin["actions"][slot]
-                        if action["sheet"] != filename:
-                            continue
-                        assert action["frames"] >= 4 and not action["loop"]
-                        frames = []
-                        for index in range(action["start"], action["start"] + action["frames"]):
-                            x, y = index % sheet["cols"] * width, index // sheet["cols"] * height
-                            frame = atlas.crop((x, y, x + width, y + height))
-                            low, high = frame.getchannel("A").getextrema()
-                            assert low == 0 and high >= 240
-                            frames.append(frame.tobytes())
-                        assert len(set(frames)) >= 3
+        idle_sheets = tuple(f"idle-actions-{part}-v1.png" for part in "abcd")
+        slots = ("noodles", "rooftop", "catch_knife", "bicycle", "breakeven", "icu", "defend_3000", "chives",
+                 "thigh_slap", "zen", "double_down", "missed_rocket", "long_wait", "forced_hold", "eat_dirt", "find_good_news",
+                 "bull_ride", "count_cash", "boss_chair", "feast", "stock_god", "shopping",
+                 "rocket_rise", "seaview", "opening_watch", "broken_board")
+        assert skin["render_mode"] == "spritesheet"
+        assert set(slots) <= skin["actions"].keys()
+        for filename, sheet in skin["sheets"].items():
+            if filename == "sprite.png" or filename in idle_sheets:
+                continue
+            result = client.get(f"{base}/{identifier}/{filename}")
+            assert result.status_code == 200
+            with Image.open(io.BytesIO(result.content)) as atlas:
+                assert atlas.width % sheet["cols"] == atlas.height % sheet["rows"] == 0
+                width, height = atlas.width // sheet["cols"], atlas.height // sheet["rows"]
+                for slot in slots:
+                    action = skin["actions"][slot]
+                    if action["sheet"] != filename:
+                        continue
+                    assert action["frames"] >= 4 and not action["loop"]
+                    frames = []
+                    for index in range(action["start"], action["start"] + action["frames"]):
+                        x, y = index % sheet["cols"] * width, index // sheet["cols"] * height
+                        frame = atlas.crop((x, y, x + width, y + height))
+                        low, high = frame.getchannel("A").getextrema()
+                        assert low == 0 and high >= 240
+                        frames.append(frame.tobytes())
+                    assert len(set(frames)) >= 3
 
         for filename, row_actions in zip(idle_sheets, idle_rows, strict=True):
             assert skin["sheets"][filename] == {"rows": 4, "cols": 4}
@@ -174,6 +149,73 @@ def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
                         transparent, opaque = frame.getchannel("A").getextrema()
                         assert transparent == 0 and opaque >= 240
                         assert all(frame.getpixel(point)[3] == 0 for point in ((20, 20), (235, 20), (25, 230), (230, 230)))
+
+
+def test_garden_panda_uses_the_sample_alignment_for_all_actions(tmp_path):
+    app = FastAPI()
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    app.dependency_overrides[require_management] = lambda: None
+    app.include_router(router)
+    base = "/api/custom/desktop-pets"
+    identifier = "tsp-garden-panda"
+    sheets = (
+        ("garden-panda-sample-v1.png", 4, 3, 4, ("idle", "garden_tea", "noodles")),
+        ("garden-panda-core-v2.png", 3, 2, 1, (None, "bullish", "bearish", "alert", "sleep", "poke")),
+        ("garden-panda-classic-a-v2.png", 4, 4, 4, (None, "rooftop", "catch_knife", "bicycle")),
+        ("garden-panda-classic-b-v2.png", 4, 4, 4, ("breakeven", "icu", "defend_3000", "chives")),
+        ("garden-panda-trading-a-v2.png", 4, 4, 4, ("thigh_slap", "zen", "double_down", "missed_rocket")),
+        ("garden-panda-trading-b-v2.png", 4, 4, 4, ("long_wait", "forced_hold", "eat_dirt", "find_good_news")),
+        ("garden-panda-rally-a-v2.png", 4, 4, 4, ("bull_ride", "count_cash", "boss_chair", "feast")),
+        ("garden-panda-rally-b-v2.png", 4, 4, 4, ("stock_god", "shopping", "rocket_rise", "seaview")),
+        ("garden-panda-market-a-v2.png", 4, 4, 4, ("garden_light", "garden_generator", "garden_hats", "garden_index_gap")),
+        ("garden-panda-market-b-v2.png", 4, 4, 4, ("garden_shorts", "garden_receipt", "garden_chip_pot", "garden_fortune")),
+        ("garden-panda-garden-a-v2.png", 4, 4, 4, ("garden_family", "garden_robot", "garden_flower", "garden_water")),
+        ("garden-panda-garden-b-v2.png", 4, 4, 4, (None, "garden_leaf", "garden_clean", "garden_nap")),
+        ("garden-panda-reactions-a-v1.png", 4, 4, 4, (
+            "garden_dive", "garden_selloff", "garden_board_break", "garden_board_reseal",
+        )),
+        ("garden-panda-reactions-b-v1.png", 4, 4, 4, (
+            "garden_v_rebound", "garden_late_red", "garden_peak_hold", "garden_sold_early",
+        )),
+    )
+    with TestClient(app) as client:
+        items = {item["id"]: item for item in client.get(base).json()["items"]}
+        skin = items[identifier]
+        assert skin["name"] == "花园熊猫"
+        assert skin["builtin"] is True
+        assert skin["render_mode"] == "spritesheet"
+        assert set(skin["sheets"]) == {filename for filename, *_ in sheets}
+        assert set(skin["actions"]) == {slot for *_, slots in sheets for slot in slots if slot is not None}
+        for filename, cols, rows, frame_count, slots in sheets:
+            assert skin["sheets"][filename] == {"rows": rows, "cols": cols}
+            result = client.get(f"{base}/{identifier}/{filename}")
+            assert result.status_code == 200
+            assert result.headers["content-type"] == "image/png"
+            with Image.open(io.BytesIO(result.content)) as atlas:
+                assert atlas.size == (cols * 256, rows * 256)
+                for cell, slot in enumerate(slots):
+                    if slot is None:
+                        continue
+                    start = cell * frame_count
+                    action = skin["actions"][slot]
+                    assert (action["sheet"], action["start"], action["frames"], action["loop"]) == (
+                        filename, start, frame_count, frame_count == 1 or slot == "idle",
+                    )
+                    frames = set()
+                    for index in range(start, start + frame_count):
+                        x, y = index % cols * 256, index // cols * 256
+                        frame = atlas.crop((x, y, x + 256, y + 256))
+                        frames.add(frame.tobytes())
+                        alpha = frame.getchannel("A")
+                        transparent, opaque = alpha.getextrema()
+                        assert transparent == 0 and opaque >= 240, (slot, index)
+                        bounds = alpha.point(lambda value: 255 if value >= 128 else 0).getbbox()
+                        assert bounds is not None
+                        left, top, right, bottom = bounds
+                        assert 2 <= left < right <= 254 and top >= 2, (slot, index, bounds)
+                        assert abs(bottom - 239) <= 2, (slot, index, bounds)
+                    assert len(frames) == frame_count, slot
+        assert client.delete(f"{base}/{identifier}").status_code == 400
 
 
 @pytest.mark.parametrize("options", [

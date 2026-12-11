@@ -1,5 +1,6 @@
 import type { DesktopPetRoute } from '@/lib/desktopWatchBridge'
 import type { IntradayMonitorMetric, IntradayMonitorSignal } from '@/lib/api'
+import { GARDEN_REACTION_SLOTS } from '@/lib/desktopPetReactions'
 
 export const CORE_ACTIONS = ['idle', 'bullish', 'bearish', 'alert', 'sleep'] as const
 export const CLASSIC_MEMES = ['noodles', 'rooftop', 'catch_knife', 'bicycle', 'breakeven', 'icu', 'defend_3000', 'chives'] as const
@@ -19,7 +20,7 @@ export const GARDEN_IDLE_ACTIONS = [...GARDEN_STOCK_ACTIONS, ...GARDEN_ROUTINE_A
 export type GardenIdleAction = typeof GARDEN_IDLE_ACTIONS[number]
 export const PET_ACTIONS = [
   ...CORE_ACTIONS, 'rocket', 'panic', 'busy', 'study', 'poke', 'drag', 'cheer', 'tea', 'think',
-  ...MEME_ACTIONS, ...SESSION_ACTIONS, ...GARDEN_IDLE_ACTIONS,
+  ...MEME_ACTIONS, ...SESSION_ACTIONS, ...GARDEN_IDLE_ACTIONS, ...GARDEN_REACTION_SLOTS,
 ] as const
 export type PetActionSlot = typeof PET_ACTIONS[number]
 export type PetMood = 'surge' | 'drop' | 'broken' | 'lunch' | 'review' | 'comfort'
@@ -38,6 +39,7 @@ export interface PetBubbleSpec {
   title: string
   body: string
   detail?: string
+  speech?: string
   ttlMs: number
   route?: PetRouteTarget
 }

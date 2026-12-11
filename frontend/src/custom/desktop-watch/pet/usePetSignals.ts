@@ -6,7 +6,7 @@ import { QK } from '@/lib/queryKeys'
 import type { DesktopPetSettings } from '@/lib/desktopWatchBridge'
 import { readEventCalendar } from '@/custom/event-calendar/data'
 import type { ValuedHolding } from '@/custom/research-flow/portfolioValuation'
-import type { PetSignal } from './contracts'
+import type { PetManifest, PetSignal } from './contracts'
 import { advanceDefense, advanceHoldingDrops, gardenBreadth, gardenIndexDivergence, gardenStockSignals,
   SHANGHAI_COMPOSITE, type GardenIndexPoint } from './gardenSignals'
 import { gardenTrading, shanghaiTime, type gardenSession } from './marketSession'
@@ -22,6 +22,7 @@ interface GardenInputs {
   registered?: ReadonlySet<string>
   holdings: ValuedHolding[]
   indexDivergence?: boolean
+  skin?: PetManifest
 }
 
 export function usePetSignals(enabled: boolean, now: number, settings: DesktopPetSettings,
@@ -68,7 +69,7 @@ export function usePetSignals(enabled: boolean, now: number, settings: DesktopPe
       const stockSignals = gardenStockSignals(
         moves.isSuccess && moves.data?.cache_date === today ? moves.data.rows ?? [] : [],
         quotes.filter(row => permitted(row.symbol)), holdings,
-        garden.registered, stamp)
+        garden.registered, stamp, garden.skin)
       const drops = advanceHoldingDrops(holdingPrices.current, holdings, stamp)
       holdingPrices.current = drops.history
       const candidates = [...stockSignals, ...drops.signals].sort((a, b) => b.priority - a.priority)

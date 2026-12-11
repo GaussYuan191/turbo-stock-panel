@@ -2,7 +2,8 @@ import type { AbnormalIntradayRow, IndexQuote, RegimeRow, WatchlistQuote } from 
 import { advanceQuoteFreshness } from '@/lib/quote-freshness'
 import { fmtPct } from '@/lib/format'
 import { portfolioAmount, summarizePortfolio, type ValuedHolding } from '@/custom/research-flow/portfolioValuation'
-import type { PetActionSlot, PetSignal } from './contracts'
+import type { PetActionSlot, PetManifest, PetSignal } from './contracts'
+import { withGardenReaction } from './gardenReactions'
 import { EXTREME_COOLDOWN, PET_PRIORITY, QUOTE_COOLDOWN } from './marketSession'
 import { petSignal } from './signalHub'
 
@@ -39,7 +40,7 @@ export function gardenIndexDivergence(index: IndexQuote | undefined, rows: Value
 }
 
 export function gardenStockSignals(moves: AbnormalIntradayRow[], watch: WatchlistQuote[], holdings: ValuedHolding[],
-  registered: ReadonlySet<string> | undefined, now: number): PetSignal[] {
+  registered: ReadonlySet<string> | undefined, now: number, skin?: PetManifest): PetSignal[] {
   const live = new Map<string, WatchlistQuote>()
   const held = new Set(holdings.filter(row => row.holding.qty > 0).map(row => row.holding.symbol))
   for (const quote of [...watch, ...holdings.flatMap(row => row.quote ?? [])]) {
@@ -66,7 +67,7 @@ export function gardenStockSignals(moves: AbnormalIntradayRow[], watch: Watchlis
       if (kind === 'broken') event.decision.sequence = ['broken_board']
       if (kind === 'up') event.decision.sequence = [inHoldings ? 'boss_chair'
         : registered && !registered.has(row.symbol) ? 'missed_rocket' : 'rocket_rise']
-      signals.push(event)
+      signals.push(kind === 'broken' ? withGardenReaction(event, skin, 'garden_board_break') : event)
     } else if (row.signals.includes('volume_surge') && quote.change_pct != null && quote.change_pct >= 0.03) {
       const event = petSignal('abnormal', `garden.volume_rally:${row.symbol}`, now, PET_PRIORITY.market + 5,
         'rocket', 'bull', 'flame', '放量上涨', `${name} ${fmtPct(quote.change_pct)}`,
@@ -81,9 +82,10 @@ export function gardenStockSignals(moves: AbnormalIntradayRow[], watch: Watchlis
     const cost = row.holding.averageCost
     if (!quote || quote.asset_type !== 'stock' || !freshGardenQuote(quote, now) || cost == null || ratio == null || ratio > -0.05 ||
       quote.price == null || quote.change_amount == null || quote.price - quote.change_amount < cost) continue
-    signals.push(petSignal('portfolio', `garden.below_cost:${quote.symbol}`, now, PET_PRIORITY.market + 5, 'bearish',
+    const event = petSignal('portfolio', `garden.below_cost:${quote.symbol}`, now, PET_PRIORITY.market + 5, 'bearish',
       'bear', 'ice', '持仓跌破登记成本', `${quote.name || quote.symbol} · 浮动收益率 ${fmtPct(ratio)}`,
-      { kind: 'page', path: '/research/portfolio' }, QUOTE_COOLDOWN))
+      { kind: 'page', path: '/research/portfolio' }, QUOTE_COOLDOWN)
+    signals.push(withGardenReaction(event, skin, 'garden_peak_hold'))
   }
   return signals.sort((a, b) => b.priority - a.priority)
 }

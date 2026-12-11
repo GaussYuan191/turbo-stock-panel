@@ -258,6 +258,7 @@ export function DesktopWatch() {
   const visibleSnapshot = personalMode ? personal : snapshot
   const canSignal = scopeKnown && !unauthorized && (!personal.isError || legacyBackend)
   const gardenSkin = isPet && usesMarketMemes(selectedSkin)
+  const gardenBoardBreaks = useRef(new Map<string, number>())
   const phase = gardenSession(now, prefs?.trading_day)
   const gardenHoldings = usePortfolioValuation(gardenSkin && visible && !unauthorized && gardenTrading(phase) &&
     petSettings.scope !== 'paper', 'intraday')
@@ -270,8 +271,8 @@ export function DesktopWatch() {
   const indexDivergence = !prefs?.expanded && !prefs?.through && !petSettings.pet_dnd &&
     hasGardenIdleAction(selectedSkin, 'garden_index_gap')
   const garden = useMemo(() => gardenSkin
-    ? { phase, registered, tradingDay: prefs?.trading_day, holdings: holdings ?? [], indexDivergence } as const : undefined,
-    [gardenSkin, phase, registered, prefs?.trading_day, holdings, indexDivergence])
+    ? { phase, registered, tradingDay: prefs?.trading_day, holdings: holdings ?? [], indexDivergence, skin: selectedSkin } as const : undefined,
+    [gardenSkin, phase, registered, prefs?.trading_day, holdings, indexDivergence, selectedSkin])
   const connected = useTickerStream(visible && prefs !== null && !unauthorized, () => {
     if (personalMode) void personal.refetch({ cancelRefetch: false })
     else if (scopeKnown) void snapshot.refetch({ cancelRefetch: false })
@@ -293,6 +294,8 @@ export function DesktopWatch() {
     const symbols = petSettings.market_alerts ? null : new Set([...watched, ...(garden && petSettings.scope === 'group' ? held : [])])
     const alerts = alertSignals(payload, symbols, stamp, garden && {
       phase: gardenSession(stamp, garden.tradingDay), registered, held, watched,
+      reactions: selectedSkin?.id === 'tsp-garden-panda'
+        ? { skin: selectedSkin, quotes: visibleSnapshot.data?.quotes ?? [], brokenAt: gardenBoardBreaks.current } : undefined,
     }, personalMode, personalSymbols)
     const otherAlert = alerts.find(signal => !signal.monitor)
     const monitors = alerts.filter(signal => signal.monitor)
@@ -302,10 +305,11 @@ export function DesktopWatch() {
 
   useEffect(() => {
     machine.current = new PetStateMachine(gardenSkin)
+    gardenBoardBreaks.current.clear()
     previousMood.current = 'idle'
     setPetRevision(revision => revision + 1)
   }, [group, visible, unauthorized, petSettings.scope, petSettings.focus_symbol, gardenSkin,
-    personalMode, personalMembership, canSignal])
+    personalMode, personalMembership, canSignal, selectedSkin?.id])
 
   useEffect(() => {
     const expiresAt = machine.current.expiresAt
@@ -393,8 +397,8 @@ export function DesktopWatch() {
     return () => window.clearInterval(timer)
   }, [isPet, visible, petSettings.show_quote_pill, quotes.length])
   const displayedQuote = petSettings.show_quote_pill ? quotes[pill % quotes.length] : undefined
-  const noticeHeight = petDecision.bubble ? (petDecision.bubble.detail ? 64 : 44) : 0
-  const monitorNotice = Boolean(petDecision.monitorMetric && petDecision.bubble)
+  const noticeHeight = petDecision.bubble ? (petDecision.bubble.detail ? 64 : 44) + (petDecision.bubble.speech ? 17 : 0) : 0
+  const monitorNotice = Boolean(petDecision.bubble && (petDecision.monitorMetric || petDecision.bubble.speech))
   const captionHeight = !petDecision.monitorMetric && petDecision.sequence?.some(slot => selectedSkin?.actions[slot] && actionCaption(selectedSkin, slot)) ? 26 : 0
   useEffect(() => {
     if (!isPet || expanded || !prefs || !bridge?.watch_fit_pet) return

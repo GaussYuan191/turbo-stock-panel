@@ -3,7 +3,8 @@ import type { DesktopPetSettings } from '@/lib/desktopWatchBridge'
 import { advanceQuoteFreshness } from '@/lib/quote-freshness'
 import { fmtPct } from '@/lib/format'
 import { cnToday } from '@/lib/kline'
-import { MONITOR_ALERT_MAX_AGE_MS, type PetDecision, type PetMood, type PetRouteTarget, type PetSignal } from './contracts'
+import { MONITOR_ALERT_MAX_AGE_MS, type PetDecision, type PetManifest, type PetMood, type PetRouteTarget, type PetSignal } from './contracts'
+import { gardenMonitorReaction, withGardenReaction } from './gardenReactions'
 import { rallySequence } from './memes'
 import { EXTREME_COOLDOWN, gardenSession, gardenTrading, PET_PRIORITY, QUOTE_COOLDOWN, shanghaiTime } from './marketSession'
 import { IDLE, quoteMood } from './petStateMachine'
@@ -153,7 +154,8 @@ export function monitorPetSignal(signal: IntradayMonitorSignal, symbol: string, 
 
 export function alertSignals(payload: string, symbols: Set<string> | null, now: number,
   garden?: { phase: ReturnType<typeof gardenSession>; registered?: ReadonlySet<string>;
-    held: ReadonlySet<string>; watched: ReadonlySet<string> }, personalOnly = false,
+    held: ReadonlySet<string>; watched: ReadonlySet<string>;
+    reactions?: { skin: PetManifest; quotes: WatchlistQuote[]; brokenAt: Map<string, number> } }, personalOnly = false,
   personalSymbols?: ReadonlySet<string>): PetSignal[] {
   try {
     const alerts: unknown = JSON.parse(payload)?.alerts
@@ -165,25 +167,45 @@ export function alertSignals(payload: string, symbols: Set<string> | null, now: 
       if (source === 'intraday') {
         if (!hasSymbol || !personalSymbols?.has(symbol) || alert.desktop_pet !== true || !alert.monitor_signal) return []
         const next = monitorPetSignal(alert.monitor_signal, symbol, typeof name === 'string' ? name : '', now, alert.ts)
-        return next ? [next] : []
+        if (!next) return []
+        const reactions = garden?.reactions
+        const clip = reactions && gardenMonitorReaction(alert.monitor_signal, reactions.quotes.find(quote => quote.symbol === symbol))
+        return [clip ? withGardenReaction(next, reactions?.skin, clip) : next]
       }
       if (symbols && hasSymbol && !symbols.has(symbol)) return []
       if (symbols && !hasSymbol && (personalOnly || source !== 'strategy')) return []
       if (personalOnly && source === 'paper') return []
       const parts = Array.isArray(signals) ? signals : []
-      const broken = source === 'market' && parts.includes('signal_broken_limit_up')
-      const limit = source === 'market' && parts.includes('signal_limit_up')
+      const reactions = garden?.reactions
+      const boardEvent = source === 'market' || source === 'signal' && Boolean(reactions?.skin.actions.garden_board_break)
+      const broken = boardEvent && parts.includes('signal_broken_limit_up')
+      const limit = boardEvent && parts.includes('signal_limit_up')
       const limitDown = Boolean(garden && source === 'market' && parts.includes('signal_limit_down'))
-      if (garden && source === 'market' && !gardenTrading(garden.phase)) return []
+      if (garden && (source === 'market' || broken || limit) && !gardenTrading(garden.phase)) return []
+      const boardStamp = alert.ts
+      const freshBoard = hasSymbol && typeof boardStamp === 'number' && Number.isFinite(boardStamp) &&
+        boardStamp <= now && now - boardStamp <= MONITOR_ALERT_MAX_AGE_MS
+      const previousBreak = freshBoard && reactions ? reactions.brokenAt.get(symbol) : undefined
+      const reseal = limit && !broken && !limitDown && previousBreak !== undefined &&
+        boardStamp > previousBreak && cnToday(new Date(boardStamp)) === cnToday(new Date(previousBreak))
+      if (reactions && freshBoard && !limitDown) {
+        if (broken && (previousBreak === undefined || boardStamp > previousBreak)) {
+          if (previousBreak === undefined && reactions.brokenAt.size >= 128) {
+            const oldest = reactions.brokenAt.keys().next().value
+            if (oldest !== undefined) reactions.brokenAt.delete(oldest)
+          }
+          reactions.brokenAt.set(symbol, boardStamp)
+        } else if (reseal) reactions.brokenAt.delete(symbol)
+      }
       const dropped = source === 'strategy' && type === 'dropped'
-      const title = limitDown ? '跌停提醒' : broken ? '炸板提醒' : limit ? (garden ? '涨停提醒' : '封板异动') : dropped ? '策略移出'
+      const title = limitDown ? '跌停提醒' : broken ? '炸板提醒' : reseal ? '涨停回封' : limit ? (garden ? '涨停提醒' : '封板异动') : dropped ? '策略移出'
         : source === 'strategy' && type === 'new_entry' ? '策略新入选'
           : source === 'price' ? '到价提醒' : source === 'signal' ? '信号触发' : null
       if (!title) return []
       const detail = [typeof name === 'string' ? name : hasSymbol ? symbol : '', typeof message === 'string' ? message : '']
         .filter(Boolean).join(' · ').slice(0, 240)
       const keyed = garden && (broken || limit || limitDown)
-      const signal = petSignal('alert', keyed ? `garden.board:${limitDown ? 'down' : broken ? 'broken' : 'up'}:${symbol}`
+      const signal = petSignal('alert', keyed ? `garden.board:${limitDown ? 'down' : broken ? 'broken' : reseal ? 'reseal' : 'up'}:${symbol}`
         : JSON.stringify([source, type, rule_id, symbol, message]).slice(0, 512),
         now, broken ? 100 : garden && !keyed ? 70 : PET_PRIORITY.extreme,
         broken || limitDown ? 'panic' : limit ? 'rocket' : dropped ? 'bearish' : 'alert',
@@ -199,6 +221,9 @@ export function alertSignals(payload: string, symbols: Set<string> | null, now: 
             ? ['missed_rocket'] : ['rocket_rise']
       } else if (broken) signal.decision.sequence = ['catch_knife']
       else if (limit) signal.decision.sequence = ['bull_ride', 'rocket_rise']
+      if (freshBoard && !limitDown && (broken || reseal)) {
+        return [withGardenReaction(signal, reactions?.skin, broken ? 'garden_board_break' : 'garden_board_reseal')]
+      }
       return [signal]
     }).sort((a, b) => b.priority - a.priority)
   } catch {

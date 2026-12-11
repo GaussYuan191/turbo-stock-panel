@@ -1,11 +1,28 @@
 import { describe, expect, it } from 'vitest'
 import type { IntradayMonitorMetric, IntradayMonitorSignal, WatchlistQuote } from '@/lib/api'
 import { DEFAULT_PET_SETTINGS } from '@/lib/desktopWatchBridge'
+import { GARDEN_REACTIONS, GARDEN_REACTION_SLOTS } from '@/lib/desktopPetReactions'
 import type { PetManifest } from './contracts'
 import { IDLE, PetStateMachine, quoteMood, resolveAction } from './petStateMachine'
 import { alertSignals, monitorPetSignal, petSignal, quoteSignal, reviewSignal } from './signalHub'
 
 const eventTime = Date.parse('2026-12-10T10:05:00+08:00')
+const gardenSkin: PetManifest = {
+  format: 'tick-desktop-pet', version: 1, id: 'tsp-garden-panda', name: '花园熊猫', render_mode: 'spritesheet',
+  sheets: { 'reactions.png': { rows: 8, cols: 4 } },
+  actions: Object.fromEntries(GARDEN_REACTION_SLOTS.map((slot, row) => [slot,
+    { sheet: 'reactions.png', start: row * 4, frames: 4, fps: 4, loop: false }])),
+  fallback: {},
+}
+const personal = new Set(['600000.SH'])
+function gardenContext(quotes: WatchlistQuote[] = []) {
+  return { phase: 'continuous' as const, held: personal, watched: personal,
+    reactions: { skin: gardenSkin, quotes, brokenAt: new Map<string, number>() } }
+}
+function minuteAlert(signal: IntradayMonitorSignal, ts: number, desktop_pet = true) {
+  return JSON.stringify({ alerts: [{ source: 'intraday', symbol: '600000.SH', ts, desktop_pet, monitor_signal: signal }] })
+}
+
 function minuteSignal(metric: IntradayMonitorMetric, direction: 'up' | 'down' = 'up'): IntradayMonitorSignal {
   const signal_time = '2026-12-10T10:05:00+08:00'
   return {
@@ -38,6 +55,57 @@ describe('desktop pet signals', () => {
         bubble: { title, body: '浦发银行', detail, route: { kind: 'stock', symbol: '600000.SH' } },
       },
     })
+  })
+
+  it.each(GARDEN_REACTION_SLOTS)('applies the configured Garden Panda reaction %s without changing the measured signal', slot => {
+    const signal = minuteSignal('rapid_fall', 'down')
+    signal.parameters.pet_reaction = slot
+    const batch = minuteAlert(signal, eventTime)
+    const context = gardenContext()
+    expect(alertSignals(batch, null, eventTime, context, true, personal)[0]).toMatchObject({
+      id: signal.event_id, monitor: signal,
+      decision: { sequence: [slot], bubble: { title: '分时快速下跌', detail: '5 分钟下跌 2.00%', speech: GARDEN_REACTIONS[slot].line } },
+    })
+    const otherSkin = { ...gardenSkin, id: 'tsp-bow-panda' }
+    const other = { ...context, reactions: { ...context.reactions, skin: otherSkin } }
+    const [untouched] = alertSignals(batch, null, eventTime, other, true, personal)
+    expect(untouched.decision.sequence).toEqual(['catch_knife'])
+    expect(untouched.decision.bubble).not.toHaveProperty('speech')
+    expect(alertSignals(minuteAlert(signal, eventTime, false), null, eventTime, context, true, personal)).toEqual([])
+    expect(alertSignals(batch, null, eventTime, context, true, new Set())).toEqual([])
+  })
+
+  it('selects the late flip only with a fresh same-day reference close and a move across it', () => {
+    const lateTime = '2026-12-10T14:51:00+08:00'
+    const stamp = Date.parse(lateTime)
+    const signal = { ...minuteSignal('rebound'), signal_time: lateTime, anchor_time: '2026-12-10T14:46:00+08:00',
+      anchor_price: 9.9, price: 10.1 }
+    const quote = { symbol: '600000.SH', name: null, asset_type: 'stock', price: 10.2, change_amount: 0.2, change_pct: 0.02,
+      quote_freshness: { state: 'live', data_date: '2026-12-10', checked_at: stamp, quote_ts: stamp, max_age_ms: 120_000, message: '' },
+    } satisfies WatchlistQuote
+    const batch = minuteAlert(signal, stamp)
+    expect(alertSignals(batch, null, stamp, gardenContext([quote]), true, personal)[0].decision.sequence).toEqual(['garden_late_red'])
+    expect(alertSignals(batch, null, stamp, gardenContext(), true, personal)[0].decision.sequence).toEqual(['garden_v_rebound'])
+    const alreadyRed = minuteAlert({ ...signal, anchor_price: 10.01 }, stamp)
+    expect(alertSignals(alreadyRed, null, stamp, gardenContext([quote]), true, personal)[0].decision.sequence).toEqual(['garden_v_rebound'])
+    const down = minuteAlert(minuteSignal('rapid_fall', 'down'), eventTime)
+    expect(alertSignals(down, null, eventTime, gardenContext(), true, personal)[0].decision.sequence).toEqual(['garden_dive'])
+  })
+
+  it('distinguishes first seal, observed board break and subsequent same-day reseal', () => {
+    const context = gardenContext()
+    const board = (key: string, stamp: number) => JSON.stringify({ alerts: [
+      { source: 'signal', symbol: '600000.SH', signals: [key], ts: stamp },
+    ] })
+    const play = (key: string, stamp: number) => alertSignals(board(key, stamp), personal, stamp, context, true, personal)[0]
+    expect(play('signal_limit_up', eventTime).decision.sequence).toEqual(['boss_chair'])
+    expect(play('signal_broken_limit_up', eventTime + 1000).decision.sequence).toEqual(['garden_board_break'])
+    expect(play('signal_limit_up', eventTime + 2000).decision).toMatchObject({
+      sequence: ['garden_board_reseal'], bubble: { title: '涨停回封', speech: GARDEN_REACTIONS.garden_board_reseal.line },
+    })
+    expect(play('signal_limit_up', eventTime + 3000).decision.sequence).toEqual(['boss_chair'])
+    play('signal_broken_limit_up', eventTime + 4000)
+    expect(play('signal_limit_up', eventTime + 86_400_000).decision.sequence).toEqual(['boss_chair'])
   })
 
   it('queues concurrent personal monitor signals and ignores ordinary favorites and duplicate IDs', () => {

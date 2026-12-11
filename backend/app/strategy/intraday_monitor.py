@@ -7,6 +7,7 @@ from math import isclose, isfinite
 
 import polars as pl
 
+from app.desktop_pet_reactions import GARDEN_REACTION_SLOTS
 from app.market_time import CN_TZ
 
 METRICS = {
@@ -53,6 +54,9 @@ def validate_config(rule: dict) -> None:
         raise ValueError("请选择分时指标和监控范围")
     if scope == "selected" and not rule.get("symbols"):
         raise ValueError("请从个人盯盘中选择标的")
+    reaction = config.get("pet_reaction")
+    if reaction is not None and (not isinstance(reaction, str) or reaction not in GARDEN_REACTION_SLOTS):
+        raise ValueError("请选择有效的花园熊猫表情")
     for field, low, high in (("window_minutes", 1, 30), ("baseline_minutes", 5, 60), ("confirm_minutes", 1, 5)):
         value = config.get(field)
         if type(value) is not int or not low <= value <= high:

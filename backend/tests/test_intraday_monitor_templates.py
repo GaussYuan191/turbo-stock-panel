@@ -98,6 +98,14 @@ def test_personal_scope_api_and_live_deduplication(monkeypatch, tmp_path):
     definition = rule_for()
     saved = client.post("/api/monitor-rules", json=definition)
     assert saved.status_code == 200, saved.text
+    assert "pet_reaction" not in monitor_rules.load_one(tmp_path, definition["id"])["intraday"]
+    configured = rule_for(pet_reaction="garden_sold_early")
+    saved = client.post("/api/monitor-rules", json=configured)
+    assert saved.status_code == 200, saved.text
+    definition = monitor_rules.load_one(tmp_path, definition["id"])
+    assert definition["intraday"]["pet_reaction"] == "garden_sold_early"
+    invalid_reaction = client.post("/api/monitor-rules", json=rule_for(pet_reaction="unknown"))
+    assert invalid_reaction.status_code == 400
     invalid = {"rule": definition, "symbol": OUTSIDE, "trade_date": DAY.date().isoformat()}
     assert client.post("/api/monitor-rules/intraday-preview", json=invalid).status_code == 400
     allowed = {**invalid, "symbol": HELD}
@@ -112,6 +120,7 @@ def test_personal_scope_api_and_live_deduplication(monkeypatch, tmp_path):
     events = service.evaluate(bars, [definition], targets, DAY + timedelta(minutes=4))
     assert {event["symbol"] for event in events} == {HELD, FOCUSED}
     assert len({event["monitor_signal"]["event_id"] for event in events}) == 2
+    assert all(event["monitor_signal"]["parameters"]["pet_reaction"] == "garden_sold_early" for event in events)
     assert service.evaluate(bars, [definition], targets, DAY + timedelta(minutes=4, seconds=15)) == []
     assert service.evaluate(bars, [definition], targets, DAY + timedelta(minutes=5)) == []
 
@@ -126,6 +135,7 @@ def test_personal_scope_api_and_live_deduplication(monkeypatch, tmp_path):
     }).json()
     assert response["total"] == 1
     assert response["alerts"][0]["symbol"] == HELD
+    assert response["alerts"][0]["monitor_signal"]["parameters"]["pet_reaction"] == "garden_sold_early"
     assert client.get("/api/alerts", params={"source": "intraday", "trade_date": "2026-12-08"}).json()["total"] == 0
 
 

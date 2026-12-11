@@ -320,6 +320,9 @@ def normalize(rule: dict) -> dict:
     r.setdefault("scope", "all" if r.get("type") in {"sector", "abnormal", "volume_delta"} else "symbols")
     r.setdefault("symbols", [])
     if r.get("type") == "intraday" and isinstance(r.get("intraday"), dict):
+        r["intraday"] = dict(r["intraday"])
+        if r["intraday"].get("pet_reaction") is None:
+            r["intraday"].pop("pet_reaction", None)
         if r["intraday"].get("scope") != "selected":
             r["symbols"] = []
         if r.get("id") in _INTRADAY_BUILTIN_IDS:

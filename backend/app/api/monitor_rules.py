@@ -99,6 +99,7 @@ class IntradayRuleModel(BaseModel):
     min_amount: float | None = None
     direction: Literal["up", "down"] = "up"
     desktop_pet: bool = True
+    pet_reaction: str | None = None
     system_notify: bool = False
 
 

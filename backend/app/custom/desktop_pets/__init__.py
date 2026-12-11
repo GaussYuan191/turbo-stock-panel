@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from tivelo_contracts.extension_archive import read_archive
 
 from app.api.auth import require_management
+from app.desktop_pet_reactions import GARDEN_REACTION_SLOTS
 from app.extensions.contracts import BACKEND_EXTENSION_API_VERSION
 
 EXTENSION_ID = "desktop-pets"
@@ -29,7 +30,7 @@ _LOCK = threading.Lock()
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")
 _IMAGE = re.compile(r"[a-z0-9_-]{1,40}\.png\Z")
 _CORE = {"idle", "bullish", "bearish", "alert", "sleep"}
-_SLOTS = _CORE | {"rocket", "panic", "busy", "study", "poke", "drag", "cheer", "tea", "think",
+_SLOTS = _CORE | GARDEN_REACTION_SLOTS | {"rocket", "panic", "busy", "study", "poke", "drag", "cheer", "tea", "think",
                   "noodles", "rooftop", "catch_knife", "bicycle", "breakeven", "icu", "defend_3000", "chives",
                   "thigh_slap", "zen", "double_down", "missed_rocket", "long_wait", "forced_hold", "eat_dirt", "find_good_news",
                   "bull_ride", "count_cash", "boss_chair", "feast", "stock_god", "shopping", "rocket_rise", "seaview",

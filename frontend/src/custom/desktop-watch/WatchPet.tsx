@@ -74,6 +74,7 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
   }, [])
 
   const shownNotice = active && !through && motion !== 'drag' ? decision.bubble : undefined
+  const previewSpeech = previewReplay !== undefined && shownNotice && !shownNotice.body && !shownNotice.detail && !shownNotice.route
   const shownEdge = motion === 'drag' || shownNotice ? undefined : edge ?? undefined
   const shownPose = motion === 'drag' ? 'drag' : poke ? 'poke' : decision.slot
   const sequence = motion === 'drag' || poke ? undefined : decision.sequence
@@ -125,11 +126,14 @@ export function WatchPet({ decision, edge, active, through, composited, scale = 
     {quote && <button type="button" className="watch-pet-quote" disabled={through} onClick={onExpand}>
       {quote.name || quote.symbol} · {fmtPct(quote.change_pct)}
     </button>}
-    {shownNotice && <button type="button" className="watch-pet-notice" data-monitor={metric} title={[shownNotice.title, shownNotice.body, shownNotice.detail].filter(Boolean).join(' · ')}
+    {previewSpeech && <div className="watch-pet-notice watch-pet-preview-speech" role="status">{shownNotice.title}</div>}
+    {shownNotice && !previewSpeech && <button type="button" className="watch-pet-notice" data-monitor={metric}
+      title={[shownNotice.title, shownNotice.body, shownNotice.detail, shownNotice.speech].filter(Boolean).join(' · ')}
       onClick={() => onNotice(shownNotice.route)}>
       <NoticeIcon size={14} className="watch-pet-notice-bell" aria-hidden="true" />
-      <span><strong>{shownNotice.title}</strong><small>{shownNotice.body}</small>
-        {shownNotice.detail && <small>{shownNotice.detail}</small>}</span>
+      <span><strong>{shownNotice.title}</strong>{shownNotice.body && <small>{shownNotice.body}</small>}
+        {shownNotice.detail && <small>{shownNotice.detail}</small>}
+        {shownNotice.speech && <small className="watch-pet-notice-speech">{shownNotice.speech}</small>}</span>
       <ArrowUpRight size={13} aria-hidden="true" />
     </button>}
   </main>

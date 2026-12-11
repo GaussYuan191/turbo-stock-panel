@@ -7,6 +7,7 @@ import {
   type IntradayMonitorSignal, type MonitorRule, type PersonalWatchTarget,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { GARDEN_REACTIONS, GARDEN_REACTION_SLOTS, isGardenReaction } from '@/lib/desktopPetReactions'
 
 export const INTRADAY_METRICS = {
   rapid_rise: { label: '分时快速拉升', window: 5, threshold: 0.018 },
@@ -55,6 +56,7 @@ export function IntradayEvidence({ signal, symbol }: { signal: IntradayMonitorSi
     {signal.anchor_price != null && <div>{signal.metric === 'vwap_cross' ? '分时均价' : '基准价'} {signal.anchor_price.toFixed(2)} 元 · {clock(signal.anchor_time)}</div>}
     {signal.baseline_amount != null && <div>此前 {signal.parameters.baseline_minutes} 分钟平均成交额 {(signal.baseline_amount / 10_000).toFixed(2)} 万元</div>}
     {signal.amount != null && <div>窗口成交额 {(signal.amount / 10_000).toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 万元</div>}
+    {isGardenReaction(signal.parameters.pet_reaction) && <div>花园熊猫表情 · {GARDEN_REACTIONS[signal.parameters.pet_reaction].label}</div>}
     {symbol && <button type="button" className="text-accent hover:underline" onClick={() => setChart(!chart)}>{chart ? '收起分时图' : '查看当日分时'}</button>}
     {symbol && chart && <StockIntradayChart symbol={symbol} date={dates} height={300} />}
   </div>
@@ -177,6 +179,16 @@ export function IntradayRuleDialog({ existing, targets, onClose }: {
                 onChange={e => change({ webhook_channels: toggle(rule.webhook_channels ?? [], id, e.target.checked) })} /> {label}
             </label>)}
           </div>
+          {config.desktop_pet && <label className="block max-w-xs text-xs">
+            花园熊猫表情
+            <select className={inputClass} value={config.pet_reaction ?? ''} onChange={e => {
+              const value = e.target.value
+              configure({ pet_reaction: isGardenReaction(value) ? value : null })
+            }}>
+              <option value="">按指标自动选择</option>
+              {GARDEN_REACTION_SLOTS.map(slot => <option key={slot} value={slot}>{GARDEN_REACTIONS[slot].label}</option>)}
+            </select>
+          </label>}
         </fieldset>
         <div className="rounded-md border border-border bg-elevated/30 p-3 text-xs">
           <p className="mb-2 text-secondary">{intradaySummary(config)} · 适用 {available.length} 只</p>

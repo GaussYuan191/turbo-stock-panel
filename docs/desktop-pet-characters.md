@@ -350,7 +350,26 @@ solid pure white background, no red, no green, no text, no numbers, no glow
 
 嫩芽、粉色小花和细长的奶白肚皮构成角色轮廓。待机时坐在小凳上托腮，偏强时举爪轻跳，偏弱时抱住小铲，提醒时手持郁金香指向一旁，休市时抱着叶枕睡觉，双击时合爪眯眼笑。
 
-在「桌宠工坊 → 切换桌宠」可试穿花园熊猫，Windows 客户端支持切换为桌面角色。
+在「桌宠工坊 → 切换桌宠」试穿花园熊猫，在「动作预览 → 常用」可播放待机、喝杯竹叶茶和关灯吃面。三个动作各有四帧，使用同一套角色比例、木凳、花饰和接地基准。关灯吃面用拉绳、面碗和筷子表现情节，角色在画面中保持与待机时相同的尺寸。[三动作样片图集](../backend/app/custom/desktop_pets/builtins/tsp-garden-panda/garden-panda-sample-v1.png)
+
+其余 43 个动作采用同一版角色造型，按基础动作、经典梗、盯盘百态、大涨庆祝、股市日常和花园日常整理为 v2 图集。每帧为 256 × 256 px，脚、坐凳或轮胎落在距格顶约 239 px 的同一条接地线上。车、椅子和手持道具按动作需求变化。打开工坊的「全部」可以查看完整的 46 个动作。[花园熊猫皮肤清单](../backend/app/custom/desktop_pets/builtins/tsp-garden-panda/pet.json)
+
+「动作预览 → 行情表情」提供跳水、砸盘、炸板、回封、V 回来、尾盘翻红、山顶站岗和卖飞。每段四帧，台词由播放器绘制成气泡。加上这八段，花园熊猫共有 54 个动作。[监控联动说明](desktop-pet-design.md#花园熊猫行情表情)
+
+样片由内置 ImageGen 生成。输入依次为原待机图集、花园日常图集和经典梗图集。成品将前三行动作按每帧 256 × 256 px 打包。
+
+<details>
+<summary>样片生成提示词</summary>
+
+```text
+Use case: identity-preserve. Create one production sprite atlas for the original Flower Garden Panda in the desktop pet workshop. Transparent RGBA square canvas. Image 1 is the identity and drawing reference: top-left panda seated on a small golden wood stool is the precise master. Image 2 top row and Image 3 top row are action references only, for sipping tea and switching the light off to eat noodles.
+
+Exactly 16 evenly centered cells on an invisible 4-column by 4-row grid, with generous transparent gutters and no separator lines. Every cell uses the same stool contact line, character centerline, viewpoint, and character size. Maintain the master's slender seated torso, dark cocoa arms and legs, cream belly, asymmetric dark eye patches, warm pink cheeks, two leaves plus pink five-petal blossom at the same spot, thin hand-drawn cocoa contour and subtle warm paper texture. Keep the same face shape, eye spacing, head scale, stool and paws throughout. Full-body character in every cell. Keep each sprite within the inner 80% of its own cell, especially bowls and steam. No text, outlines around the cells, floor or background, scenery or lighting vignette.
+
+Row 1 left to right: four very similar idle frames on the stool, both paws cupping the cheeks, eyes open, half blink, blink, eyes open. Row 2: same panda on the same stool, both paws holding a small pale green teacup, lift it to the nose, close eyes and sip, lower the cup with a small curl of steam. Row 3: same seated panda with round cream noodle bowl and chopsticks, reaching one paw toward a tiny hanging pull switch just beside its head, then lifting noodles, eating with a small tear, and slurping with eyes closed. Imply the light switch with a tiny pull-cord and restrained localized glow in the first cell. Keep the panda as large as in idle, and leave out the desk, monitor and room. Row 4 is a repeat of the quiet idle on the identical stool in four cells, to keep the atlas balanced. Clear alpha between characters and props. Deliver the image only.
+```
+
+</details>
 
 ## H · 蝴蝶结熊猫
 

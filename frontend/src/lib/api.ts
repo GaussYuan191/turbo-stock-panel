@@ -5,6 +5,7 @@
 
 import { toast } from '@/components/Toast'
 import type { NavLayout } from './navLayout'
+import type { GardenReaction } from './desktopPetReactions'
 import type { StockInfoBarLayout } from './stock-info-fields'
 import type { ChartIndicatorDefinition, ChartIndicatorLibrary, IndicatorEvaluation, IndicatorEvaluationRequest, IndicatorImportPreview, IndicatorLibraryResponse, IndicatorPackage } from './custom-chart-indicators'
 import type { EngineCalendarPreset, EngineInputCatalog, EngineJobPlan, EngineJobPreview, EngineJobRecord, EngineJobRequest, EngineResearchReport, EngineScheduleCalendar, EngineScheduleDelivery, EngineScheduleRecord, EngineScheduleRequest, EngineSnapshotSummary } from './engineJobTypes'
@@ -1593,6 +1594,7 @@ export interface IntradayMonitorConfig {
   min_amount: number | null
   direction: 'up' | 'down'
   desktop_pet: boolean
+  pet_reaction?: GardenReaction | null
   system_notify: boolean
 }
 export interface IntradayMonitorSignal {
