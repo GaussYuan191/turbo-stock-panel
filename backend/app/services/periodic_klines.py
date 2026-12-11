@@ -10,7 +10,7 @@ import polars as pl
 from app.data_providers.base import ProviderRequestError
 from app.indicators.pipeline import _apply_adj_factor, compute_indicators
 from app.market_time import CN_TZ, cn_today
-from app.services import kline_sync
+from app.services import daily_bootstrap, kline_sync
 from app.services.shared_work import SharedWork, WorkBusyError
 
 logger = logging.getLogger(__name__)
@@ -184,27 +184,36 @@ def _minutes(repo, capset, symbol, asset, start, end, refresh):
     return combined, failed
 
 
-def read_period(repo, capset, symbol: str, period: Period, start: date, end: date, *, refresh: bool = False) -> dict:
+def read_period(repo, capset, symbol: str, period: Period, start: date, end: date, *,
+                refresh: bool = False, local_only: bool = False,
+                prepared_minutes: list[pl.DataFrame] | None = None) -> dict:
     asset = repo.resolve_asset_type(symbol)
     result = {"symbol": symbol, "asset_type": asset, "period": period, "rows": []}
     if start > end:
         return result
     if period in PERIOD_YEARS:
         partial = False
-        try:
-            frame = read_routed_daily_window(capset, symbol, asset, start, end, refresh)
-        except (ProviderRequestError, kline_sync.DailySourceUnavailableError, WorkBusyError) as exc:
-            logger.warning("日历周期取数失败 (%s): %s", symbol, exc)
-            frame, partial = pl.DataFrame(), True
-        local = _valid_bars(repo.get_daily_asset(asset, symbol, start, end))
-        frames = [bars for bars in (frame, local) if not bars.is_empty()]
-        if not frames and partial:
-            raise ProviderRequestError("日历周期取数失败")
-        if frames:
-            frame = pl.concat(frames, how="diagonal_relaxed").unique(subset=["date"], keep="first")
+        local = _valid_bars(repo.get_daily_asset(asset, symbol, start, end, refresh_latest=False)
+                            if local_only else repo.get_daily_asset(asset, symbol, start, end))
+        frame = local
+        if not local_only and daily_bootstrap.missing_windows(repo, symbol, asset, local, start, end):
+            try:
+                frame = daily_bootstrap.ensure_history(
+                    repo, capset, symbol, asset, start, end, refresh=refresh, missing_only=True,
+                )
+            except (ProviderRequestError, kline_sync.DailySourceUnavailableError, WorkBusyError) as exc:
+                if local.is_empty():
+                    raise ProviderRequestError("日历周期取数失败") from exc
+                logger.warning("日历周期取数失败 (%s): %s", symbol, exc)
+                partial = True
         frame = calendar_bars(frame, period)
     else:
-        frame, partial = _minutes(repo, capset, symbol, asset, start, end, refresh)
+        if prepared_minutes is None:
+            frame, partial = _minutes(repo, capset, symbol, asset, start, end, refresh)
+        else:
+            frame = (pl.concat([minute_bars(day, 5) for day in prepared_minutes], how="diagonal_relaxed")
+                     if prepared_minutes else pl.DataFrame())
+            partial = False
         if not frame.is_empty():
             if period == "30m":
                 frame = minute_bars(frame, 30)

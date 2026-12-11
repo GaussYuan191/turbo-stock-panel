@@ -36,9 +36,18 @@ export class ApiError extends Error {
   }
 }
 
+export type DataPreparationStatus = 'loading' | 'retrying' | 'ready'
+export interface DisplayQuote {
+  last_price: number
+  change_pct: number | null
+  change_amount: number | null
+  date: string
+  timestamp: number
+}
+
 export interface WatchlistPrepareResult {
   symbol: string
-  status: 'ready' | 'no_data' | 'unsupported' | 'failed' | 'busy'
+  status: DataPreparationStatus | 'no_data' | 'unsupported' | 'failed' | 'busy'
   message: string
 }
 
@@ -277,6 +286,8 @@ export interface MinuteKlineRow {
 export interface MinuteKlineSession {
   date: string
   partial?: boolean
+  frequency?: '1m' | '5m'
+  provider?: string | null
   prev_close: number | null
   rows: MinuteKlineRow[]
 }
@@ -348,6 +359,9 @@ export interface KlineDailyResponse {
   rows: KlineRow[]
   source?: string
   history_incomplete?: boolean
+  preparation?: DataPreparationStatus
+  quote_preparation?: DataPreparationStatus
+  display_quote?: DisplayQuote
   quote_freshness?: QuoteFreshness | null
 }
 
@@ -4254,18 +4268,19 @@ export const api = {
   redetectCapabilities: () =>
     request<CapabilitiesResponse>('/api/capabilities/redetect', { method: 'POST' }),
 
-  klineDaily: (symbol: string, days?: number, dateRange?: { start: string; end: string }, extColumns?: string, refresh = false) =>
+  klineDaily: (symbol: string, days?: number, dateRange?: { start: string; end: string }, extColumns?: string, refresh = false, background = false) =>
     request<KlineDailyResponse>(
       (dateRange
         ? `/api/kline/daily?symbol=${encodeURIComponent(symbol)}&start_date=${dateRange.start}&end_date=${dateRange.end}`
         : `/api/kline/daily?symbol=${encodeURIComponent(symbol)}${days == null ? '' : `&days=${days}`}`)
-      + (extColumns ? `&ext_columns=${encodeURIComponent(extColumns)}` : '') + (refresh ? '&refresh=true' : ''),
+      + (extColumns ? `&ext_columns=${encodeURIComponent(extColumns)}` : '') + (refresh ? '&refresh=true' : '')
+      + (background ? '&background=true' : ''),
     ),
   klinePeriod: (symbol: string, period: ExtraKlinePeriod, end: string, start?: string, signal?: AbortSignal, refresh = false) => {
     const params = new URLSearchParams({ symbol, period, end_date: end })
     if (start) params.set('start_date', start)
-    if (refresh) params.set('refresh', 'true')
-    return request<{ symbol: string; asset_type: 'stock' | 'etf' | 'index'; rows: KlineRow[]; partial?: boolean }>(
+    params.set(refresh ? 'refresh' : 'background', 'true')
+    return request<{ symbol: string; asset_type: 'stock' | 'etf' | 'index'; rows: KlineRow[]; partial?: boolean; preparation?: DataPreparationStatus }>(
       `/api/kline/period?${params}`, { signal, quiet: true },
     )
   },
@@ -4294,7 +4309,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(symbols),
     }),
-  klineMinute: (symbol: string, date?: string, live?: boolean, refresh = false) =>
+  klineMinute: (symbol: string, date?: string, live?: boolean, refresh = false, background = false) =>
     request<{
       symbol: string
       name?: string
@@ -4308,13 +4323,14 @@ export const api = {
       /** local_partial 时: 该交易日应有根数 / 实有根数 */
       expected?: number
       actual?: number
+      preparation?: DataPreparationStatus
       asset_type?: 'stock' | 'etf' | 'index'
       price_limit?: PriceLimitInfo | null
       prev_close?: number | null
     }>(
-      `/api/kline/minute?symbol=${encodeURIComponent(symbol)}${date ? `&date=${date}` : ''}${live ? '&live=1' : ''}${refresh ? '&refresh=true' : ''}`,
+      `/api/kline/minute?symbol=${encodeURIComponent(symbol)}${date ? `&date=${date}` : ''}${live ? '&live=1' : ''}${refresh ? '&refresh=true' : ''}${background ? '&background=true' : ''}`,
     ),
-  klineMinuteRange: (symbol: string, days = 10) =>
+  klineMinuteRange: (symbol: string, days = 10, background = false) =>
     request<{
       symbol: string
       name?: string
@@ -4322,8 +4338,9 @@ export const api = {
       requested_days: number
       sessions: MinuteKlineSession[]
       source: 'local' | 'none'
+      preparation?: DataPreparationStatus
     }>(
-      `/api/kline/minute-range?symbol=${encodeURIComponent(symbol)}&days=${days}`,
+      `/api/kline/minute-range?symbol=${encodeURIComponent(symbol)}&days=${days}${background ? '&background=true' : ''}`,
     ),
   indexCatalog: () => request<{ rows: IndexInstrument[] }>('/api/index/catalog'),
   indexDaily: (symbol: string, days = 120, dateRange?: { start: string; end: string }) =>
@@ -4603,21 +4620,22 @@ export const api = {
     request<{ date: string; trading_dates: string[]; status: string; items: ResearchFirstYinItem[] }>(
       `/api/custom/research-flow/first-yin${researchSessionQuery(date)}`,
     ),
-  watchlistEnriched: (extColumns?: string) =>
-    request<{
+  watchlistEnriched: (extColumns?: string, background = false) => {
+    const query = new URLSearchParams()
+    if (extColumns) query.set('ext_columns', extColumns)
+    if (background) query.set('background', 'true')
+    return request<{
       rows: any[]
       as_of: string | null
       elapsed_ms: number
+      quote_preparation?: DataPreparationStatus | null
       /** 按资产类型的行情日期 (ISO); 缺失 (旧后端) 时前端按不新鲜处理 */
       dates?: { stock: string | null; etf: string | null; index: string | null }
-    }>(
-      extColumns
-        ? `/api/watchlist/enriched?ext_columns=${encodeURIComponent(extColumns)}`
-        : '/api/watchlist/enriched',
-    ),
-  watchlistPrepare: (symbols: string[]) => request<{ results: WatchlistPrepareResult[] }>(
+    }>(`/api/watchlist/enriched${query.size ? `?${query}` : ''}`)
+  },
+  watchlistPrepare: (symbols: string[], background = false) => request<{ results: WatchlistPrepareResult[] }>(
     '/api/watchlist/prepare',
-    { method: 'POST', body: JSON.stringify({ symbols }), timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, quiet: true },
+    { method: 'POST', body: JSON.stringify({ symbols, ...(background ? { background } : {}) }), timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, quiet: true },
   ),
   dataVersions: () => request<{ versions: Record<string, string> }>('/api/intraday/data-versions', { quiet: true }),
 
@@ -4648,6 +4666,10 @@ export const api = {
     request<ScreenerRunAllSummary>(
       '/api/screener/run_all', { method: 'POST', timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, body: JSON.stringify({ as_of: asOf ?? null, strategy_ids: strategyIds ?? null, asset_type: assetType, timeframe, summary_only: true, ensure }) },
     ),
+  screenerPrepare: (strategyIds: string[], assetType: 'stock' | 'etf', asOf?: string) =>
+    request<{ status: DataPreparationStatus; as_of: string | null }>('/api/screener/prepare', {
+      method: 'POST', quiet: true, body: JSON.stringify({ strategy_ids: strategyIds, asset_type: assetType, as_of: asOf }),
+    }),
   screenerCachedSummary: (taskId?: string) =>
     request<ScreenerCachedSummary>('/api/screener/cached-summary' + (taskId ? `?task_id=${encodeURIComponent(taskId)}` : '')),
   screenerCachedResult: (strategyId: string, extColumns?: string) =>
@@ -4665,6 +4687,9 @@ export const api = {
   marketSnapshot: () =>
     request<{ as_of: string | null; rows: MarketSnapshotRow[] }>('/api/screener/market-snapshot'),
   overviewMarket: (asOf?: string) => request<OverviewMarket>(`/api/overview/market${asOf ? `?as_of=${asOf}` : ''}`),
+  overviewPrepare: (asOf?: string) => request<{ status: DataPreparationStatus }>(
+    `/api/overview/prepare${asOf ? `?as_of=${encodeURIComponent(asOf)}` : ''}`, { method: 'POST', quiet: true },
+  ),
   overviewPublicRankings: () => request<Pick<OverviewMarket, 'turnover_leaders' | 'active_leaders'>>('/api/overview/market-rankings', { quiet: true }),
 
   // 概念涨幅轮动矩阵: 每列(日期)各自把所有概念按当天涨幅从高到低排序

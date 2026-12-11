@@ -1415,13 +1415,15 @@ class KlineRepository:
             df = cache.clear() if df.is_empty() else df.select(existing)
         return df.sort(["symbol", "date"])
 
-    def get_persisted_enriched_range(self, start: date, end: date, columns: list[str]) -> pl.DataFrame | None:
-        """Read stored columns from a bounded stock window, independent of live caches."""
-        self._assert_daily_usable(end=end)
-        root = self.store.data_dir / enriched_dirname("stock")
+    def get_persisted_enriched_range(
+        self, start: date, end: date, columns: list[str], *, asset_type: str = "stock",
+    ) -> pl.DataFrame | None:
+        """Read stored columns from a bounded window, independent of live caches."""
+        self._assert_daily_usable(asset_type, end=end)
+        root = self.store.data_dir / enriched_dirname(asset_type)
         start_iso, end_iso = start.isoformat(), end.isoformat()
         try:
-            generation = self.get_enriched_generation_snapshot("stock").through(end)
+            generation = self.get_enriched_generation_snapshot(asset_type).through(end)
             parts = [
                 str(part / "part.parquet") for part in sorted(root.glob("date=*"))
                 if start_iso <= part.name[5:] <= end_iso and (part / "part.parquet").is_file()
@@ -1430,7 +1432,7 @@ class KlineRepository:
                 return None
             query = scan_enriched_parquet(parts, glob=False).filter(pl.col("date").is_between(start, end)).select(columns)
             frame = guarded_collect(query)
-            if self.get_enriched_generation_snapshot("stock").through(end) == generation:
+            if self.get_enriched_generation_snapshot(asset_type).through(end) == generation:
                 return frame
         except EnrichedGenerationUnavailableError:
             pass
@@ -1607,6 +1609,8 @@ class KlineRepository:
         start: date,
         end: date,
         columns: list[str] | None = None,
+        *,
+        refresh_latest: bool = True,
     ) -> pl.DataFrame:
         """单股日K查询 — 从14列parquet读取后即时计算指标。"""
         from datetime import timedelta
@@ -1619,7 +1623,7 @@ class KlineRepository:
         if columns:
             df = self._scan_daily_symbol(symbol, start, end, columns)
             if not df.is_empty() and all(c in df.columns for c in columns):
-                cached, cache_date = self.get_enriched_latest(symbols=[symbol], end=end)
+                cached, cache_date = self.get_enriched_latest(symbols=[symbol], end=end, refresh=refresh_latest)
                 if cached is not None and not cached.is_empty() and cache_date:
                     if start <= cache_date <= end:
                         cached_part = self._filter_cached(cached, symbol, columns)
@@ -1654,7 +1658,7 @@ class KlineRepository:
                 df = self._compute_enriched_range(df)
 
         # 尝试用缓存数据覆盖最新日 (盘中更准确)
-        cached, cache_date = self.get_enriched_latest(symbols=[symbol], end=end)
+        cached, cache_date = self.get_enriched_latest(symbols=[symbol], end=end, refresh=refresh_latest)
         if not df.is_empty() and cached is not None and not cached.is_empty() and cache_date:
             if start <= cache_date <= end:
                 cached_part = self._filter_cached(cached, symbol, None)
@@ -1817,9 +1821,13 @@ class KlineRepository:
         start: date,
         end: date,
         columns: list[str] | None = None,
+        *,
+        refresh_latest: bool = True,
     ) -> pl.DataFrame:
         if asset_type == "stock":
-            return self.get_daily(symbol, start, end, columns)
+            if refresh_latest:
+                return self.get_daily(symbol, start, end, columns)
+            return self.get_daily(symbol, start, end, columns, refresh_latest=False)
         if asset_type == "index":
             return self.get_index_daily(symbol, start, end, columns)
         if asset_type == "etf":

@@ -12,6 +12,7 @@ import { useWatchlistDailyBatch } from '@/lib/useWatchlistDailyBatch'
 import { extendMinuteTail } from '@/lib/minuteTailExtend'
 import { extendDailyTail } from '@/lib/dailyTailExtend'
 import { useWatchlistPrepare } from '@/lib/useWatchlistPrepare'
+import { preparationInterval } from '@/lib/refreshPolicy'
 import { reuseUnchangedSeries, EMPTY_ROWS } from '@/lib/series-identity'
 import { QK } from '@/lib/queryKeys'
 import { storage } from '@/lib/storage'
@@ -552,7 +553,7 @@ const StockCard = React.memo(function StockCard({
 }) {
   const board = boardTag(r.symbol)
   const price = r.rt_price ?? r.close
-  const pct = r.rt_pct ?? r.change_pct
+  const pct = r.rt_price != null ? r.rt_pct : r.change_pct
   const name = r.rt_name ?? r.name
   const signals = getSignals(r)
   const isUp = (pct ?? 0) > 0
@@ -900,8 +901,10 @@ export function Watchlist() {
   // enriched 数据 — 传入 ext_columns 参数
   const enriched = useQuery({
     queryKey: QK.watchlistEnriched(extColumnsParam),
-    queryFn: () => api.watchlistEnriched(extColumnsParam || undefined),
+    queryFn: () => api.watchlistEnriched(extColumnsParam || undefined, true),
     enabled: (list.data?.symbols.length ?? 0) > 0,
+    refetchInterval: q => preparationInterval(q.state.data?.quote_preparation ?? undefined)
+      || (q.state.data?.quote_preparation === 'ready' ? 60_000 : false),
   })
   const preparation = useWatchlistPrepare(enriched.data?.rows)
 
@@ -1508,11 +1511,13 @@ export function Watchlist() {
                 disabled={preparation.isFetching}
                 onClick={() => { void preparation.refetch() }}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-muted/15 text-muted border border-border/50 whitespace-nowrap disabled:cursor-wait"
-                title={preparation.isFetching ? '正在按需补齐自选日K，已有数据仍可查看' :
+                title={preparation.isFetching || preparation.data?.some(r => r.status === 'loading') ? '正在后台补齐自选日K，已有数据仍可查看' :
                   `${preparation.data?.filter(r => r.status !== 'ready').map(r => `${r.symbol}：${r.message}`).join('\n') || '日K暂未就绪，请检查数据源配置'}\n点击重试补齐`}
               >
                 <Clock className="h-2.5 w-2.5" />
-                {preparation.isFetching ? '补齐中' : preparation.data?.some(r => r.status === 'unsupported') ? '待配置' : '待数据'} {pendingCount}
+                {preparation.isFetching || preparation.data?.some(r => r.status === 'loading') ? '补齐中'
+                  : preparation.data?.some(r => r.status === 'retrying') ? '后台重试'
+                    : preparation.data?.some(r => r.status === 'unsupported') ? '待配置' : '待数据'} {pendingCount}
               </button>
             )}
             {/* 过滤提示: 仅在有筛选隐藏时出现, 柔和橙色融入整体 */}
@@ -1909,7 +1914,7 @@ export function Watchlist() {
                 }
                 const key = col.source.key
                 const price = r.rt_price ?? r.close
-                const pct = r.rt_pct ?? r.change_pct
+                const pct = r.rt_price != null ? r.rt_pct : r.change_pct
                 const name = r.rt_name ?? r.name
                 // 自选页 symbol 列：预览 + 内嵌删除（减号图标，二次确认）
                 if (key === 'symbol') {

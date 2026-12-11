@@ -11,13 +11,14 @@ import re
 import time
 from dataclasses import asdict, replace
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.db_safe import quote_ident
+from app.market_time import cn_today
 from app.services import screener_work, strategy_cache, strategy_pool, strategy_run_queue
 from app.services.screener import ScreenerService
 from app.services.shared_work import WorkBusyError
@@ -53,6 +54,36 @@ class PresetRequest(BaseModel):
     asset_type: str = "stock"
     timeframe: str = "1d"
     ensure: bool = False
+
+
+class PrepareRequest(BaseModel):
+    strategy_ids: list[str] = Field(min_length=1, max_length=512)
+    asset_type: Literal["stock", "etf"] = "stock"
+    as_of: date | None = None
+
+
+@router.post("/prepare")
+def prepare_data(body: PrepareRequest, request: Request):
+    from app.services.page_data import prepare_screener
+
+    state = request.app.state
+    engine = state.strategy_engine
+    ids = [
+        sid for sid in dict.fromkeys(body.strategy_ids)
+        if engine.has(sid)
+        and "1d" in engine.get(sid).meta.get("timeframes", ["1d"])
+        and body.asset_type in engine.get(sid).meta.get("asset_types", ["stock"])
+    ]
+    end = min(body.as_of or cn_today(), cn_today())
+    if not ids:
+        return {"status": "ready", "as_of": None}
+    if end < date(1990, 1, 1):
+        raise HTTPException(422, "选股数据日期需在 1990 年之后")
+    overrides = strategy_config.list_overrides(state.repo.store.data_dir)
+    bars = engine.required_history_bars(
+        ids, params_map={sid: overrides.get(sid, {}).get("params") or {} for sid in ids}, overrides_map=overrides,
+    )
+    return prepare_screener(state, body.asset_type, end, bars)
 
 
 def _safe(result_dict: dict) -> dict:

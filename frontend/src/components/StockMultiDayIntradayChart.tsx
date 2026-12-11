@@ -63,7 +63,9 @@ export function StockMultiDayIntradayChart({
         byDate.set(latestDate, {
           date: latestDate,
           prev_close: latest.data?.prev_close ?? existing?.prev_close ?? null,
-          rows: existing ? mergeMinuteRows(existing.rows, latestRows) : latestRows,
+          rows: existing && (existing.frequency ?? '1m') === (latest.data?.frequency ?? '1m')
+            ? mergeMinuteRows(existing.rows, latestRows) : latestRows,
+          frequency: latest.data?.frequency,
         })
       }
     }
@@ -115,7 +117,7 @@ export function StockMultiDayIntradayChart({
   useEffect(() => {
     if (!symbol) return
     // 后端没运行时 history 会 error, 此时 missingDays 计算无意义, 跳过
-    if (history.error || history.isPlaceholderData || loading || isIndex || localSessionCount >= days) return
+    if (history.data?.preparation || history.error || history.isPlaceholderData || loading || isIndex || localSessionCount >= days) return
     if (syncMinute.isPending) return
 
     const key = `${symbol}:${days}`
@@ -123,7 +125,7 @@ export function StockMultiDayIntradayChart({
     if ((autoSyncFailsRef.current.get(key) ?? 0) >= 2) return  // 连续失败达上限, 停止自动重试(提示条保留手动重试)
     autoSyncRef.current = key
     syncMinute.mutate()
-  }, [symbol, days, localSessionCount, loading, isIndex, history.error, history.isPlaceholderData, syncMinute.isPending])
+  }, [symbol, days, localSessionCount, loading, isIndex, history.data?.preparation, history.error, history.isPlaceholderData, syncMinute.isPending])
 
   const chartHeight = Math.max(260, height - (showCoverage || syncMinute.isPending ? 32 : 0) - (partialDates.length ? 32 : 0))
   const customChart = renderer === 'lightweight' && customIndicators
@@ -164,7 +166,9 @@ export function StockMultiDayIntradayChart({
           </>
         ) : (
           <>
-            <span className="text-muted">{isIndex ? '指数暂无分钟数据' : '本地暂无可展示的分钟数据'}</span>
+            <span className="text-muted">{history.data?.preparation === 'loading' ? '正在后台补齐分时数据…'
+              : history.data?.preparation === 'retrying' ? '分时数据待补齐，后台会自动重试。'
+                : isIndex ? '指数暂无分钟数据' : '本地暂无可展示的分钟数据'}</span>
             {!isIndex && (
               <button
                 type="button"

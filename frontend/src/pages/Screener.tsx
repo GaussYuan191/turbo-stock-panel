@@ -11,7 +11,7 @@ import { toast } from '@/components/Toast'
 import { useDataStatus, usePreferences, useCapabilities, useQuoteStatus } from '@/lib/useSharedQueries'
 import { useWatchlistBatchAdd } from '@/lib/useSharedMutations'
 import { QK } from '@/lib/queryKeys'
-import { pendingStrategyIds, pollingInterval, useDocumentVisible } from '@/lib/refreshPolicy'
+import { pendingStrategyIds, pollingInterval, preparationInterval, useDocumentVisible } from '@/lib/refreshPolicy'
 import { useQuoteStreamStatus } from '@/lib/useQuoteStream'
 import { storage } from '@/lib/storage'
 import { PageHeader } from '@/components/PageHeader'
@@ -58,6 +58,7 @@ export function Screener() {
   const [activeStrategy, setActiveStrategy] = useState<string | null>(null)
   const [result, setResult] = useState<ScreenerResult | null>(null)
   const [asOf, setAsOf] = useState<string>('')
+  const [selectedAsOf, setSelectedAsOf] = useState<string>()
   const [batchMsg, setBatchMsg] = useState<string>('')
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [previewName, setPreviewName] = useState<string>('')
@@ -121,6 +122,7 @@ export function Screener() {
   const [filter, setFilter] = useState<ScreenerFilterType>(defaultFilter)
   const filterMap = useRef<Map<string, ScreenerFilterType>>(new Map())
   const runAllDateRef = useRef<string | null>(null)
+  const waitingDailyRun = useRef<string | null>(null)
   const minuteRunDateRef = useRef<string | null>(null)
   const qc = useQueryClient()
 
@@ -242,11 +244,11 @@ export function Screener() {
 
   const dataStatus = useDataStatus({ staleTime: 0 })
 
-  // 默认日期 = enriched 最新日期（始终跟随最新）
+  // 首次展示可用的旧结果，后台准备完成后才切换到新交易日。
   useEffect(() => {
-    const latest = dataStatus.data?.enriched?.latest_date
-    if (latest) setAsOf(latest)
-  }, [dataStatus.data?.enriched?.latest_date])
+    const latest = summaryQuery.data?.as_of || dataStatus.data?.enriched?.latest_date
+    if (latest && !selectedAsOf) setAsOf(previous => previous || latest)
+  }, [summaryQuery.data?.as_of, dataStatus.data?.enriched?.latest_date, selectedAsOf])
 
   const strategyPresets = useMemo(
     () => (strategies.data?.presets ?? []).filter(s => s.asset_types.includes(assetType)),
@@ -325,6 +327,19 @@ export function Screener() {
     () => visiblePool.filter(id => strategyMap.get(id)?.timeframes?.includes('1m') ?? false),
     [visiblePool, strategyMap],
   )
+  const shouldPrepare = dailyPoolIds.length > 0 && tfFilter !== '1m'
+  const preparation = useQuery({
+    queryKey: QK.screenerPrepare(assetType, dailyPoolIds, selectedAsOf),
+    queryFn: () => api.screenerPrepare(dailyPoolIds, assetType, selectedAsOf),
+    enabled: documentVisible && shouldPrepare,
+    staleTime: 30_000,
+    refetchInterval: q => preparationInterval(q.state.data?.status) || (q.state.status === 'error' ? 30_000 : 60_000),
+    retry: false,
+  })
+  const preparedAsOf = preparation.data?.status === 'ready' ? preparation.data.as_of : null
+  useEffect(() => {
+    if (preparedAsOf) setAsOf(preparedAsOf)
+  }, [preparedAsOf])
 
   // 策略列表加载后,自动清除池中失效的自定义策略(如本地开发残留的、
   // 当前后端已不存在的策略 ID),避免"策略池"对话框持续显示失效项。
@@ -745,20 +760,20 @@ export function Screener() {
     // 与分钟 runAll 互斥: 后端并发 run_all 会崩 Numba, 分钟在跑时先让路,
     // 其结束后 isPending 翻转, 本 effect 重新评估
     if (!documentVisible || assetType !== 'stock' || tfFilter === '1m') return
-    if (runAllMinute.isPending) return
+    if (runAllMinute.isPending || waitingDailyRun.current) return
     if (!asOf || strategyPresets.length === 0 || !summaryQuery.isSuccess || runAll.isPending || dailyPoolIds.length === 0) return
-    const runKey = `${asOf}|${dailyPoolIds.join(',')}`
-    if (runAllDateRef.current === runKey) return
     // 缓存已覆盖当前策略池 → 秒加载, 不触发 runAll
     if (cacheCoversPool) {
-      runAllDateRef.current = runKey
+      runAllDateRef.current = null
       return
     }
+    const runKey = `${asOf}|${dailyPoolIds.join(',')}`
+    if (runAllDateRef.current === runKey) return
     // 未覆盖: 受系统开关控制
-    if (!screenerAutoRun) return
+    if (!screenerAutoRun || preparedAsOf !== asOf) return
     runAllDateRef.current = runKey
     requestRunAll({ date: asOf, strategyIds: missingStrategyIds, ensure: true })
-  }, [documentVisible, asOf, strategyPresets.length, summaryQuery.isSuccess, dailyPoolIds, cacheCoversPool, missingStrategyIds, screenerAutoRun, assetType, tfFilter, runAll.isPending, runAllMinute.isPending, requestRunAll])
+  }, [documentVisible, asOf, strategyPresets.length, summaryQuery.isSuccess, dailyPoolIds, cacheCoversPool, missingStrategyIds, screenerAutoRun, assetType, tfFilter, runAll.isPending, runAllMinute.isPending, requestRunAll, preparedAsOf])
 
   // 分钟策略自动计算: 结果不落盘后缓存, 每次进入页面/池变化后异步跑一轮点亮卡片。
   // 与日线 runAll 串行 (并发 run_all 会崩 Numba); 分钟卡片不可见 (日线视图) 时不白算。
@@ -787,8 +802,14 @@ export function Screener() {
       qc.invalidateQueries({ queryKey: ['screener-cached'] })
     },
   })
+  useEffect(() => {
+    if (!activeStrategy || waitingDailyRun.current !== activeStrategy || !preparedAsOf || preparedAsOf !== asOf) return
+    waitingDailyRun.current = null
+    run.mutate({ id: activeStrategy, date: preparedAsOf, timeframe: '1d', ensure: true })
+  }, [activeStrategy, asOf, preparedAsOf, run.mutate])
 
   const handleRun = (s: ScreenerStrategy) => {
+    waitingDailyRun.current = null
     // 缓存命中时不会发起新计算，须主动清除上个卡片的错误和订阅。
     run.reset()
     handleStrategySwitch(s.id)
@@ -798,17 +819,24 @@ export function Screener() {
     const tf = s.timeframes?.includes('1m') ? '1m' as const : '1d' as const
     // ETF 模式无股票盘后缓存、分钟策略走本地分钟分区 → 始终实时单跑。
     // 传空日期让后端用自身的最新交易日 (ETF 与分钟分区跟股票 enriched 可能不同日)。
-    if (assetType !== 'stock' || tf === '1m') {
+    if (tf === '1m') {
       run.mutate({ id: s.id, date: '', timeframe: tf, ensure: true })
       return
     }
     // 摘要命中时由 singleCachedQuery 按需加载明细；缺失时才单独计算。
-    if (summaryQuery.data?.results[s.id]?.as_of === asOf || runAll.isPending || pendingRunIds.has(s.id)) return
-    run.mutate({ id: s.id, date: asOf, timeframe: tf, ensure: true })
+    if (assetType === 'stock' && (summaryQuery.data?.results[s.id]?.as_of === asOf
+      || runAll.isPending || pendingRunIds.has(s.id))) return
+    if (preparedAsOf === asOf && asOf) {
+      run.mutate({ id: s.id, date: asOf, timeframe: tf, ensure: true })
+    } else {
+      waitingDailyRun.current = s.id
+    }
   }
 
   // 日期变化交给统一 effect 计算一次，避免这里与 effect 重复请求。
   const handleDateChange = (newDate: string) => {
+    waitingDailyRun.current = null
+    setSelectedAsOf(newDate)
     setAsOf(newDate)
     runAllDateRef.current = null
     setResult(null)
@@ -1110,6 +1138,13 @@ export function Screener() {
       />
 
       <div className="px-8 py-4 space-y-3">
+        {shouldPrepare && preparation.data?.status !== 'ready' && (
+          <p role="status" className="text-xs text-muted">
+            {preparation.isError || preparation.data?.status === 'retrying'
+              ? '部分选股数据待补齐，后台会自动重试。'
+              : '正在后台准备选股所需的行情和指标。'}
+          </p>
+        )}
         {/* 策略卡片 */}
         {cardSize !== 'hidden' && (
         <section>

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { ScreenerCachedSummary } from './api'
+import type { DataPreparationStatus, ScreenerCachedSummary } from './api'
 
 function subscribeVisibility(listener: () => void) {
   document.addEventListener('visibilitychange', listener)
@@ -58,4 +58,10 @@ export function pendingStrategyIds(
     const availableAt = result.available_at ?? result.computed_at
     return availableAt != null && availableAt < pending.startedAt - 2000
   })
+}
+/** Poll local preparation status. The server owns upstream retry and backoff. */
+export function preparationInterval(status?: DataPreparationStatus): number | false {
+  if (status === 'loading') return 3_000
+  if (status === 'retrying') return 20_000
+  return false
 }

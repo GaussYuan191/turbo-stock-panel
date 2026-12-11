@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Settings2, RadioTower, Star, ExternalLink } from 'lucide-react'
-import type { KlineRow, FinancialMetricRecord, QuoteFreshness } from '@/lib/api'
+import type { DisplayQuote, KlineRow, FinancialMetricRecord, QuoteFreshness } from '@/lib/api'
 import { QuoteFreshnessBadge } from '@/components/QuoteFreshnessBadge'
 import { fmtPrice, fmtBigNum, fmtVolume, fmtAssetPrice } from '@/lib/format'
 import { WatchlistAddMenu } from '@/components/WatchlistAddMenu'
@@ -12,6 +12,7 @@ const BEAR = '#2D9B65'
 
 interface Props {
   freshness?: QuoteFreshness | null
+  displayQuote?: DisplayQuote
   symbol: string
   assetType?: 'stock' | 'etf' | 'index'
   /** 详情窗口顶栏已显示标的身份时，信息条只保留报价与指标。 */
@@ -103,6 +104,7 @@ function renderExtInline(
 
 export function StockInfoBar({
   freshness,
+  displayQuote,
   symbol,
   assetType,
   showIdentity = true,
@@ -147,6 +149,7 @@ export function StockInfoBar({
         <div className={`flex items-baseline gap-x-3 flex-wrap ${showIdentity ? 'min-h-7' : 'min-h-8'}`}>
           {showIdentity && <span className="text-foreground font-bold text-sm tracking-wide">{symbol}</span>}
           {showIdentity && name && <span className="text-secondary font-medium">{name}</span>}
+          {displayQuote && <span className="text-lg font-bold tabular-nums">{fmtAssetPrice(displayQuote.last_price, assetType)}</span>}
           <QuoteFreshnessBadge freshness={freshness} />
           <span className="ml-auto self-center text-muted">
             <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
@@ -161,10 +164,11 @@ export function StockInfoBar({
 
   const latest = rows[rows.length - 1]
   const prev = rows.length >= 2 ? rows[rows.length - 2] : null
-  const close = Number(latest.close)
-  const chg = prev ? close - Number(prev.close) : 0
-  const chgPct = prev ? chg / Number(prev.close) * 100 : 0
-  const isUp = chg >= 0
+  const close = displayQuote?.last_price ?? Number(latest.close)
+  const chg = displayQuote ? displayQuote.change_amount : prev ? close - Number(prev.close) : 0
+  const chgPct = displayQuote ? (displayQuote.change_pct == null ? null : displayQuote.change_pct * 100)
+    : prev && chg != null ? chg / Number(prev.close) * 100 : 0
+  const isUp = (chg ?? chgPct ?? 0) >= 0
   const clr = isUp ? BULL : BEAR
 
   const totalShares = stockInfo?.total_shares
@@ -257,10 +261,10 @@ export function StockInfoBar({
           {fmtAssetPrice(close, assetType)}
         </span>
         <span style={{ color: clr }} className="tabular-nums">
-          {isUp ? '+' : ''}{fmtAssetPrice(chg, assetType)}
+          {chg == null ? '—' : `${chg >= 0 ? '+' : ''}${fmtAssetPrice(chg, assetType)}`}
         </span>
         <span style={{ color: clr }} className="tabular-nums">
-          {isUp ? '+' : ''}{fmtPrice(chgPct)}%
+          {chgPct == null ? '—' : `${chgPct >= 0 ? '+' : ''}${fmtPrice(chgPct)}%`}
         </span>
         <QuoteFreshnessBadge freshness={freshness} />
         {/* 右侧操作按钮：外链 + 加自选 + 加监控 + 信息条配置 */}

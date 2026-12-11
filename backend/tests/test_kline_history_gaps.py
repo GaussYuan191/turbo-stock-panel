@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
-from threading import Barrier
+from threading import Barrier, Event
+from time import monotonic, sleep
 from unittest.mock import Mock
 
 import polars as pl
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.api import kline
 from app.market_time import CN_TZ
 from app.services import daily_bootstrap, kline_sync
+from app.services.page_data import PageDataJobs
 from app.tickflow.capabilities import CapabilitySet
 from app.tickflow.repository import DataStore, KlineRepository
 
@@ -77,6 +79,48 @@ def test_failed_backfill_keeps_existing_bars(market, monkeypatch):
     result = client.get("/api/kline/daily", params={"symbol": symbol}).json()
     assert result["history_incomplete"]
     assert [(row["date"], row["close"]) for row in result["rows"]] == [(str(FIRST), 10)]
+
+
+def test_background_chart_returns_cached_rows_and_fetches_only_the_gap(market, monkeypatch):
+    repo, client = market
+    symbol = "688120.SH"
+    gap = date(2026, 11, 24)
+    existing = _daily(symbol, [FIRST, date(2026, 11, 25), date(2026, 11, 26), LAST], [10.0] * 4)
+    repo.append_daily(existing)
+    repo.append_enriched(existing)
+    entered, release = Event(), Event()
+
+    def pull(symbols, _capset, *, start_time, end_time, **options):
+        assert symbols == [symbol]
+        assert start_time.date() == end_time.date() == gap
+        entered.set()
+        assert release.wait(5)
+        yield _daily(symbol, [gap], [11.0])
+
+    provider = Mock(side_effect=pull)
+    monkeypatch.setattr(kline_sync, "iter_daily_frames", provider)
+    monkeypatch.setattr(kline_sync, "fetch_adj_factor_single", lambda *a, **kw: pl.DataFrame())
+    jobs = PageDataJobs()
+    client.app.state.page_data_jobs = jobs
+    params = {"symbol": symbol, "start_date": str(FIRST), "end_date": str(LAST), "background": True}
+    try:
+        response = client.get("/api/kline/daily", params=params).json()
+        assert response["preparation"] == "loading"
+        assert [row["date"] for row in response["rows"]] == [str(day) for day in existing["date"]]
+        assert entered.wait(2)
+        assert client.get("/api/kline/daily", params=params).json()["preparation"] == "loading"
+        release.set()
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            rows = client.get("/api/kline/daily", params=params).json()["rows"]
+            if len(rows) == 5:
+                break
+            sleep(0.02)
+        assert rows[1]["date"] == str(gap) and rows[1]["close"] == 11.0
+        provider.assert_called_once()
+    finally:
+        release.set()
+        jobs.close()
 
 
 def test_explicit_deep_history_backfills_even_when_recent_history_is_complete(market, monkeypatch):

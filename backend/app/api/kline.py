@@ -484,17 +484,36 @@ def get_period(
     start_date: date | None = None,
     end_date: date | None = None,
     refresh: bool = False,
+    background: bool = False,
 ):
     """读取图表专用周期 K 线，保留日线和分时接口的原有口径。"""
     from app.data_providers.base import ProviderRequestError
 
     start, end = periodic_klines.history_bounds(period, start_date, end_date)
+    state = request.app.state
+    use_background = background and not refresh and hasattr(state, "page_data_jobs")
+    is_daily = period in periodic_klines.PERIOD_YEARS
+    minute_frames, preparation = None, None
+    if use_background and not is_daily and start <= end:
+        from app.services import chart_minute
+
+        asset = state.repo.resolve_asset_type(symbol)
+        sessions, preparation = chart_minute.prepare_range(state, symbol, asset, start, end, include_today=True)
+        minute_frames = [frame for _, frame, *_ in sessions]
     try:
         result = periodic_klines.read_period(
-            request.app.state.repo, request.app.state.capabilities, symbol, period, start, end, refresh=refresh,
+            state.repo, state.capabilities, symbol, period, start, end, refresh=refresh, local_only=use_background,
+            prepared_minutes=minute_frames,
         )
     except ProviderRequestError as exc:
         raise HTTPException(502, detail=str(exc)) from exc
+    if use_background and is_daily and start <= end:
+        from app.services.page_data import prepare_daily
+
+        preparation = prepare_daily(state, symbol, result["asset_type"], start, end)
+    if preparation is not None:
+        result["preparation"] = preparation
+        result["partial"] = preparation != "ready"
     return _gzip_payload(request, result, pref_key="daily_batch_compress")
 
 
@@ -507,6 +526,7 @@ def get_daily(
     end_date: str | None = Query(None, description="截止日期 YYYY-MM-DD, 默认今天"),
     ext_columns: str | None = Query(None, description="逗号分隔的 ext 列: config_id.field_name"),
     refresh: Annotated[bool, Query(description="跳过历史补齐缓存")] = False,
+    background: bool = False,
 ):
     """读取本地 enriched 表中某只股票的日 K。
 
@@ -534,10 +554,18 @@ def get_daily(
     stock_name = stock_info.get("name")
 
     # 从 enriched 表读取 (已含前复权 OHLCV + 技术指标 + 信号); ETF/指数走独立存储
-    df = repo.get_daily_asset(asset_type, symbol, start, end)
+    use_background = background and not refresh and hasattr(request.app.state, "page_data_jobs")
+    df = (repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
+          if use_background else repo.get_daily_asset(asset_type, symbol, start, end))
 
-    source, history_incomplete = "enriched", False
-    if daily_bootstrap.needs_history(repo, symbol, asset_type, df, start, end):
+    source, history_incomplete, preparation = "enriched", False, None
+    if use_background:
+        from app.services.page_data import prepare_daily
+
+        if daily_bootstrap.missing_windows(repo, symbol, asset_type, df, start, end):
+            preparation = prepare_daily(request.app.state, symbol, asset_type, start, end)
+            history_incomplete = preparation != "ready"
+    elif daily_bootstrap.needs_history(repo, symbol, asset_type, df, start, end):
         capset = getattr(request.app.state, "capabilities", None) or CapabilitySet()
         try:
             qs = getattr(request.app.state, "quote_service", None)
@@ -571,7 +599,22 @@ def get_daily(
     resp = {"symbol": symbol, "asset_type": asset_type, "name": stock_name, "stock_info": stock_info, "rows": rows, "source": source if rows else "none"}
     if history_incomplete:
         resp["history_incomplete"] = True
+    if preparation is not None:
+        resp["preparation"] = preparation
     resp["quote_freshness"] = _daily_freshness(request, rows, end)
+    quotes = getattr(request.app.state, "page_quotes", None)
+    if background and end >= cn_today() and quotes is not None:
+        from app.services import preferences
+        from app.services.page_quotes import is_newer
+        from app.services.quote_freshness import QuoteFreshness
+
+        resp["quote_preparation"] = quotes.prepare(
+            request.app.state, asset_type, [symbol], missing=set() if rows else {symbol},
+        )
+        captured = quotes.read([symbol], preferences.get_realtime_data_provider()).get(symbol)
+        if captured and (not rows or is_newer(captured, rows[-1].get("date"), rows[-1].get("quote_ts"))):
+            resp["display_quote"] = captured
+            resp["quote_freshness"] = QuoteFreshness().describe(captured)
     return _gzip_payload(
         request,
         _attach_ext(resp, repo, symbol, ext_columns),
@@ -1097,6 +1140,7 @@ def get_minute_range(
     request: Request,
     symbol: str = Query(..., description="标的代码"),
     days: int = Query(10, ge=1, le=20, description="最近交易日数量"),
+    background: bool = False,
 ):
     """读取单只标的最近 N 个已落库交易日的分钟 K。"""
     import polars as pl
@@ -1125,6 +1169,20 @@ def get_minute_range(
 
     end = cn_today()
     start = end - timedelta(days=days * 3 + 20)
+    if background and hasattr(request.app.state, "page_data_jobs"):
+        from app.services import chart_minute
+
+        local, status = chart_minute.prepare_range(request.app.state, symbol, asset_type, start, end, days)
+        prev_closes = _get_previous_closes(repo, symbol, [day for day, *_ in local], asset_type)
+        sessions = [
+            {"date": day.isoformat(), "prev_close": prev_closes.get(day), "rows": frame.to_dicts(),
+             "partial": partial, "frequency": frequency, "provider": provider}
+            for day, frame, frequency, provider, partial in local
+        ]
+        return _gzip_payload(
+            request, {**base_response, "sessions": sessions, "source": "local" if sessions else "none", "preparation": status},
+            pref_key="minute_batch_compress",
+        )
     minute = repo.get_minute_range([symbol], start, end, asset_type=asset_type)
     if minute.is_empty() or "datetime" not in minute.columns:
         return _gzip_payload(
@@ -1178,6 +1236,7 @@ def get_minute(
     trade_date: date | None = Query(None, alias="date", description="交易日期, 默认最新"),
     live: bool = Query(False, description="当日盘中跳过本地优先, 直接实时拉取(个股详情分时轮询用)"),
     refresh: Annotated[bool, Query(description="重新请求指定交易日，跳过临时查询缓存")] = False,
+    background: bool = False,
 ):
     """读取某只股票某天的分钟 K 线。
 
@@ -1194,6 +1253,30 @@ def get_minute(
     asset_type = repo.resolve_asset_type(symbol)
     stock_info = _get_stock_info(repo, symbol) if asset_type == "stock" else _get_asset_info(repo, symbol, asset_type)
     stock_name = stock_info.get("name")
+
+    if background and not refresh and hasattr(request.app.state, "page_data_jobs"):
+        from app.services import chart_minute, daily_bootstrap
+
+        if trade_date is None:
+            now = cn_now()
+            end = now.date() - timedelta(days=int(now.time().hour < 9 or (now.hour == 9 and now.minute < 30)))
+            days = daily_bootstrap.trading_sessions(end - timedelta(days=35), end)
+            trade_date = days[-1] if days else end
+        local = repo.get_minute(symbol, trade_date, asset_type=asset_type)
+        frame, frequency, provider, preparation = chart_minute.read_or_prepare(
+            request.app.state, symbol, asset_type, trade_date, local, raw_basis=raw_basis,
+        )
+        return _gzip_payload(
+            request,
+            {
+                "symbol": symbol, "name": stock_name, "stock_info": stock_info, "date": str(trade_date),
+                "rows": frame.to_dicts(), "source": "local" if not frame.is_empty() else "none",
+                "frequency": frequency, "provider": provider, "asset_type": asset_type, "preparation": preparation,
+                "price_limit": _get_price_limit_info(repo, symbol, trade_date, asset_type, stock_name),
+                "prev_close": _get_previous_closes(repo, symbol, [trade_date], asset_type).get(trade_date),
+            },
+            pref_key="minute_batch_compress",
+        )
 
     if trade_date is None:
         # 默认看今天, 而不是本地落盘的最近日 (盘中后者是昨天)。

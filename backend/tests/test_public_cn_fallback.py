@@ -20,6 +20,32 @@ from app.plugins.public_cn.provider import PublicChinaProvider
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
+def test_public_realtime_falls_back_only_for_missing_symbols(monkeypatch):
+    provider = PublicChinaProvider()
+    fields = [""] * 39
+    fields[3] = "10.5"
+    fields[30] = "20261211093000"
+    seen = []
+
+    def fallback(symbols, asset_type):
+        seen.extend(symbols)
+        return [{"symbol": "600519.SH", "last_price": 1500.0, "timestamp": 1796952600000}]
+
+    monkeypatch.setattr(provider, "_quotes", lambda _: iter([("600000.SH", fields)]))
+    monkeypatch.setattr(provider, "_sina_realtime_rows", fallback)
+    rows = provider.get_realtime_symbols(["600000.SH", "600519.SH"])
+    assert seen == ["600519.SH"]
+    assert {row["symbol"]: row["last_price"] for row in rows} == {"600000.SH": 10.5, "600519.SH": 1500.0}
+
+
+def test_empty_kline_from_primary_tries_backup(monkeypatch):
+    provider = PublicChinaProvider()
+    row = {"symbol": "600519.SH", "date": date(2026, 12, 11), "close": 100.0}
+    monkeypatch.setattr(provider, "_tencent_bars", lambda *_: [])
+    monkeypatch.setattr(provider, "_sina_bars", lambda *_: [row])
+    assert provider._bars("600519.SH", 101, None, None) == [row]
+
+
 class _Resp:
     def __init__(self, payload):
         self._payload = payload
@@ -138,6 +164,7 @@ def test_long_history_does_not_silently_use_tencent(monkeypatch):
 
 def test_minute_fallback_returns_beijing_wallclock_rows(monkeypatch):
     provider = PublicChinaProvider()
+    monkeypatch.setattr(provider, "_tencent_covers", lambda *_: True)
     monkeypatch.setattr(
         provider, "_eastmoney_bars",
         lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),

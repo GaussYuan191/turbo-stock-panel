@@ -48,7 +48,7 @@ it('only missing data triggers preparation, ready results invalidate list and ca
   await render(true)
   expect(api.watchlistPrepare).not.toHaveBeenCalled()
   await render()
-  expect(api.watchlistPrepare).toHaveBeenCalledWith([ETF])
+  expect(api.watchlistPrepare).toHaveBeenCalledWith([ETF], true)
   expect(client.getQueryState(['watchlist-enriched', ''])?.isInvalidated).toBe(true)
   expect(client.getQueryState(['kline-batch', 20])?.isInvalidated).toBe(true)
 })

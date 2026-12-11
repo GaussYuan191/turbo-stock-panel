@@ -9,13 +9,18 @@ from functools import lru_cache
 import polars as pl
 from tivelo_market_cn.presets import compile_calendar, installed_calendar_presets
 
+from app.data_providers.base import ProviderRequestError
 from app.indicators.pipeline import compute_enriched
 from app.market_time import CN_TZ, cn_now
 from app.parquet import parquet_glob
 from app.price_limits import parse_listing_date
 from app.services import kline_sync
 from app.services.data_integrity import invalid_daily_rows
-from app.services.heavy_job_limiter import HeavyJobLimitTimeoutError, shared_heavy_job_limiter
+from app.services.heavy_job_limiter import (
+    HeavyJobCancelledError,
+    HeavyJobLimitTimeoutError,
+    shared_heavy_job_limiter,
+)
 from app.services.shared_work import SharedWork, WorkBusyError
 
 logger = logging.getLogger(__name__)
@@ -29,7 +34,7 @@ def year_start(end: date) -> date:
     return end.replace(year=max(1, end.year - 1), day=28 if (end.month, end.day) == (2, 29) else end.day)
 
 
-def _completed_end(end: date) -> date:
+def completed_end(end: date) -> date:
     now = cn_now()
     return min(end, now.date() - timedelta(days=int(now.time() < time(15, 30))))
 
@@ -44,13 +49,53 @@ def _sessions(venue: str, year: int) -> frozenset[date] | None:
     return frozenset(day.trading_date for day in calendar.contents.days if day.is_open)
 
 
+def trading_sessions(start: date, end: date, venue: str = "XSHG") -> list[date]:
+    days = []
+    for year in range(start.year, end.year + 1):
+        known = _sessions(venue, year)
+        if known is not None:
+            days.extend(sorted(day for day in known if start <= day <= end))
+            continue
+        day = max(start, date(year, 1, 1))
+        while day <= min(end, date(year, 12, 31)):
+            if day.weekday() < 5:
+                days.append(day)
+            day += timedelta(days=1)
+    return days
+
+
+def missing_windows(repo, symbol, asset_type, frame, start, end) -> list[tuple[date, date]]:
+    venue = {"SH": "XSHG", "SZ": "XSHE", "BJ": "XBSE"}.get(symbol.rsplit(".", 1)[-1])
+    if venue is None:
+        return []
+    get_catalog = getattr(repo, "get_instruments_asset", None)
+    catalog = get_catalog(asset_type) if get_catalog is not None else pl.DataFrame()
+    if {"symbol", "listing_date"}.issubset(catalog.columns):
+        row = catalog.filter(pl.col("symbol") == symbol)["listing_date"]
+        if len(row) and (listed := parse_listing_date(row[0])):
+            start = max(start, listed)
+    have = set(frame["date"].drop_nulls()) if "date" in frame.columns else set()
+    windows = []
+    first = last = None
+    for day in trading_sessions(start, completed_end(end), venue):
+        if day not in have:
+            first = first or day
+            last = day
+        elif first is not None:
+            windows.append((first, last))
+            first = last = None
+    if first is not None:
+        windows.append((first, last))
+    return windows
+
+
 def needs_history(repo, symbol: str, asset_type: str, frame: pl.DataFrame, start: date, end: date) -> bool:
     if frame.is_empty():
         return True
     venue = {"SH": "XSHG", "SZ": "XSHE", "BJ": "XBSE"}.get(symbol.rsplit(".", 1)[-1])
     if asset_type not in {"stock", "etf", "index"} or venue is None:
         return False
-    end = _completed_end(end)
+    end = completed_end(end)
     requested_start = start
     catalog = getattr(repo, "get_instruments_asset", None)
     if catalog:
@@ -75,21 +120,19 @@ def needs_history(repo, symbol: str, asset_type: str, frame: pl.DataFrame, start
 
 
 def ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end: date, *,
-                   on_updated=None, refresh: bool = False) -> pl.DataFrame:
+                   on_updated=None, refresh: bool = False, missing_only: bool = False, cancel_event=None) -> pl.DataFrame:
     # 默认详情与自选共用至少一年窗口，指标有足够预热且不会各自重复补同一标的。
-    fetch_start = min(start, year_start(end))
+    fetch_start = start if missing_only else min(start, year_start(end))
     source = kline_sync.preferences.data_source_stamp()
     with _publish_locks[asset_type]:
         generation = repo.get_enriched_generation_snapshot(asset_type).through(end)
-    key = (str(repo.store.data_dir.resolve()), capset, asset_type, symbol, fetch_start, end, _completed_end(end),
+    key = (str(repo.store.data_dir.resolve()), capset, asset_type, symbol, fetch_start, end, completed_end(end),
            kline_sync.preferences.get_daily_data_provider(), kline_sync.preferences.get_adj_factor_provider(),
-           source, generation)
+           source, generation, missing_only)
 
     def run():
-        frame = _ensure_history(repo, capset, symbol, asset_type, fetch_start, end, source)
-        if not frame.is_empty() and on_updated:
-            on_updated("daily")
-        return frame
+        return _ensure_history(repo, capset, symbol, asset_type, fetch_start, end, source,
+                               missing_only=missing_only, on_updated=on_updated, cancel_event=cancel_event)
 
     frame = _work.run(key, run, ttl_s=0 if refresh else 300)
     if not frame.is_empty():
@@ -98,24 +141,38 @@ def ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end:
     return frame.filter(pl.col("date").is_between(start, end)) if not frame.is_empty() else frame
 
 
-def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end: date, source: tuple) -> pl.DataFrame:
+def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end: date, source: tuple, *,
+                    missing_only: bool, on_updated=None, cancel_event=None) -> pl.DataFrame:
     """先读本地；缺数才取源，完整取数且校验成功后写入原有资产目录。"""
-    local = repo.get_daily_asset(asset_type, symbol, start, end)
-    if not needs_history(repo, symbol, asset_type, local, start, end):
-        return local
-
-    fetch_end = _completed_end(end)
-    if fetch_end < start:
+    local = (repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
+             if missing_only else repo.get_daily_asset(asset_type, symbol, start, end))
+    fetch_end = completed_end(end)
+    windows = (missing_windows(repo, symbol, asset_type, local, start, end) if missing_only
+               else [(start, fetch_end)] if fetch_end >= start and needs_history(repo, symbol, asset_type, local, start, end)
+               else [])
+    if not windows:
         return local
     # Repository reads may refill the full-market cache with an exclusive reservation.
     # Hold the normal slot for the provider and indicator work only.
-    with shared_heavy_job_limiter.slot("normal", timeout=30):
-        frames = list(kline_sync.iter_daily_frames(
-            [symbol], capset, asset_type=asset_type,
-            start_time=datetime.combine(start, time.min, CN_TZ),
-            end_time=datetime.combine(fetch_end, time.max, CN_TZ),
-        ))
+    with shared_heavy_job_limiter.slot("normal", timeout=30, cancel_event=cancel_event):
+        frames = []
+        last_error = None
+        for first, last in windows:
+            if cancel_event is not None and cancel_event.is_set():
+                raise HeavyJobCancelledError("日K补齐已停止")
+            try:
+                chunks = list(kline_sync.iter_daily_frames(
+                    [symbol], capset, asset_type=asset_type,
+                    start_time=datetime.combine(first, time.min, CN_TZ),
+                    end_time=datetime.combine(last, time.max, CN_TZ),
+                ))
+            except ProviderRequestError as exc:
+                last_error = exc
+                continue
+            frames.extend(frame for frame in chunks if not frame.is_empty())
         if not frames:
+            if last_error is not None:
+                raise last_error
             return local
         raw = kline_sync._normalize_daily(pl.concat(frames, how="diagonal_relaxed"))
         if not invalid_daily_rows(raw).is_empty():
@@ -131,9 +188,12 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
     if enriched.is_empty():
         return local
     with _publish_locks[asset_type]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise HeavyJobCancelledError("日K补齐已停止")
         # Different symbols can share each parquet partition and its generation marker.
         # Recheck after upstream calls so a concurrent sync's bars stay authoritative.
-        current = repo.get_daily_asset(asset_type, symbol, start, end)
+        current = (repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
+                   if missing_only else repo.get_daily_asset(asset_type, symbol, start, end))
         if source != kline_sync.preferences.data_source_stamp():
             raise WorkBusyError("数据源配置已变化，请重新补齐")
         if not current.is_empty():
@@ -148,12 +208,13 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
         root = repo.store.data_dir
         repo.refresh_view(daily_table, parquet_glob(root / daily_table))
         repo.refresh_view(enriched_table, parquet_glob(root / enriched_folder))
-        if current.is_empty():
-            return enriched
-        reloaded = repo.get_daily_asset(asset_type, symbol, start, end)
+    if on_updated:
+        on_updated("daily")
+    reloaded = (repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
+                if missing_only else repo.get_daily_asset(asset_type, symbol, start, end))
     if not reloaded.is_empty():
         return reloaded
-    return pl.concat([current, enriched], how="diagonal_relaxed").sort("date")
+    return enriched if current.is_empty() else pl.concat([current, enriched], how="diagonal_relaxed").sort("date")
 
 
 def prepare(repo, capset, symbols: list[str], end: date, *, on_updated=None) -> list[dict]:

@@ -7,8 +7,9 @@
  * placeholderData 内置"仅同 symbol 占位"守卫: 改日期范围/扩展字段时旧数据可暂显(不闪),
  * 切股时不透传上一只股票的数据(不误显示)。
  */
-import { api, type KlineDailyLatestResponse, type KlineDailyResponse } from '@/lib/api'
+import { api, type DataPreparationStatus, type KlineDailyLatestResponse, type KlineDailyResponse } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { preparationInterval } from '@/lib/refreshPolicy'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 /** 分时 tab 多日分时默认周期 (StockPanel 预取与弹窗存储回退共用, 避免魔数两处漂移) */
@@ -22,7 +23,11 @@ export function klineDailyQueryOptions(
 ) {
   return {
     queryKey: QK.kline(symbol, dateRange.start, dateRange.end, extColumns),
-    queryFn: () => api.klineDaily(symbol, undefined, dateRange, extColumns),
+    queryFn: () => api.klineDaily(symbol, undefined, dateRange, extColumns, false, true),
+    staleTime: dateRange.end < cnToday() ? Infinity : 60_000,
+    refetchInterval: (query: { state: { data?: KlineDailyResponse } }) =>
+      preparationInterval(query.state.data?.preparation) || preparationInterval(query.state.data?.quote_preparation)
+      || (query.state.data?.quote_preparation === 'ready' ? 60_000 : false),
     // 工厂无 TData 泛型, 参数用 any 以便 useQuery/prefetchQuery 共用
     placeholderData: (prev: any, prevQuery: any) => {
       const prevKey = prevQuery?.queryKey as readonly unknown[] | undefined
@@ -57,6 +62,9 @@ export function mergeLatestKlineRow(
   if (!current || current.symbol !== latest.symbol) return current
   if (latest.asset_type && latest.asset_type !== current.asset_type) current = { ...current, asset_type: latest.asset_type }
   if (latest.quote_freshness) current = { ...current, quote_freshness: latest.quote_freshness }
+  if ((latest.quote_freshness?.quote_ts ?? 0) >= (current.display_quote?.timestamp ?? Infinity)) {
+    current = { ...current, display_quote: undefined }
+  }
   if (!latest.row) return current
 
   const latestDate = String(latest.row.date).slice(0, 10)
@@ -83,7 +91,8 @@ export function mergeLatestKlineRow(
 export function klineMinuteQueryOptions(symbol: string, date?: string, live?: boolean) {
   return {
     queryKey: QK.klineMinute(symbol, date ?? ''),
-    queryFn: () => api.klineMinute(symbol, date ?? undefined, live),
+    queryFn: () => api.klineMinute(symbol, date ?? undefined, live, false, true),
+    staleTime: date && date < cnToday() ? Infinity : 10_000,
   }
 }
 
@@ -137,8 +146,10 @@ function rowMinute(r: { datetime?: string } | undefined): string {
  */
 export function minuteRefetchInterval(ms?: number) {
   return (query: any): number | false => {
-    if (ms == null) return false
     const d = query.state.data
+    const preparing = preparationInterval(d?.preparation)
+    if (preparing) return preparing
+    if (ms == null) return false
     if (!d) return ms
     if (d.source === 'none') return false
     if (typeof d.date === 'string' && d.date < cnToday()) return false
@@ -154,7 +165,9 @@ export function minuteRefetchInterval(ms?: number) {
 export function klineMinuteRangeQueryOptions(symbol: string, days: number) {
   return {
     queryKey: QK.klineMinuteRange(symbol, days),
-    queryFn: () => api.klineMinuteRange(symbol, days),
+    queryFn: () => api.klineMinuteRange(symbol, days, true),
+    refetchInterval: (query: { state: { data?: { preparation?: DataPreparationStatus } } }) =>
+      preparationInterval(query.state.data?.preparation),
     placeholderData: (prev: any, prevQuery: any) => {
       const prevKey = prevQuery?.queryKey as readonly unknown[] | undefined
       return prevKey?.[1] === symbol ? prev : undefined

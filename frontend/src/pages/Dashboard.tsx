@@ -1,17 +1,17 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowUpRight, Check, Database, Gauge, GripVertical, Info, Loader2, Play, RefreshCw, RotateCcw, Sparkles, Timer } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { ArrowUpRight, Check, Database, Gauge, GripVertical, Info, Loader2, Play, RefreshCw, RotateCcw, Timer } from 'lucide-react'
 import { DatePicker } from '@/components/DatePicker'
 import { api, type AlertEvent, type DataStatus } from '@/lib/api'
 import { getFrontendExtensionRoutes } from '@/extensions/registry'
 import { QK } from '@/lib/queryKeys'
 import { DimensionMembersDialog, type DimensionMembersTarget } from '@/components/DimensionMembersDialog'
-import { useDataStatus, useCapabilities, useSettings, usePreferences } from '@/lib/useSharedQueries'
+import { useDataStatus, useCapabilities, usePreferences } from '@/lib/useSharedQueries'
+import { preparationInterval } from '@/lib/refreshPolicy'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import type { NavItem } from '@/lib/listNav'
-import { SettingsModal } from '@/components/data/SettingsModal'
 import { useAdjFactorSyncGate } from '@/components/AdjFactorSyncGate'
 import { STAGE_LABELS } from '@/components/data/ActiveJobCard'
 import { scoreColor, quoteAge } from '@/components/dashboard/shared'
@@ -69,8 +69,6 @@ export function Dashboard() {
     const id = t === 'ext-link' ? `ext-link-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}` : t
     setDashItems([...dashItems, { i: id, t, x: 0, y: maxY, w: Math.min(def.defW, GRID_COLS), h: def.defH, p: props }])
   }, [dashItems, setDashItems])
-  // 首次使用(无数据 + 未完成引导)自动弹窗: 同一会话只弹一次
-  const [showWelcomeModal, setShowWelcomeModal] = useState(false)
   // 统计暂不可用时持续重查, 同步/自动修复结束后恢复真实统计并停止轮询。
   const dataStatus = useDataStatus({
     staleTime: 60_000,
@@ -80,6 +78,13 @@ export function Dashboard() {
     queryKey: QK.overviewMarket(selectedDate),
     queryFn: () => api.overviewMarket(selectedDate),
     staleTime: 5_000,
+  })
+  const overviewPreparation = useQuery({
+    queryKey: QK.overviewPrepare(selectedDate),
+    queryFn: () => api.overviewPrepare(selectedDate),
+    staleTime: 60_000,
+    refetchInterval: q => preparationInterval(q.state.data?.status) || (q.state.status === 'error' ? 30_000 : 60_000),
+    retry: false,
   })
   const snapshot = overview.data
   const needsPublicRankings = !selectedDate && !!snapshot &&
@@ -99,7 +104,6 @@ export function Dashboard() {
     active_leaders: snapshot.active_leaders.length ? snapshot.active_leaders : fallback.active_leaders,
   } : snapshot
   const caps = useCapabilities()
-  const settings = useSettings()
   const hasDepth = !!caps.data?.capabilities?.['depth5.batch']
   const sealedReady = !!data?.limit?.sealed_ready
   const isSealedDegrade = !hasDepth || !sealedReady
@@ -146,16 +150,12 @@ export function Dashboard() {
   const fetchFailed = fetchStatus.data?.status === 'failed'
   const fetchSucceeded = fetchStatus.data?.status === 'succeeded'
 
-  // 首次使用且无数据 → 自动弹一次引导弹窗(同会话只弹一次)
-  // 「开始获取」前若无除权因子能力, 先弹前置确认 (adjGate.guard)
   const adjGate = useAdjFactorSyncGate()
   useEffect(() => {
-    if (!hasNoData) return
-    if (settings.data?.onboarding_completed === false) return  // 还在引导流程中,不重复弹
-    if (sessionStorage.getItem('tf_welcome_shown')) return
-    sessionStorage.setItem('tf_welcome_shown', '1')
-    setShowWelcomeModal(true)
-  }, [hasNoData, settings.data?.onboarding_completed])
+    if (overviewPreparation.data?.status === 'ready') {
+      void qc.invalidateQueries({ queryKey: QK.overviewMarket(selectedDate) })
+    }
+  }, [overviewPreparation.data?.status, selectedDate, qc])
 
   // 同步完成后刷新看板数据
   useEffect(() => {
@@ -247,27 +247,17 @@ export function Dashboard() {
           fetchFailed={fetchFailed}
           stage={fetchStatus.data?.stage}
           fetchPct={fetchStatus.data?.progress}
-          onStart={() => startFetch.mutate()}
+          onStart={() => adjGate.guard(() => startFetch.mutate())}
           isTickflowProvider={isTickflowProvider}
           providerLabel={providerLabel}
         />
       )}
-      {/* 首次使用自动弹窗(同会话仅一次) */}
-      <AnimatePresence>
-        {showWelcomeModal && (
-          <WelcomeFetchModal
-            isTickflowProvider={isTickflowProvider}
-            providerLabel={providerLabel}
-            onClose={() => setShowWelcomeModal(false)}
-            onStart={() => {
-              adjGate.guard(() => {
-                startFetch.mutate()
-                setShowWelcomeModal(false)
-              })
-            }}
-          />
-        )}
-      </AnimatePresence>
+      {overviewPreparation.data?.status === 'loading' && (
+        <p role="status" className="mb-1 px-2 text-xs text-muted">正在后台准备核心指数行情。</p>
+      )}
+      {overviewPreparation.data?.status === 'retrying' && (
+        <p role="status" className="mb-1 px-2 text-xs text-muted">部分指数行情待补齐，后台会自动重试。</p>
+      )}
       {/* 无除权因子能力时的同步前置确认 */}
       {adjGate.dialog}
       <div className="relative mb-1.5 flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-card border border-border bg-gradient-to-r from-surface/90 to-surface/70 px-3 py-1.5 shadow-[0_1px_3px_hsl(var(--border)/0.4)] backdrop-blur-sm">
@@ -461,67 +451,5 @@ function FetchDataCard({
         </div>
       </div>
     </div>
-  )
-}
-
-// ===== 首次使用自动弹窗: 询问用户后触发盘后管道 =====
-function WelcomeFetchModal({
-  onClose, onStart, isTickflowProvider, providerLabel,
-}: {
-  isTickflowProvider: boolean
-  providerLabel: string
-  onClose: () => void
-  onStart: () => void
-}) {
-  return (
-    <SettingsModal title="欢迎首次使用 · 获取行情数据" onClose={onClose}>
-      <div className="text-center">
-        <motion.div
-          initial={{ scale: 0.85, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-          className="mx-auto w-fit rounded-2xl bg-accent/10 p-3.5"
-        >
-          <Sparkles className="h-7 w-7 text-accent" />
-        </motion.div>
-        <h3 className="mt-4 text-[16px] leading-6 font-semibold text-foreground">首次使用,需先获取行情数据</h3>
-        <p className="mt-2 text-xs text-secondary leading-relaxed">
-          {isTickflowProvider
-            ? '可通过 TickFlow 免费服务器拉取近 1 年全 A 股日K'
-            : `将从当前数据源「${providerLabel}」拉取近 1 年全 A 股日K`}(约 5500 只),预计 1-3 分钟。
-          同步期间可继续浏览其他页面,完成后看板自动刷新。
-        </p>
-        <div className="mx-auto mt-4 max-w-md rounded-btn bg-elevated/60 px-4 py-3 text-left">
-          <div className="text-[11px] font-medium text-secondary">获取完成后的推荐步骤</div>
-          <ol className="mt-1.5 space-y-1 text-[11px] text-muted leading-relaxed">
-            <li>1. <span className="text-secondary">配置 fuyao(同花顺 REST) Key</span> — 解锁财务四表 / 龙虎榜 / 盘前风向标 / 竞价异动</li>
-            <li>2. <span className="text-secondary">分钟数据落盘(可选)</span> — 分钟策略回测与板块分时走势需要</li>
-            <li>3. <span className="text-secondary">开始研究</span> — 自选加标的 → 策略扫描 → 回测验证</li>
-          </ol>
-          <Link
-            to="/settings?tab=data-sources"
-            onClick={onClose}
-            className="mt-2 inline-flex items-center gap-0.5 text-[11px] text-accent hover:text-accent/80 transition-colors"
-          >
-            前往设置 → 数据源
-            <ArrowUpRight className="h-3 w-3 self-center" />
-          </Link>
-        </div>
-        <div className="mt-5 flex items-center justify-center gap-2.5">
-          <button
-            onClick={onClose}
-            className="px-4 h-9 rounded-btn text-sm text-secondary hover:text-foreground hover:bg-elevated transition-colors"
-          >
-            稍后再说
-          </button>
-          <button
-            onClick={onStart}
-            className="inline-flex items-center gap-2 px-5 h-9 rounded-xl bg-accent text-white text-sm font-semibold shadow-lg shadow-accent/20 hover:bg-accent/90 transition-all"
-          >
-            <Play className="h-4 w-4" />开始获取
-          </button>
-        </div>
-      </div>
-    </SettingsModal>
   )
 }

@@ -164,14 +164,14 @@ export function StockPanel({
   const qc = useQueryClient()
   const prefetchKey = prefetchSymbols?.join(',') ?? ''
   useEffect(() => {
-    if (!symbol || !prefetchKey || !kline.isSuccess || kline.isPlaceholderData) return
+    if (!symbol || !prefetchKey || !kline.data?.rows.length || kline.isPlaceholderData) return
     const tasks: Array<() => Promise<unknown>> = []
     for (const s of new Set(prefetchKey.split(',').filter(Boolean))) {
       if (s === symbol) continue
       tasks.push(() => qc.prefetchQuery({ ...klineDailyQueryOptions(s, dateRange, extColumns), staleTime: 30_000 }))
     }
     return scheduleNeighborPrefetch(qc, symbol, tasks)
-  }, [prefetchKey, symbol, dateRange, extColumns, qc, kline.isSuccess, kline.isPlaceholderData])
+  }, [prefetchKey, symbol, dateRange, extColumns, qc, kline.data?.rows.length, kline.isPlaceholderData])
 
   // symbol 变化时重置分时相关状态，避免切股后残留旧日期。
   // 日K信息直接读 query data (切股到已预取邻股首帧即有), 无需清空或门控。
@@ -206,6 +206,7 @@ export function StockPanel({
     <div className={`${className ?? ''} ${renderer === 'lightweight' && customIndicators ? 'stock-chart-pair-container' : ''}`}>
       <StockInfoBar
         freshness={kline.data?.quote_freshness}
+        displayQuote={kline.data?.display_quote}
         assetType={kline.data?.asset_type}
         symbol={symbol}
         showIdentity={showQuoteIdentity}

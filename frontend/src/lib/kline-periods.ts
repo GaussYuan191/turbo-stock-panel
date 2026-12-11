@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type ExtraKlinePeriod } from './api'
 import { cnToday } from './kline'
 import { QK } from './queryKeys'
+import { preparationInterval } from './refreshPolicy'
 
 export const KLINE_PERIODS = [
   ['daily', '日 K'], ['week', '周 K'], ['month', '月 K'], ['year', '年 K'],
@@ -30,7 +31,8 @@ export function usePeriodicKline(symbol: string, period: ExtraKlinePeriod, end =
     queryKey: key,
     queryFn: ({ signal }) => api.klinePeriod(symbol, period, end, start, signal),
     enabled: enabled && !!symbol && !!end,
-    staleTime: isMinutePeriod(period) ? 20_000 : 90_000,
+    staleTime: end < cnToday() ? Infinity : isMinutePeriod(period) ? 20_000 : 90_000,
+    refetchInterval: q => preparationInterval(q.state.data?.preparation),
     retry: false,
   })
   const refresh = useMutation({

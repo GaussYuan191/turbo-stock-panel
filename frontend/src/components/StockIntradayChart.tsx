@@ -99,7 +99,11 @@ export function StockIntradayChart({
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center h-full gap-3">
-              <div role="status" className="text-xs text-muted">{minute.isError || fetchMinute.isError ? '该日分时获取失败' : `${date} 暂无分时数据`}</div>
+              <div role="status" className="text-xs text-muted">
+                {minute.data?.preparation === 'loading' ? '正在后台准备该日分时…'
+                  : minute.data?.preparation === 'retrying' ? '该日分时待补齐，后台会自动重试。'
+                    : minute.isError || fetchMinute.isError ? '该日分时获取失败' : `${date} 暂无分时数据`}
+              </div>
               <button
                 type="button" onClick={refetchSelectedDay}
                 className="px-4 py-1.5 rounded-btn bg-elevated text-secondary text-xs font-medium hover:bg-elevated/80 transition-colors duration-150"

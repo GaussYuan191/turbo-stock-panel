@@ -20,6 +20,7 @@ vi.mock('@/lib/api', async importOriginal => {
   return { ...original, api: { ...original.api,
     screenerStrategies: vi.fn(), screenerCachedSummary: vi.fn(), screenerCachedResult: vi.fn(), screenerCached: vi.fn(),
     screenerRunPreset: vi.fn(), screenerRunAll: vi.fn(),
+    screenerPrepare: vi.fn(async () => ({ status: 'ready', as_of: state.status.enriched.latest_date })),
     watchlistList: vi.fn(async () => ({ symbols: [] })),
     monitorRulesList: vi.fn(async () => ({ rules: [] })),
     minuteRefreshStatus: vi.fn(async () => ({ enabled: false, running: false })),

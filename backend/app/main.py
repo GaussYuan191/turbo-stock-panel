@@ -535,6 +535,11 @@ async def _application_lifespan(app: FastAPI):
     )
     pull_scheduler.refresh(store.data_dir)
     from app.services.engine_jobs.manager import EngineJobManager
+    from app.services.page_data import PageDataJobs
+    from app.services.page_quotes import PageQuotes
+
+    app.state.page_data_jobs = PageDataJobs()
+    app.state.page_quotes = PageQuotes(store.data_dir)
 
     try:
         app.state.engine_job_manager = EngineJobManager(store.data_dir)
@@ -544,6 +549,7 @@ async def _application_lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.page_data_jobs.close()
         engine_manager = getattr(app.state, "engine_job_manager", None)
         if engine_manager and not engine_manager.shutdown():
             logger.warning("独立引擎任务进程尚未退出，保留执行锁")

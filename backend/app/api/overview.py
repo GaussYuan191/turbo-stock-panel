@@ -12,6 +12,7 @@ from typing import Any
 import polars as pl
 from fastapi import APIRouter, Request
 
+from app.market_time import cn_today
 from app.services.ext_data import ExtConfig, ExtConfigStore
 from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
 from app.services.screener import ScreenerService
@@ -355,12 +356,25 @@ def _build_overview(request: Request, as_of: date | None = None) -> dict:
     使大盘复盘等无 Request 的调用方可复用同一装配逻辑。
     """
     from app.services.market_overview_builder import build_market_overview
-    return build_market_overview(
+    view = build_market_overview(
         repo=request.app.state.repo,
         quote_service=getattr(request.app.state, "quote_service", None),
         depth_service=getattr(request.app.state, "depth_service", None),
         as_of=as_of,
     )
+    quotes = getattr(request.app.state, "page_quotes", None)
+    if quotes is not None and as_of is None:
+        from app.services import preferences
+        from app.services.page_quotes import is_newer
+
+        cached = quotes.read(list(CORE_INDEX_SYMBOLS), preferences.get_realtime_data_provider())
+        for row in view["indices"]:
+            quote = cached.get(row["symbol"])
+            if quote and (row.get("last_price") is None or is_newer(quote, row.get("date"), row.get("timestamp"))):
+                ratio = quote["change_pct"]
+                row.update(date=quote["date"], timestamp=quote["timestamp"], last_price=quote["last_price"],
+                           change_pct=ratio * 100 if ratio is not None else None, change_amount=quote["change_amount"])
+    return view
 
 
 @router.get("/market")
@@ -406,3 +420,25 @@ def market_rankings():
     from app.services.market_overview_builder import public_market_rankings
 
     return public_market_rankings()
+
+
+@router.post("/prepare")
+def prepare_market_overview(request: Request, as_of: date | None = None):
+    """Prepare the core indices independently from the full market history."""
+    from datetime import timedelta
+
+    from app.services import daily_bootstrap
+    from app.services.page_data import prepare_daily
+
+    state = request.app.state
+    end = min(as_of or cn_today(), cn_today())
+    days = daily_bootstrap.trading_sessions(end - timedelta(days=35), daily_bootstrap.completed_end(end))
+    if not days:
+        return {"status": "ready"}
+    start, end = days[max(0, len(days) - 2)], days[-1]
+    statuses = [prepare_daily(state, symbol, "index", start, end) for symbol in CORE_INDEX_SYMBOLS]
+    quotes = getattr(state, "page_quotes", None)
+    if quotes is not None and as_of is None:
+        statuses.append(quotes.prepare(state, "index", list(CORE_INDEX_SYMBOLS)))
+    status = "loading" if "loading" in statuses else "retrying" if "retrying" in statuses else "ready"
+    return {"status": status}

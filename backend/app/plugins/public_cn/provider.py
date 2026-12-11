@@ -551,19 +551,27 @@ class PublicChinaProvider:
     def get_realtime_symbols(
         self, symbols: list[str], *, asset_type: str = "stock"
     ) -> list[dict] | None:
+        targets = _symbols(symbols)
+        rows: dict[str, dict] = {}
         try:
-            return [
-                row
-                for symbol, fields in self._quotes(symbols)
-                if (row := _realtime_row(symbol, fields, asset_type)) is not None
-            ]
+            for symbol, fields in self._quotes(targets):
+                row = _realtime_row(symbol, fields, asset_type)
+                if row is not None:
+                    rows[symbol] = row
         except ProviderRequestError as exc:
             logger.warning("腾讯实时行情请求失败, 回退新浪: %s", exc)
+        missing = {symbol for symbol in targets if symbol not in rows or rows[symbol].get("timestamp") is None}
+        if not missing:
+            return list(rows.values())
         try:
-            return self._sina_realtime_rows(symbols, asset_type)
+            for row in self._sina_realtime_rows(sorted(missing), asset_type):
+                symbol = row["symbol"]
+                if symbol in missing and (symbol not in rows or row.get("timestamp") is not None):
+                    rows[symbol] = row
         except ProviderRequestError as exc:
             logger.warning("新浪实时行情请求失败: %s", exc)
-            return None
+            return list(rows.values()) if rows else None
+        return list(rows.values())
 
     def _sina_realtime_rows(self, symbols: list[str], asset_type: str = "stock") -> list[dict]:
         """新浪批量快照兜底 (hq.sinajs.cn, 400 只/批): 与腾讯行同形。
@@ -798,7 +806,7 @@ class PublicChinaProvider:
                 continue
             try:
                 rows = fetch(symbol, period, start, end)
-                if rows or not beijing_50_daily:
+                if rows:
                     return rows
                 empty = True
             except ProviderRequestError as exc:

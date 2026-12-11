@@ -10,7 +10,8 @@
 /** 日K修正后的直接消费查询; SSE 与数据页共用, 不扩散到分钟和财务数据。 */
 export const DAILY_DATA_QUERY_PREFIXES = new Set([
   'screener-cached', 'screener-kline-batch', 'market-snapshot', 'overview-market',
-  'index-quotes', 'index-daily', 'watchlist-enriched', 'kline-batch', 'kline', 'kline-latest', 'stock-levels',
+  'index-quotes', 'index-daily', 'watchlist-enriched', 'kline-batch', 'kline', 'kline-period', 'kline-latest', 'stock-levels',
+  'data-status',
   'regime-history', 'regime-latest', 'regime-states', 'regime-coverage', 'regime-phases', 'regime-mainline',
   'research-observation-trends', 'research-trend-workbench', 'limit-ladder',
   'research-market-session', 'research-industry-members', 'research-closing-session', 'research-first-yin',
@@ -67,6 +68,7 @@ export const QK = {
   quoteStatus:    ['quote-status'] as const,
   quoteInterval:  ['quote-interval'] as const,
   overviewMarket: (asOf?: string) => ['overview-market', asOf ?? 'latest'] as const,
+  overviewPrepare: (asOf?: string) => ['overview-prepare', asOf ?? 'latest'] as const,
   overviewPublicRankings: ['overview-public-rankings'] as const,
   marketContext: (report: string, asOf?: string, symbol?: string, period?: string) =>
     ['market-context', report, asOf, symbol, period] as const,
@@ -129,6 +131,7 @@ export const QK = {
   strategyList:         (assetType: string = 'all', timeframe = '1d', includeResearch = false) =>
                           ['strategies', assetType, timeframe, includeResearch] as const,
   screenerCachedPrefix,
+  screenerPrepare: (asset: string, ids: string[], date?: string) => ['screener-prepare', asset, ids, date ?? ''] as const,
   screenerCachedSummary: [...screenerCachedPrefix, 'summary'] as const,
   screenerCachedResult: (strategyId: string, asOf?: string, ext?: string) => [...screenerCachedPrefix, 'strategy', strategyId, asOf ?? '', ext ?? ''] as const,
   screenerCached:       (asOf?: string, ext?: string) => [...screenerCachedPrefix, 'all', asOf ?? '', ext ?? ''] as const,

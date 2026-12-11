@@ -225,6 +225,7 @@ def watchlist_quotes(request: Request, group_id: str | None = Query(None, max_le
 
 class PrepareRequest(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=50)
+    background: bool = False
 
 
 @router.post("/prepare")
@@ -236,6 +237,17 @@ def prepare_data(body: PrepareRequest, request: Request):
     saved = {entry["symbol"] for entry in watchlist.list_symbols()}
     if any(symbol not in saved for symbol in selected):
         raise HTTPException(400, "仅支持补齐已加入自选的标的")
+    if body.background and hasattr(request.app.state, "page_data_jobs"):
+        from app.services.page_data import prepare_daily
+
+        state = request.app.state
+        end = cn_today()
+        start = daily_bootstrap.year_start(end)
+        return {"results": [
+            {"symbol": symbol, "status": prepare_daily(state, symbol, state.repo.resolve_asset_type(symbol), start, end, priority="history"),
+             "message": ""}
+            for symbol in selected
+        ]}
     qs = getattr(request.app.state, "quote_service", None)
     return {"results": daily_bootstrap.prepare(
         request.app.state.repo, request.app.state.capabilities, selected, cn_today(),
@@ -574,6 +586,7 @@ def _latest_watchlist_rows(frame: pl.DataFrame, symbols: list[str]) -> pl.DataFr
 def watchlist_enriched(
     request: Request,
     ext_columns: str | None = Query(None, description="逗号分隔的 ext 列: config_id.field_name"),
+    background: bool = False,
 ):
     """自选 enriched 数据 — 直接从 enriched 最新日读取, 无重计算。
 
@@ -600,7 +613,7 @@ def watchlist_enriched(
     index_symbols = [s for s in symbols if s not in etf_set and s in index_set]
     stock_symbols = [s for s in symbols if s not in etf_set and s not in index_set]
 
-    df_e, cache_date = repo.get_enriched_latest()
+    df_e, cache_date = repo.get_enriched_latest(refresh=False) if background else repo.get_enriched_latest()
 
     # 以自选列表为主表 LEFT JOIN enriched, 保证自选的每一只都返回一行;
     # 不在 enriched 缓存里的标的 (新股/冷门股/新用户未同步) 指标为 null, 前端渲染为 "—".
@@ -618,7 +631,7 @@ def watchlist_enriched(
     # ETF 行合并; 缺失列 (换手率/涨跌停信号等) 为 null
     etf_date = None
     if etf_symbols:
-        df_etf_all, etf_date = repo.get_enriched_latest_asset("etf")
+        df_etf_all, etf_date = repo.get_enriched_latest_asset("etf", refresh=False) if background else repo.get_enriched_latest_asset("etf")
         etf_watchlist_df = pl.DataFrame({"symbol": etf_symbols})
         if not df_etf_all.is_empty():
             # ETF 同样以自选为主表 LEFT JOIN, 缺失标的指标为 null
@@ -630,7 +643,7 @@ def watchlist_enriched(
     # 指数行合并 (镜像 ETF 分支); 缺失列 (换手率/涨跌停信号等) 为 null
     index_date = None
     if index_symbols:
-        df_idx_all, index_date = repo.get_enriched_latest_asset("index")
+        df_idx_all, index_date = repo.get_enriched_latest_asset("index", refresh=False) if background else repo.get_enriched_latest_asset("index")
         idx_watchlist_df = pl.DataFrame({"symbol": index_symbols})
         if not df_idx_all.is_empty():
             df_idx = idx_watchlist_df.join(_latest_watchlist_rows(df_idx_all, index_symbols), on="symbol", how="left")
@@ -834,11 +847,31 @@ def watchlist_enriched(
     from app.services.quote_freshness import QuoteFreshness
 
     freshness = QuoteFreshness.for_request(request)
+    preparation = None
+    cached = {}
+    quotes = getattr(request.app.state, "page_quotes", None)
+    if background and quotes is not None:
+        from app.services import preferences
+
+        missing = {row["symbol"] for row in rows if row.get("close") is None}
+        statuses = [
+            quotes.prepare(request.app.state, asset, group, missing=missing)
+            for asset, group in (("stock", stock_symbols), ("etf", etf_symbols), ("index", index_symbols))
+        ]
+        preparation = "loading" if "loading" in statuses else "retrying" if "retrying" in statuses else "ready"
+        cached = quotes.read(symbols, preferences.get_realtime_data_provider())
     for row in rows:
         row["quote_freshness"] = freshness.describe(row)
+        if quote := cached.get(row["symbol"]):
+            from app.services.page_quotes import is_newer
+
+            if row.get("close") is None or is_newer(quote, row.get("date"), row.get("quote_ts")):
+                row["rt_price"] = quote["last_price"]
+                row["rt_pct"] = quote["change_pct"]
+                row["quote_freshness"] = QuoteFreshness(now=freshness.now, trading=freshness.trading).describe(quote)
     elapsed = (time.perf_counter() - t0) * 1000
     return {"rows": rows, "as_of": str(as_of) if as_of else None,
-            "elapsed_ms": elapsed, "dates": quote_dates}
+            "elapsed_ms": elapsed, "dates": quote_dates, "quote_preparation": preparation}
 
 
 def _parse_ext_columns(ext_columns: str) -> list[tuple[str, str, str | None]]:
