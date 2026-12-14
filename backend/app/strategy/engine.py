@@ -165,9 +165,13 @@ class StrategyDataContext:
     minute_30m_history: pl.DataFrame | None = None
     market: Any | None = None
     cache_key: str | None = None
+    formal_signal: bool = False
+    closing_review: bool = False
     # enriched 数据换代号 (repo.get_matrix_data_generation, 详见 enriched_generation):
     # 装配方填入, 消费方用作共享矩阵缓存的失效指纹 — 数据重建换代号变, 缓存自动失效。
     data_generation: str | None = None
+    # 选股展示用，按频率记录本次输入中最新已结束的 K 线，不改变策略的 as_of。
+    minute_data_at: dict[str, str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1109,8 +1113,12 @@ class StrategyEngine:
 
         scoring = effective_scoring(s.meta.get("scoring"), overrides)
         scoring_directions = effective_scoring_directions(overrides)
+        snapshot = context.current
+        if (context.formal_signal and s.execution_backend == "minute_filter"
+                and s.minute_freq == "30m" and context.daily_history is not None):
+            snapshot = context.daily_history.filter(pl.col("date") == pl.col("date").max())
         current, history = self._materialize_scoring_frames(
-            context.current,
+            snapshot,
             context.history,
             scoring,
         )
@@ -1159,6 +1167,9 @@ class StrategyEngine:
                 minute_inputs["daily"] = context.daily_history
             if s.minute_accepts_as_of:
                 minute_inputs["as_of"] = as_of
+            from app.strategy.minute_policy import signal_window
+            if context.formal_signal:
+                src_history = signal_window(strategy_id, src_history, as_of, context.closing_review)
             df = s.filter_minute_history_fn(src_history, params, **minute_inputs)
             # 基础过滤/展示列 (name/total_shares/change_pct 等) 来自 enriched 快照,
             # 在命中结果上事后联表, 避免把 enriched 列铺到全市场分钟行上。

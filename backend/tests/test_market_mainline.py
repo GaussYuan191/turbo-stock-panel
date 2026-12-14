@@ -5,6 +5,7 @@ from datetime import date
 
 import polars as pl
 
+from app.parquet import ENRICHED_STORAGE_SCHEMA
 from app.services import market_mainline, preferences
 
 
@@ -16,7 +17,10 @@ def _write_enriched(root, rows: list[dict]) -> None:
     for d, day_rows in by_date.items():
         part = enriched / f"date={d.isoformat()}" / "part.parquet"
         part.parent.mkdir(parents=True, exist_ok=True)
-        pl.DataFrame(day_rows).write_parquet(part)
+        pl.DataFrame(day_rows, schema_overrides={
+            "consecutive_limit_ups": ENRICHED_STORAGE_SCHEMA["consecutive_limit_ups"],
+            "amount": ENRICHED_STORAGE_SCHEMA["amount"],
+        }).write_parquet(part)
 
 
 def _fake_repo(tmp_path):
@@ -226,3 +230,40 @@ class TestExcludeST:
         assert x_d1_keep["limit_up_count"] == 4
         assert x_d1_keep["ge2_count"] == 2      # S1=2板, S4=2板
         assert x_d1_keep["leader_symbol"] == "S1.SH"
+
+
+def test_mainline_metrics_all_members_and_overlap(tmp_path, monkeypatch):
+    from app.services.screener import ScreenerService
+
+    day = date(2026, 12, 11)
+    _patch_map(monkeypatch, {"A": ["X", "Y"], "B": ["X"], "C": ["Y"]})
+    frame = pl.DataFrame({
+        "symbol": ["A", "B", "C", "D"], "date": [day] * 4,
+        "change_pct": [0.10, -0.02, 0.0, 0.04], "amount": [10, 20, 30, 40],
+    })
+    monkeypatch.setattr(ScreenerService, "_load_enriched_for_date", lambda *a: frame)
+    metrics = market_mainline.mainline_metrics(_fake_repo(tmp_path), day, "concept", ["X", "Y"])
+    assert round(metrics["X"]["relative_pp"], 6) == 1.0
+    assert metrics["X"]["amount_share"] == 0.3
+    assert metrics["Y"]["amount_share"] == 0.4
+    assert metrics["X"]["valid_returns"] == 2
+    frame = frame.with_columns(pl.lit(0).alias("amount"), pl.lit(None, dtype=pl.Float64).alias("change_pct"))
+    empty = market_mainline.mainline_metrics(_fake_repo(tmp_path), day, "concept", ["X"])
+    assert empty["X"]["amount_share"] is None
+    assert empty["X"]["relative_pp"] is None
+
+
+def test_industry_metrics_deduplicate_and_reject_other_dates(tmp_path, monkeypatch):
+    from app.services.screener import ScreenerService
+
+    day = date(2026, 12, 11)
+    _patch_map(monkeypatch, {"A": ["甲-乙-1", "甲-乙-2"]}, "industry")
+    frame = pl.DataFrame({
+        "symbol": ["A", "B", "C"], "date": [day, day, date(2026, 12, 14)],
+        "change_pct": [0.02, -0.02, 0.12], "amount": [10, 30, 1000],
+    })
+    monkeypatch.setattr(ScreenerService, "_load_enriched_for_date", lambda *a: frame)
+    metrics = market_mainline.mainline_metrics(_fake_repo(tmp_path), day, "industry", ["甲-乙"])
+    assert metrics["甲-乙"]["valid_returns"] == 1
+    assert metrics["甲-乙"]["relative_pp"] == 2
+    assert metrics["甲-乙"]["amount_share"] == 0.25

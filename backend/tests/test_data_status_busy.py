@@ -155,3 +155,14 @@ async def test_status_marks_cold_stats_pending_until_refresh_finishes(
     assert ready["daily"]["trading_days"] == 240
     assert ready["enriched"]["trading_days"] == 240
     assert len(calls) == 2
+
+
+def test_last_successful_pipeline_ignores_newer_failed_run_and_integrity_check(monkeypatch):
+    monkeypatch.setattr(data_api.job_store, "list_recent", lambda **kw: [
+        {"status": "succeeded", "finished_at": "2026-12-12T08:00:00Z", "result": {"integrity_report": {}}},
+        {"status": "failed", "finished_at": "2026-12-11T08:00:00Z", "result": {"daily_days": 1}},
+        {"status": "succeeded", "finished_at": "2026-12-09T08:00:00Z", "result": {"daily_days": 1}},
+    ])
+    runs = data_api._load_last_runs()
+    assert runs["last_pipeline_run"] == "2026-12-11T08:00:00Z"
+    assert runs["last_pipeline_success"] == "2026-12-09T08:00:00Z"

@@ -39,6 +39,7 @@
 
 接口、UI 操作和安装步骤以上面的使用及开发文档为准。以下材料保留设计取舍和当时的验证条件。
 
+- [投研工作台优化开发任务清单（含首轮验收用例）](./research-workbench-backlog.md)
 - [扩展分层设计](./ext-architecture-plan.md) · [开放接口路线图](./open-platform-plan.md)
 - [RT-ResearchFlow 页面迁移计划](./rt-researchflow-migration-plan.md)
 - [因子系统设计](./factor-system-design.md) · [因子平台规划](./factor-platform-plan.md) · [自动策略实验室](./auto-strategy-lab-plan.md) · [稳健优化设计](./robust-optimizer-plan.md)

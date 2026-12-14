@@ -617,7 +617,9 @@ def _next_cron_run(scheduler, job_id: str) -> str | None:
 
 def _load_last_runs() -> dict[str, str | None]:
     """只在后台扫描任务记录, 与表统计一起发布。"""
-    cache: dict[str, str | None] = {"last_instruments_run": None, "last_pipeline_run": None}
+    cache: dict[str, str | None] = {
+        "last_instruments_run": None, "last_pipeline_run": None, "last_pipeline_success": None,
+    }
     for job in job_store.list_recent(limit=50):
         if job["status"] not in ("succeeded", "failed"):
             continue
@@ -626,6 +628,8 @@ def _load_last_runs() -> dict[str, str | None]:
             cache["last_instruments_run"] = job["finished_at"]
         if "daily_days" in result and cache["last_pipeline_run"] is None:
             cache["last_pipeline_run"] = job["finished_at"]
+        if "daily_days" in result and job["status"] == "succeeded" and cache["last_pipeline_success"] is None:
+            cache["last_pipeline_success"] = job["finished_at"]
     return cache
 
 
@@ -659,7 +663,7 @@ async def status(request: Request) -> dict:
     loaders["last_runs"] = _load_last_runs
     snapshot = _status_cache.snapshot(loaders, is_busy=lambda: _data_pipeline_busy(request))
     last_runs = snapshot.pop("last_runs") or {
-        "last_instruments_run": None, "last_pipeline_run": None,
+        "last_instruments_run": None, "last_pipeline_run": None, "last_pipeline_success": None,
     }
     return {
         **snapshot,

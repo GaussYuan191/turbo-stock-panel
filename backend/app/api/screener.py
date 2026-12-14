@@ -96,6 +96,13 @@ def _safe(result_dict: dict) -> dict:
     return result_dict
 
 
+def _minute_metadata(context, engine, sid: str, timeframe: str) -> dict:
+    if timeframe != "1m":
+        return {}
+    freq = getattr(engine.get(sid), "minute_freq", "1m")
+    return {"minute_data_at": getattr(context, "minute_data_at", {}).get(freq)}
+
+
 def _coverage_warnings(
     svc, as_of, *, engine=None, strategy_ids=None, params_map=None, overrides_map=None,
 ) -> list[str]:
@@ -579,14 +586,30 @@ def run_preset(req: PresetRequest, request: Request):
                 )
                 result = engine.run(req.strategy_id, context, pool=req.pool, params=params, overrides=overrides or None)
                 screener_work.assert_current(repo, engine, req.asset_type, identity)
-                return result
+                metadata = _minute_metadata(context, engine, req.strategy_id, req.timeframe)
+                from app.strategy.minute_policy import CONFIRMATIONS
+                if req.timeframe == "1m" and req.strategy_id in CONFIRMATIONS:
+                    bars = context.minute_30m_history
+                    metadata["closing_review"] = None
+                    if bars is not None and not bars.is_empty() and metadata.get("minute_data_at") == f"{as_of} 15:00":
+                        review = engine.run(req.strategy_id, replace(context, closing_review=True),
+                                            pool=req.pool, params=params, overrides=overrides or None)
+                        available = set(bars.filter(bars["datetime"] == bars["datetime"].max())["symbol"])
+                        retained = {r["symbol"] for r in review.rows}
+                        metadata["closing_review"] = {
+                            r["symbol"]: ("缺行情" if r["symbol"] not in available else
+                                          "保留" if r["symbol"] in retained else "未保留")
+                            for r in result.rows
+                        }
+                return result, metadata
 
-        result = copy.deepcopy(screener_work.single_work.run(key, compute, ttl_s=6 if req.ensure else 0))
+        result, metadata = copy.deepcopy(screener_work.single_work.run(key, compute, ttl_s=6 if req.ensure else 0))
     except ValueError as e:
         status_code = 404 if "unknown strategy" in str(e) else 400
         raise HTTPException(status_code=status_code, detail=str(e)) from e
 
     safe_data = _safe(asdict(result))
+    safe_data.update(metadata)
     if req.timeframe == "1d":
         # 数据不足提示随结果返回并写入盘后缓存 (#303); 分钟周期结果不写入盘后缓存
         # (strategy_cache 是日线语义, as_of/updated_at 混入分钟结果会污染页面秒加载路径),
@@ -703,11 +726,11 @@ def get_cached_summary(request: Request, task_id: str | None = None):
         ever_counts[sid] = len(set((ever_rows.get(sid) or {}).keys()) | current_symbols)
 
     # 分钟策略结果不落 strategy_cache (日线语义), 渐进式转后台算完后在这里
-    # 以 handle 快照合入 (仅 as_of 与日线缓存同日的), 前端轮询本端点点亮卡片。
+    # 普通摘要只合入同日结果。显式轮询分钟任务时也返回该任务跨日的独立快照。
     minute_pending: list[str] = []
     identity = screener_work.hard_identity(request.app.state.repo, getattr(request.app.state, "strategy_engine", None), "stock")
     for m in strategy_run_queue.MANAGER.minute_summaries(identity=identity, asset_type="stock"):
-        if m.get("as_of") != cached_as_of:
+        if m.get("as_of") != cached_as_of and not (task_id and m.get("task_id") == task_id):
             continue
         for sid, item in (m.get("results") or {}).items():
             previous = summary.get(sid) or {}
@@ -897,6 +920,7 @@ def _run_all_progressive(
                     )
                     result = single[sid]
                     return {"total": result.total, "as_of": str(as_of),
+                            **_minute_metadata(context, engine, sid, timeframe),
                             "rows": _safe(asdict(result)).get("rows", []),
                             "computed_at": int(time.time() * 1000)}
 
@@ -1088,10 +1112,10 @@ def run_all(request: Request, body: Optional[dict] = None):
                                                  params_map=params_map, overrides_map=overrides_map)
             result = engine.run_all(context, params_map=params_map, overrides_map=overrides_map, strategy_ids=all_ids)
             screener_work.assert_current(repo, engine, asset_type, identity)
-            return result
+            return result, {sid: _minute_metadata(context, engine, sid, timeframe) for sid in result}
 
     try:
-        engine_results = screener_work.full_batch_work.run(
+        engine_results, metadata = screener_work.full_batch_work.run(
             (identity, asset_type, timeframe, str(as_of), tuple(sorted(all_ids)), version), compute,
             ttl_s=6 if body.get("ensure") is True else 0,
         )
@@ -1105,6 +1129,7 @@ def run_all(request: Request, body: Optional[dict] = None):
             "total": result.total,
             "as_of": str(as_of),
             "rows": safe_rows,
+            **metadata[sid],
         }
         if timeframe == "1d":
             w = _coverage_warnings(
@@ -1134,7 +1159,7 @@ def run_all(request: Request, body: Optional[dict] = None):
         return {
             "as_of": str(as_of),
             "results": {
-                sid: {"total": result["total"], "as_of": result["as_of"]}
+                sid: {"total": result["total"], "as_of": result["as_of"], **metadata[sid]}
                 for sid, result in results.items()
             },
             "skipped_unknown": skipped_unknown,

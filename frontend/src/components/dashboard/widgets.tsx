@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { ArrowUpRight, Flame } from 'lucide-react'
 import { api, type MarketSnapshotRow, type OverviewDimensionRankItem, type OverviewMarket, type AlertEvent } from '@/lib/api'
+import { sealRateText } from '@/lib/sealQuality'
 import { fmtBigNum, fmtPct } from '@/lib/format'
 import { dimensionKindForSourceField, type DimensionMembersTarget } from '@/components/DimensionMembersDialog'
 import { cn } from '@/lib/cn'
@@ -159,7 +160,7 @@ export function LadderMini({ limit, onStockClick, activeSymbol }: {
     <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
       <div className="flex items-center justify-between rounded bg-elevated/55 px-2 py-1.5 text-[11px]">
         <span className="text-muted">封板率</span>
-        <span className="font-mono text-accent">{(limit.seal_rate ?? 0).toFixed(0)}%</span>
+        <span className="font-mono text-accent">{sealRateText(limit.seal_rate)}</span>
       </div>
       {tiers.length === 0 && <div className="rounded border border-dashed border-border py-5 text-center text-xs text-muted">暂无 2 板以上</div>}
       {tiers.map(t => (

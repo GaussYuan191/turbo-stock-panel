@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DataRecoveryHint } from '@/components/DataRecoveryHint'
@@ -43,6 +44,8 @@ function formatEventBullet(event: TrendEvent): string {
 }
 
 export default function TrendEvents() {
+  const [params, setParams] = useSearchParams()
+  const day = params.get('date')
   const workbench = useTrendWorkbench()
   const queries = useQueryClient()
   const [showArchive, setShowArchive] = useState(false)
@@ -98,7 +101,7 @@ export default function TrendEvents() {
     const query = search.trim().toLowerCase()
     const filtered = events.filter(
       event =>
-        (!direction || RULE_META[event.rule].kind === direction)
+        (!day || event.date === day) && (!direction || RULE_META[event.rule].kind === direction)
         && (!ruleFilter || event.rule === ruleFilter)
         && (!state || event.state === state)
         && (!heldOnly || event.held)
@@ -117,7 +120,7 @@ export default function TrendEvents() {
       const dateDiff = sortDir === 'asc' ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)
       return dateDiff !== 0 ? dateDiff : a.id.localeCompare(b.id)
     })
-  }, [events, direction, ruleFilter, state, heldOnly, windowDays, recentCutoffs, search, sortKey, sortDir])
+  }, [events, day, direction, ruleFilter, state, heldOnly, windowDays, recentCutoffs, search, sortKey, sortDir])
 
   const groupedBySymbol = useMemo(() => {
     const map = new Map<string, { symbol: string; name?: string | null; held?: boolean; items: TrendEvent[] }>()
@@ -163,6 +166,7 @@ export default function TrendEvents() {
         }
       />
       <TrendNavigation />
+      {day && <button className="text-xs text-accent" onClick={() => setParams({})}>触发日 {day} · 清除日期 ×</button>}
       <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-3 text-sm">
         <label className="flex items-center gap-1.5">
           <input

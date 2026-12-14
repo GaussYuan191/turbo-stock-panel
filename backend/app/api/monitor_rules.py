@@ -324,6 +324,11 @@ def list_rules(request: Request):
                     rule["runtime_warning"] = "绑定的自选分组已删除, 规则已暂停监控, 编辑可重新选择"
         except Exception:  # noqa: BLE001
             pass
+    monitor = getattr(request.app.state, "monitor_engine", None)
+    for rule in rules:
+        status = getattr(monitor, "minute_status", {}).get(rule.get("id"))
+        if status and not rule.get("runtime_warning"):
+            rule["runtime_warning"] = status
     # 按 created_at 倒序
     rules.sort(key=lambda r: r.get("created_at", ""), reverse=True)
     return {"rules": rules}
@@ -356,8 +361,8 @@ def save_rule(req: RuleModel, request: Request):
                 strategy,
                 StrategyDataContext(
                     asset_type=str(rule.get("asset_type") or "stock"),
-                    timeframe="1d",
-                    as_of=date.today(),
+                    timeframe="1m" if getattr(strategy, "minute_freq", None) == "30m" else "1d",
+                    as_of=cn_now().date(),
                 ),
             )
         except ValueError as e:

@@ -59,6 +59,7 @@ from app.backtest.minute_trigger import (
     unsupported_minute_exit_signals,
 )
 from app.backtest.price_basis import BacktestPriceBasis, BackwardAdjustment
+from app.backtest.signal_followup import matrix_candidates, record_followup
 from app.config import settings
 from app.factors.registry import RAW_CLOSE_FACTORS, factor_dependencies
 from app.indicators.pipeline import (
@@ -1395,6 +1396,8 @@ class StrategyBacktestService:
         result_policy = result_policy or BacktestResultPolicy()
         # 因子归因快照容器: 日线路径在 _apply_score 里填充, 其余路径保持空
         factor_snapshot: dict = {}
+        track = evidence is not None and config.price_basis == "qfq" and config.asset_type == "stock"
+        candidates = []
         basis_options = {"price_basis": config.price_basis} if config.price_basis == "hfq" else {}
 
         def _err(msg: str) -> StrategyBacktestResult:
@@ -1900,6 +1903,8 @@ class StrategyBacktestService:
                 minute_exit_trigger=matcher_config.exit_fill == "signal_next_minute",
             )
             timing_ms["matrix_build"] = round((time.perf_counter() - t_matrix) * 1000, 1)
+            if track:
+                candidates = matrix_candidates(sim_market_data, sim_signal_matrix)
             del sim_market_data, sim_signal_matrix
         elif s.execution_backend == "matrix_native":
             if s.matrix_strategy is None:
@@ -2057,6 +2062,8 @@ class StrategyBacktestService:
                 minute_exit_trigger=matcher_config.exit_fill == "signal_next_minute",
             )
             timing_ms["matrix_build"] = round((time.perf_counter() - t_matrix) * 1000, 1)
+            if track:
+                candidates = matrix_candidates(sim_market_data, sim_signal_matrix)
             del sim_market_data, sim_signal_matrix
         else:
             if panel is None or formal_range is None:
@@ -2131,6 +2138,9 @@ class StrategyBacktestService:
             panel_rows = int(sim_panel.height)
             panel_columns = int(sim_panel.width)
             raw_candidates = int(sim_entry_mask.sum())
+            if track:
+                candidates = [(symbol, day, "", None) for symbol, day in
+                              sim_panel.select("symbol", "date").filter(sim_entry_mask).iter_rows()]
             strategy_matches = int(formal_candidate_mask.sum())
             selection_stats = {
                 "strategy_matches": strategy_matches,
@@ -2183,7 +2193,11 @@ class StrategyBacktestService:
                     minute_exit_trigger=matcher_config.exit_fill == "signal_next_minute",
                 )
             timing_ms["matrix_build"] = round((time.perf_counter() - t_matrix) * 1000, 1)
-            del panel, sim_panel, sim_entry_mask, sim_exit_mask
+            if track and panel is not None:
+                panel = panel.select([c for c in ("date", "symbol", "amount", "industry") if c in panel.columns])
+            else:
+                panel = None
+            del sim_panel, sim_entry_mask, sim_exit_mask
 
         if dynamic:
             try:
@@ -2291,6 +2305,10 @@ class StrategyBacktestService:
         } if result_policy.include_strategy_info else {}
 
         selected_stats = result_policy.select_stats(result.stats)
+
+        if track:
+            record_followup(evidence, market_matrix, candidates,
+                            [self._trade_to_dict(t) for t in result.trades], benchmark_curve, run_id, panel)
 
         # 因子归因 (fail-open): 快照与成交按信号日关联, 失败只记日志不影响结果
         factor_attribution = None
@@ -2405,6 +2423,7 @@ class StrategyBacktestService:
         try:
             replay = replayer.replay(
                 s,
+                formal_signal=True,
                 panel=panel,
                 start=config.start,
                 end=config.end,
@@ -2427,6 +2446,11 @@ class StrategyBacktestService:
                 elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
             )
         if not replay.hits:
+            if evidence is not None and config.price_basis == "qfq" and replay.candidates:
+                rejected_panel = panel.filter(pl.col("date").is_between(config.start, sim_end))
+                if not rejected_panel.is_empty():
+                    record_followup(evidence, build_market_data_matrix(rejected_panel), replay.candidates,
+                                    [], self._build_benchmark_curve(config.start, config.end), run_id, panel)
             hints = []
             if replay.skipped_days:
                 hints.append(f"{len(replay.skipped_days)} 个交易日未回放")
@@ -2616,6 +2640,9 @@ class StrategyBacktestService:
             trigger = trigger_times.get(key)
             if trigger:
                 trade["entry_date"] = f"{entry_text[:10]} {trigger}"
+
+        if evidence is not None and config.price_basis == "qfq":
+            record_followup(evidence, market_matrix, replay.candidates, trades, benchmark_curve, run_id, panel)
 
         selected_stats = result_policy.select_stats(result.stats)
         elapsed = (time.perf_counter() - t0) * 1000

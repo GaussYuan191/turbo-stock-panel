@@ -9,9 +9,9 @@
 
 /** 日K修正后的直接消费查询; SSE 与数据页共用, 不扩散到分钟和财务数据。 */
 export const DAILY_DATA_QUERY_PREFIXES = new Set([
-  'screener-cached', 'screener-kline-batch', 'market-snapshot', 'overview-market',
+  'screener-cached', 'screener-prepare', 'screener-kline-batch', 'market-snapshot', 'overview-market',
   'index-quotes', 'index-daily', 'watchlist-enriched', 'kline-batch', 'kline', 'kline-period', 'kline-latest', 'stock-levels',
-  'data-status',
+  'data-status', 'research-score',
   'regime-history', 'regime-latest', 'regime-states', 'regime-coverage', 'regime-phases', 'regime-mainline',
   'research-observation-trends', 'research-trend-workbench', 'limit-ladder',
   'research-market-session', 'research-industry-members', 'research-closing-session', 'research-first-yin',
@@ -26,7 +26,7 @@ export const MINUTE_DATA_QUERY_PREFIXES = new Set([
 
 /** 扩展数据写入后的结构、序列和列表消费方。日K仅刷新携带扩展列的查询。 */
 export const EXT_DATA_QUERY_PREFIXES = new Set([
-  'ext-data', 'ext-data-rows', 'ext-data-schema-all', 'ext-schema-all', 'ext-series',
+  'research-score', 'regime-mainline', 'ext-data', 'ext-data-rows', 'ext-data-schema-all', 'ext-schema-all', 'ext-series',
   'watchlist-enriched', 'screener-cached', 'dimension-members', 'dimension-intraday',
   'table-schema', 'custom-signals-options',
   'research-market-session', 'research-industry-members',
@@ -89,6 +89,7 @@ export const QK = {
   trendWorkbench:       ['research-trend-workbench'] as const,
   observationLabels:    ['research-observation-labels'] as const,
   trendEventArchive:    ['research-trend-event-archive'] as const,
+  portfolioLimits: ['portfolio-limits'] as const,
   portfolioQuotes:      (symbols: string[]) => ['research-portfolio-quotes', symbols] as const,
   portfolioAccounts:    ['research-portfolio-accounts'] as const,
   portfolioPnlHistory:  (days = 30) => ['research-portfolio-pnl-history', days] as const,
@@ -197,6 +198,7 @@ export const QK = {
   klineLatest:          (symbol: string) => ['kline-latest', symbol] as const,
   klinePeriod:          (symbol: string, period: string, end: string, start?: string) =>
                            ['kline-period', symbol, period, end, start ?? ''] as const,
+  researchScore: (symbol: string, flow: string) => ['research-score', symbol, flow] as const,
   stockLevels:          (symbol: string, days?: number) => ['stock-levels', symbol, days ?? 120] as const,
   stockResearch:        (symbol: string, section: string) => ['stock-research', symbol, section] as const,
   eventCalendars:       ['event-calendar'] as const,
@@ -265,6 +267,8 @@ export const QK = {
   regimeStates:         (days: number, end?: string) => end ? ['regime-states', days, end] as const : ['regime-states', days] as const,
   regimeCoverage:       ['regime-coverage'] as const,
   regimePhases:         (start?: string, end?: string) => ['regime-phases', start ?? '', end ?? ''] as const,
+  regimeMainlineMetrics: (kind: string, date: string, members: string[]) =>
+    ['regime-mainline', kind, 'metrics', date, members] as const,
   regimeMainline:       (kind: string, start?: string, end?: string) => ['regime-mainline', kind, start ?? '', end ?? ''] as const,
   // 板块切换 (盘中轮动, 全量分钟聚合) — 30s 前端轮询刷新; seriesKey = 自定义展示板块清单,
   // filterKey = 自动活跃榜行数与排除名单 (会改变结果的参数必须进查询键)

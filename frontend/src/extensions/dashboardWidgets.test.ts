@@ -59,3 +59,16 @@ it('uses the saved market dashboard geometry as the initial and reset layout', a
   expect(normalizeDashboardLayout({ v: 1, items: layout })).toEqual(layout)
   expect(registry.listWidgetDefs().map(def => def.label)).not.toContain('指数行情')
 })
+
+it('情绪周期组件可选且不改写已有布局', async () => {
+  vi.resetModules()
+  const registry = await import('./registry')
+  await registry.loadFrontendExtensions({ phase: () => import('@/custom/market-regime/extension') })
+  registry.finalizeFrontendExtensions(new Set())
+  expect(registry.getFrontendExtensionLoadErrors()).toEqual([])
+  const [widget] = registry.getFrontendDashboardWidgets()
+  expect(widget.label).toBe('情绪周期')
+  const dashboard = await import('@/components/dashboard/registry')
+  expect(dashboard.widgetDef(widget.id)?.label).toBe('情绪周期')
+  expect(dashboard.getDefaultDashboardLayout().some(item => item.t === widget.id)).toBe(false)
+})

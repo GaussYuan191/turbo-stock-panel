@@ -90,7 +90,7 @@ def _patch_scheduled_review(monkeypatch, pushed: list, archived: list):
     from app.jobs import daily_pipeline
 
     async def _fake_stream(*a, **k):
-        return "正文", {"as_of": "2026-07-18", "emotion_label": "中性"}
+        return "正文", {"as_of": "2026-07-18", "emotion_label": "中性", "seal_quality": "uncorrected"}
 
     monkeypatch.setattr("app.secrets_store.get_ai_key", lambda: "sk-test")
     monkeypatch.setattr(daily_pipeline, "_stream_review_with_retry", _fake_stream)
@@ -117,6 +117,7 @@ def test_scheduled_review_manual_archives_without_push(monkeypatch):
 
     # manual 模式: 归档发生, 但不外发
     assert len(archived) == 1
+    assert archived[0]["seal_quality"] == "uncorrected"
     assert pushed == []
 
 
@@ -132,4 +133,4 @@ def test_scheduled_review_auto_pushes(monkeypatch):
 
     # auto 模式: 归档并外发
     assert len(archived) == 1
-    assert pushed == [{"as_of": "2026-07-18", "emotion_label": "中性"}]
+    assert pushed == [{"as_of": "2026-07-18", "emotion_label": "中性", "seal_quality": "uncorrected"}]

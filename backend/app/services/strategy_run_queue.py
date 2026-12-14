@@ -286,6 +286,7 @@ class StrategyRunManager:
                 continue
             snap = h.snapshot()
             out.append({
+                "task_id": h.id,
                 "as_of": h.key[2] if len(h.key) > 2 else None,
                 "results": {
                     sid: {
@@ -293,6 +294,7 @@ class StrategyRunManager:
                         "as_of": payload.get("as_of"),
                         "computed_at": payload.get("computed_at"),
                         "available_at": payload.get("available_at"),
+                        **({"minute_data_at": payload["minute_data_at"]} if "minute_data_at" in payload else {}),
                     }
                     for sid, payload in snap["results"].items()
                 },

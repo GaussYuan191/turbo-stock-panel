@@ -137,3 +137,18 @@ def test_recompute_incremental_fills_missing_dates_and_invalidates_cache(tmp_pat
 
         after = client.get("/api/regime/history").json()
         assert [r["date"] for r in after["rows"]] == ["2026-11-26", "2026-11-27"]
+
+
+def test_mainline_metrics_scope(tmp_path, monkeypatch):
+    from app.services import market_mainline
+
+    with TestClient(_make_app(tmp_path)) as client:
+        url = "/api/regime/mainline/metrics?as_of=2026-12-11"
+        assert client.get(url + "&kind=bad").status_code == 422
+        assert client.get(url).json()["items"] == {}
+        monkeypatch.setattr(market_mainline, "mainline_metrics", lambda repo, day, kind, members: {
+            members[0]: {"relative_pp": -1, "amount_share": 0.03, "valid_returns": 3},
+        })
+        resp = client.get(url + "&member=甲")
+        assert resp.json()["as_of"] == "2026-12-11"
+        assert resp.json()["items"]["甲"]["relative_pp"] == -1

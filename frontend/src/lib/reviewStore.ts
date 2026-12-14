@@ -10,11 +10,13 @@
  *  - AbortController 存模块级 ref,组件卸载不中断流
  *  - 订阅者列表(notify 机制),Review mount 时订阅、unmount 时退订
  */
-import { api, friendlyStreamError, type ReviewSlot } from '@/lib/api'
+import { api, friendlyStreamError, type ReviewSlot, type SealQuality } from '@/lib/api'
 
 export type ReviewPhase = 'idle' | 'loading' | 'streaming' | 'done' | 'error'
 
 export interface ReviewMeta {
+  seal_quality?: SealQuality | null
+  benchmark_at?: number | null
   as_of?: string
   slot?: ReviewSlot
   slot_label?: string

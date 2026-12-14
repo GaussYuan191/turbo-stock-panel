@@ -5,7 +5,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type RegimeRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Suspense } from 'react'
+import extension from './extension'
+import BoardLeaders from '../research-flow/BoardLeaders'
 import { Regime } from './Page'
+import PhaseWidget from './PhaseWidget'
+import { persistence, phaseWindow } from './historyMetrics'
+import type { MainlineRow } from '@/lib/api'
 
 const fixtures = vi.hoisted(() => ({
   charts: [] as { dom: HTMLElement; option: any; disposed: boolean; resize: ReturnType<typeof vi.fn>; setOption: ReturnType<typeof vi.fn> }[],
@@ -60,6 +67,8 @@ beforeEach(() => {
   vi.spyOn(api, 'regimeStates').mockResolvedValue({ days: 5, distribution: [
     { state: 'strong', label: '强势', count: 2, pct: 40 }, { state: 'weak', label: '弱势', count: 3, pct: 60 },
   ] })
+  vi.spyOn(api, 'regimeMainlineMetrics').mockResolvedValue({ as_of: '2026-10-30', kind: 'concept',
+    items: { 甲: { relative_pp: -1.5, amount_share: .023, valid_returns: 4 } } })
   vi.spyOn(api, 'regimePhases').mockResolvedValue({ segments: [], total: 0 })
   vi.spyOn(api, 'regimeMainline').mockResolvedValue({ rows: [], leaders: [], membership_note: '', filter: { min_members: 4, max_members: 600, blacklist: [], exclude_st: true } })
   host = document.createElement('div')
@@ -78,7 +87,7 @@ afterEach(async () => {
 
 async function settle() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) }) }
 async function render() {
-  await act(async () => root.render(<QueryClientProvider client={client}><Regime /></QueryClientProvider>))
+  await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}><Regime /></QueryClientProvider></MemoryRouter>))
   await settle()
 }
 async function click(text: string) {
@@ -231,4 +240,89 @@ it('检测到市场环境落后于最新日线时自动触发一次增量补算'
   const recompute = vi.spyOn(api, 'regimeRecompute').mockResolvedValue({ ok: true, computed: 2 })
   await render()
   expect(recompute).toHaveBeenCalledExactlyOnceWith(undefined, undefined, true)
+})
+
+it('看板限制在截止日之前，短历史与缺少晋级率保留未知', async () => {
+  vi.mocked(api.regimeHistory).mockResolvedValue({ rows: rows.map(r => ({ ...r, promo_rate: null })), total: 5 })
+  await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
+    <PhaseWidget asOf="2026-10-28" />
+  </QueryClientProvider></MemoryRouter>))
+  await settle()
+  expect(api.regimeHistory).toHaveBeenCalledWith(undefined, '2026-10-28', 250)
+  expect(host.textContent).toContain('至少 3 天')
+  expect(host.textContent).toContain('75%')
+  expect(host.textContent).not.toContain('2026-10-30')
+  expect(host.querySelectorAll('a[href^="/regime?phaseDate="]')).toHaveLength(3)
+  expect(host.querySelectorAll('nav a')).toHaveLength(5)
+  expect(host.querySelector('a[href^="/research/trend-events?date="]')).toBeTruthy()
+  expect(host.querySelector('a[href="/regime?phaseDate=2026-10-28"]')).toBeTruthy()
+  expect(host.textContent).toContain('晋级率—')
+})
+
+it('阶段天数跨越 20 日窗口，切换后重新计数', () => {
+  const series = Array.from({ length: 24 }, (_, i) => ({ ...rows[0], date: String(i), phase: i === 0 ? 'ice' as const : 'repair' as const }))
+  const days = phaseWindow(series)
+  expect(days).toHaveLength(20)
+  expect(days.at(-1)).toMatchObject({ streak: 23, lowerBound: false })
+})
+
+it('前十缺榜、掉榜、龙头变化及回看截断', () => {
+  const entry = (i: number, member: string, leader: string) => ({
+    member, date: rows[i].date, leader_symbol: leader, rank: 1, rungs_filled: i,
+  } as MainlineRow)
+  const series = [entry(0, '甲', 'A'), entry(1, '乙', 'B'), entry(3, '甲', 'C'), entry(4, '甲', 'D')]
+  const [last] = persistence(rows, series, rows[4].date)
+  expect(last).toMatchObject({ streak: 2, lowerBound: true, previous: { leader_symbol: 'C' } })
+  expect(last.windows).toEqual(['2/2', '3/4', '3/4'])
+  expect(persistence(rows, series, rows[2].date)).toEqual([])
+  expect(persistence(rows, series, rows[1].date)[0]).toMatchObject({ streak: 1, lowerBound: false, previous: undefined })
+})
+
+it('历史页请求止于选定日期，展示连续上榜、换龙头与成分说明', async () => {
+  const result = await api.regimeMainline()
+  vi.mocked(api.regimeMainline).mockResolvedValue({ ...result, membership_note: '当前成分回看存在偏差',
+    rows: rows.map((r, i) => ({ date: r.date, rank: 1, member: '甲', leader_symbol: i === 4 ? 'B' : 'A', rungs_filled: i } as MainlineRow)) })
+  await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
+    <Regime phaseDate="2026-10-30" />
+  </QueryClientProvider></MemoryRouter>))
+  await settle()
+  await settle()
+  expect(api.regimeHistory).toHaveBeenCalledWith(undefined, '2026-10-30', 250)
+  expect(panel().textContent).toContain('当前成分回看存在偏差')
+  const table = panel().querySelector('[aria-label="主线持续性"]')
+  await settle()
+  expect(api.regimeMainlineMetrics).toHaveBeenCalledWith('concept', '2026-10-30', ['甲'])
+  expect(table?.textContent).toContain('-1.50 个百分点')
+  expect(table?.textContent).toContain('2.30%')
+  expect(table?.textContent).toContain('A →B')
+  expect(table?.textContent).toContain('3 → 4')
+  expect(table?.querySelector('a')?.getAttribute('href')).toBe('/research/board-leaders?date=2026-10-30')
+})
+
+it('看板日期链接通过实际扩展路由联动当日连板龙头', async () => {
+  const Page = extension.routes![0].component
+  const day = rows[4].date
+  const ladder = vi.spyOn(api, 'limitLadder').mockRejectedValue(new Error('offline'))
+  await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
+    <Suspense fallback={null}><Routes>
+      <Route path="/" element={<PhaseWidget asOf={day} />} />
+      <Route path="/regime" element={<Page />} />
+      <Route path="/research/board-leaders" element={<BoardLeaders />} />
+    </Routes></Suspense>
+  </QueryClientProvider></MemoryRouter>))
+  await settle()
+  const follow = async (url: string) => {
+    const link = host.querySelector<HTMLAnchorElement>(`a[href="${url}"]`)
+    expect(link).toBeTruthy()
+    await act(async () => link!.click())
+    await settle()
+    await settle()
+  }
+  await follow('/regime?phaseDate=' + day)
+  expect(panel().id).toBe('regime-panel-phase')
+  expect(api.regimeStates).toHaveBeenCalledWith(250, day)
+  expect(panel().textContent).toContain('当日没有可用榜单')
+  await follow('/research/board-leaders?date=' + day)
+  expect(ladder).toHaveBeenCalledWith(day, undefined, 'up')
+  expect(host.textContent).toContain('梯队读取失败')
 })

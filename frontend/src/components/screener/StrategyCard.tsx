@@ -93,6 +93,7 @@ interface StrategyCardProps {
   onToggleMonitor?: () => void
   /** 周期徽章 (如 '分钟'); 日线策略不传 */
   timeframeBadge?: string
+  dataTime?: string
   /** 后台计算中 (渐进式 run_all): 数字未出时显示脉冲占位 */
   computing?: boolean
   /** 等待运行 (自动计算关闭/失败时的分钟策略): 数字未出时显示「待计算」点击引导 */
@@ -102,7 +103,7 @@ interface StrategyCardProps {
 export function StrategyCard({
   name, description, source, active, count, expiredCount,
   loading, cardSize,
-  onRun, disabled, onSettings, monitored, onToggleMonitor, timeframeBadge, computing, awaitRun,
+  onRun, disabled, onSettings, monitored, onToggleMonitor, timeframeBadge, dataTime, computing, awaitRun,
 }: StrategyCardProps) {
   const cs = CARD_STYLES[cardSize]
   const activeCls = active
@@ -122,7 +123,7 @@ export function StrategyCard({
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.12, ease: [0.16, 1, 0.3, 1] }}
-      className={`${cs.card} border transition-all duration-150 text-left group ${activeCls}`}
+      className={`${cs.card} max-w-full max-sm:flex-wrap border transition-all duration-150 text-left group ${activeCls}`}
     >
       {cardSize === 'large' ? (
         <>
@@ -215,6 +216,7 @@ export function StrategyCard({
           </button>
         </>
       )}
+      {dataTime && <span className="shrink-0 text-[10px] tabular-nums text-muted" title={dataTime}>{dataTime}</span>}
       <div className={cardSize === 'mini' ? 'flex shrink-0 items-center gap-0.5' : 'absolute right-1.5 top-1.5 flex items-center gap-0.5'}>
         {onToggleMonitor && <button onClick={event => { event.stopPropagation(); onToggleMonitor() }}
           className="relative rounded p-0.5 transition-colors hover:bg-elevated" title={monitored ? '取消策略监控' : '开启策略监控'}>

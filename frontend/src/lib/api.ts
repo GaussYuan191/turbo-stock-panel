@@ -430,6 +430,17 @@ export interface Quote {
   [key: string]: any
 }
 
+export interface PortfolioWeights {
+  stocks: Record<string, number>
+  industries: Record<string, number>
+  missing: string[]
+  carried: string[]
+}
+export interface PortfolioLimits {
+  rules: Record<string, { limit: number; active: string[] }>
+  events: { account: string; symbol: string; at: string; limit: number; ratio: number; over: boolean }[]
+}
+
 export interface WatchlistQuote {
   symbol: string
   name: string | null
@@ -575,6 +586,8 @@ export interface StrategyLoadError {
 }
 
 export interface ScreenerResult {
+  closing_review?: Record<string, string> | null
+  minute_data_at?: string | null
   as_of: string
   strategy: string | null
   rows: any[]
@@ -583,6 +596,7 @@ export interface ScreenerResult {
 }
 
 export interface ScreenerResultSummary {
+  minute_data_at?: string | null
   total: number
   as_of: string
   /** 渐进式 run_all 写入的计算时间戳 (Unix ms); 监控实时叠加等来源无此字段 */
@@ -1008,7 +1022,15 @@ export interface ReviewContextPayload {
   generated_at: string
 }
 
+export type SealQuality = 'corrected' | 'uncorrected' | 'missing' | 'unknown'
+
 export interface AiReviewReport {
+  forecasts?: {
+    direction: string | null; text: string; base: string; horizon: number; created: string; rule: string; phase?: string
+    cutoff?: string; benchmark_at?: number | null; quality?: string; condition?: string
+    versions: { at: string; result: { state: string; end?: string; reason?: string; start_price?: number; end_price?: number } }[]
+  }[]
+  seal_quality?: SealQuality | null
   id: string
   as_of: string
   slot?: ReviewSlot
@@ -2519,7 +2541,22 @@ export interface BacktestEvidenceCheck {
   }[]
 }
 
+export interface SignalFollowup {
+  groups?: {dimension: 'phase'|'industry'|'liquidity'|'version'; label: string; count: number; filled: number; gain: number|null; excess: number|null; mae: number|null; gain_n: number; excess_n: number}[]
+  error?: string
+  count: number
+  filled: number
+  coverage: number[]
+  archive?: string
+  rows: {
+    phase?: string; industry?: string; liquidity?: string; version?: string; review?: string; next_trade?: string | null
+    date: string; time: string; symbol: string; gap: number | null; fill: string; net: number | null
+    periods: { state: string; gain?: number; excess?: number | null; mae?: number }[]
+  }[]
+}
+
 export interface BacktestEvidence {
+  outputs?: { signal_followup?: SignalFollowup }
   schema_version: number
   run_id: string
   created_at: string
@@ -4545,8 +4582,11 @@ export const api = {
   ),
   researchObservationTrends: () =>
     request<{ items: Record<string, ObservationTrend> }>('/api/custom/research-flow/observation-trends'),
+  portfolioLimits: () => request<PortfolioLimits>('/api/custom/research-flow/portfolio-limits'),
+  setPortfolioLimit: (body: { account: string; limit: number | null }) =>
+    request<PortfolioLimits>('/api/custom/research-flow/portfolio-limits', { method: 'PUT', body: JSON.stringify(body) }),
   researchPortfolioQuotes: () =>
-    request<{ quotes: WatchlistQuote[] }>('/api/custom/research-flow/portfolio-quotes', { quiet: true }),
+    request<{ quotes: WatchlistQuote[]; weights?: Record<string, PortfolioWeights> }>('/api/custom/research-flow/portfolio-quotes', { quiet: true }),
   researchPortfolioAccounts: () =>
     request<{ accounts: PortfolioAccount[] }>('/api/custom/research-flow/portfolio-accounts'),
   saveResearchPortfolioAccount: (body: { name: string; note?: string; color?: string }) =>
@@ -4735,6 +4775,14 @@ export const api = {
     if (start) params.set('start', start)
     if (end) params.set('end', end)
     return request<MainlineResult>(`/api/regime/mainline?${params.toString()}`)
+  },
+  regimeMainlineMetrics: (kind: 'concept' | 'industry', date: string, members: string[]) => {
+    const params = new URLSearchParams({ kind, as_of: date })
+    for (const member of members) params.append('member', member)
+    return request<{
+      as_of: string; kind: string
+      items: Record<string, { relative_pp: number | null; amount_share: number | null; valid_returns: number }>
+    }>(`/api/regime/mainline/metrics?${params}`)
   },
   regimeMainlineRecompute: () =>
     request<{ ok: boolean; rows: number }>('/api/regime/mainline/recompute', { method: 'POST' }),
@@ -5598,6 +5646,10 @@ export const api = {
   },
 
   // ===== 个股分析 =====
+  researchScore: (symbol: string, flow: string) => request<{
+    symbol: string; version: string; date: string | null; total: number | null
+    items: { name: string; weight: number; score: number | null; contribution: number | null; evidence: string; invalid: string }[]
+  }>(`/api/stock-analysis/research-score?${new URLSearchParams({ symbol, flow })}`),
   stockAnalysisLevels: (symbol: string, days = 120) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
 
@@ -5682,6 +5734,7 @@ export const api = {
 
   reviewReportsList: () =>
     request<{ reports: AiReviewReport[] }>('/api/market-recap/reports'),
+  verifyReviews: () => request<{ updated: boolean }>('/api/market-recap/verify', { method: 'POST' }),
 
   /** 龙虎榜三榜 (fuyao 专有; 历史日按服务端缓存, 当日未发布自动回退上一期) */
   dragonTiger: (date?: string) =>
@@ -5698,6 +5751,8 @@ export const api = {
   reviewReportSave: (r: {
     as_of: string; slot?: ReviewSlot; focus?: string; content: string
     summary?: string; emotion_score?: number | null; emotion_label?: string
+    seal_quality?: SealQuality | null
+    benchmark_at?: number | null
     push?: boolean
   }) =>
     request<{ ok: boolean; report: AiReviewReport }>('/api/market-recap/reports', {
@@ -5727,6 +5782,7 @@ export const api = {
     emotion_score?: number
     emotion_label?: string
     summary?: string
+    seal_quality?: SealQuality
     global_count?: number
     news_count?: number
     watchlist_count?: number
@@ -6565,6 +6621,7 @@ export interface DataStatus {
   next_pipeline_run: string | null
   next_instruments_run: string | null
   last_pipeline_run: string | null
+  last_pipeline_success?: string | null
   last_instruments_run: string | null
   checked_at: string
   /** 后台刷新或预热/同步/修复期间统计暂不可用或仅为旧缓存, 空值不代表无数据。 */

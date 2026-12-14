@@ -124,6 +124,55 @@ def _industry_member(member: str, kind: str) -> str:
     return "-".join(member.split("-")[:_INDUSTRY_LEVEL])
 
 
+def mainline_metrics(repo, as_of: date, kind: str, members: list[str]) -> dict:
+    """按当日全部股票计算基准，按板块去重；涨停筛选只决定展示的板块。"""
+    from app.services.screener import ScreenerService
+
+    if not members:
+        return {}
+    mapping, _ = _load_concept_map_df(repo, kind)
+    if mapping.is_empty():
+        return {}
+    name = pl.col(kind)
+    if kind == "industry":
+        name = name.str.split("-").list.head(_INDUSTRY_LEVEL).list.join("-")
+    mapping = (
+        mapping.select("_sym_up", name.alias("member"))
+        .filter(pl.col("member").is_in(members))
+        .unique()
+    )
+    if mapping.is_empty():
+        return {}
+    raw = ScreenerService(repo)._load_enriched_for_date(as_of)
+    if raw.is_empty() or not {"date", "symbol", "amount", "change_pct"}.issubset(raw.columns):
+        return {}
+    market = (
+        raw.filter((pl.col("date") == as_of) & pl.col("symbol").is_not_null())
+        .select(
+            pl.col("symbol").str.to_uppercase().alias("_sym_up"),
+            pl.when(pl.col("change_pct").is_finite()).then(pl.col("change_pct")).alias("ret"),
+            pl.when(pl.col("amount").is_finite() & (pl.col("amount") >= 0)).then(pl.col("amount")).alias("amt"),
+        )
+        .unique("_sym_up")
+    )
+    if market.is_empty():
+        return {}
+    benchmark = market["ret"].mean()
+    total = market["amt"].sum() if not market["amt"].null_count() else None
+    grouped = mapping.join(market, on="_sym_up").group_by("member").agg(
+        pl.col("ret").mean(), pl.col("ret").count().alias("valid_returns"), pl.col("amt").sum(),
+    )
+    return {
+        row["member"]: {
+            "relative_pp": (row["ret"] - benchmark) * 100
+            if row["ret"] is not None and benchmark is not None else None,
+            "amount_share": row["amt"] / total if total else None,
+            "valid_returns": row["valid_returns"],
+        }
+        for row in grouped.to_dicts()
+    }
+
+
 def compute_mainline_range(repo, data_dir: Path, start: date, end: date,
                            kind: str = "concept",
                            filter_cfg: dict | None = None,

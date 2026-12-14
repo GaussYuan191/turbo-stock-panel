@@ -28,6 +28,7 @@ import {
   type ReviewContextPayload,
 } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { sealQuality, sealRateText, SEAL_LABELS } from '@/lib/sealQuality'
 import { cn } from '@/lib/cn'
 import { fmtPct, fmtVolume, priceColorClass } from '@/lib/format'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
@@ -130,7 +131,6 @@ export function ReviewPage() {
     queryKey: QK.overviewMarket(asOf),
     queryFn: () => api.overviewMarket(asOf),
     staleTime: 5_000,
-    placeholderData: (prev) => prev,
   })
 
   // 多时段复盘上下文(外围市场 / 实时快讯 / 自选联动 / 推荐时段)
@@ -147,7 +147,9 @@ export function ReviewPage() {
       return data
     },
     staleTime: 30_000,
-    placeholderData: (prev) => prev,
+    // 自动推荐时段切换只复用同日、同分组且已经是该时段的素材。
+    placeholderData: (prev, query) => query?.queryKey[1] === (asOf ?? 'latest')
+      && query?.queryKey[3] === (watchlistGroupId ?? '') && prev?.slot === selectedSlot ? prev : undefined,
   })
 
   useEffect(() => {
@@ -288,6 +290,8 @@ export function ReviewPage() {
         focus,
         content: fullContent,
         summary: doneMeta?.summary,
+        seal_quality: doneMeta?.seal_quality,
+        benchmark_at: doneMeta?.benchmark_at,
         emotion_score: doneMeta?.emotion_score ?? null,
         emotion_label: doneMeta?.emotion_label ?? '',
       })
@@ -376,7 +380,7 @@ export function ReviewPage() {
     }
   }, [isGenerating, activeDate, reports])
 
-  const displayDate = viewing?.as_of ?? meta?.as_of ?? marketQuery.data?.as_of ?? asOf ?? '最新'
+  const displayDate = viewing?.as_of ?? marketQuery.data?.as_of ?? asOf ?? '时间未知'
   // 龙虎榜跟随复盘目标日 (历史复盘联动当期榜单); 非 ISO 日期(如"最新")取最近一期
   const dtDate = /^\d{4}-\d{2}-\d{2}$/.test(displayDate ?? '') ? displayDate : undefined
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
@@ -388,13 +392,15 @@ export function ReviewPage() {
     <>
       <PageHeader
         title="AI 复盘"
+        className="max-md:pl-16 max-lg:flex-wrap max-lg:gap-2"
         titleExtra={<Sparkles className="h-4 w-4 text-accent" />}
-        subtitle={`${displayDate} · ${activeSlotDef.label}${data?.emotion ? ` · 情绪 ${data.emotion.label}` : ''}`}
+        subtitle={`${asOf || viewing ? '历史回看 · ' : ''}${displayDate} · ${activeSlotDef.label}${viewing ? '' : data?.emotion ? ` · 情绪 ${data.emotion.label}` : ''}`}
         right={
           <div className="flex flex-wrap items-center gap-1.5">
             <DatePicker
               value={asOf ?? marketQuery.data?.as_of ?? ''}
               onChange={(v) => {
+                if (!isReviewGenerating()) resetReview()
                 setAsOf(v || undefined)
                 setViewing(null)
               }}
@@ -405,7 +411,7 @@ export function ReviewPage() {
             {asOf && (
               <button
                 type="button"
-                onClick={() => { setAsOf(undefined); setViewing(null) }}
+                onClick={() => { if (!isReviewGenerating()) resetReview(); setAsOf(undefined); setViewing(null) }}
                 className="rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground"
                 title="回到最新交易日"
               >
@@ -534,6 +540,7 @@ export function ReviewPage() {
                 )}
               </div>
 
+              <ForecastReview reports={reports} refresh={() => void historyQuery.refetch()} />
               {/* ===== 报告 + 历史 双栏(报告为主体)===== */}
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_18rem]">
                 <ReportPanel
@@ -974,7 +981,8 @@ function MarketSummaryBar({ data }: { data: OverviewMarket }) {
   const indices = (data.indices ?? []).slice(0, 4)
 
   return (
-    <div className="flex flex-nowrap items-center gap-x-5 overflow-x-auto rounded-card border border-border bg-surface/80 px-4 py-2.5 [&>*]:shrink-0">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-card border border-border bg-surface/80 px-4 py-2.5 [&>*]:shrink-0">
+      <span className="text-[11px] text-secondary">行情 {data.as_of ?? '时间未知'}</span>
       {/* 情绪分(带色徽章)—— 复盘的核心定调 */}
       <div className="flex items-center gap-2">
         <span
@@ -992,7 +1000,7 @@ function MarketSummaryBar({ data }: { data: OverviewMarket }) {
       <div className="hidden h-7 w-px bg-border sm:block" />
 
       {/* 四大指数(简称:上深创科)*/}
-      <div className="flex flex-nowrap items-center gap-x-2.5 [&>*]:shrink-0">
+      <div className="flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 [&>*]:shrink-0">
         {indices.map(idx => (
           <div key={idx.symbol} className="flex items-center gap-1">
             <span className="text-[11px] text-secondary">{indexShort(idx.name, idx.symbol)}</span>
@@ -1016,8 +1024,8 @@ function MarketSummaryBar({ data }: { data: OverviewMarket }) {
       {/* 涨停结构 */}
       <div className="flex items-center gap-1.5 text-[11px]">
         <span className="text-secondary">涨停</span>
-        <span className="font-mono font-semibold text-bull">{data.limit?.limit_up ?? 0}</span>
-        <span className="text-secondary">封板 {(data.limit?.seal_rate ?? 0).toFixed(0)}%</span>
+        <span className="font-mono font-semibold text-bull">{data.limit?.limit_up ?? '—'}</span>
+        <span className="text-secondary">封板 {sealRateText(data.limit?.seal_rate)} · {SEAL_LABELS[sealQuality(data.limit)]}</span>
       </div>
 
       {/* 成交额 */}
@@ -1116,7 +1124,7 @@ function ReportPanel({
       className="overflow-hidden rounded-card border border-border bg-surface/80"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gradient-to-r from-accent/5 to-transparent px-4 py-2.5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isGenerating ? <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent" /> : <BookOpenCheck className="h-3.5 w-3.5 text-accent" />}
           <span className="text-xs font-medium text-foreground">
             {showViewingTag ? `历史复盘 · ${viewing!.as_of}` : isGenerating ? `AI 正在${activeSlotDef.short}复盘…` : '复盘报告'}
@@ -1124,6 +1132,11 @@ function ReportPanel({
           <span className={cn('rounded border px-1.5 py-px text-[10px] leading-tight', SLOT_BADGE_CLS[activeSlotDef.id])}>
             {activeSlotDef.defaultTime} {activeSlotDef.short}
           </span>
+          {(viewing || meta) && (
+            <span className="text-[10px] text-secondary">
+              {viewing ? '' : `${meta?.as_of ?? '时间未知'} · `}生成时封板{SEAL_LABELS[(viewing ? viewing.seal_quality : meta?.seal_quality) ?? 'unknown']}
+            </span>
+          )}
           {showMetaPills && (
             <span className="hidden text-[10px] text-muted sm:inline">
               外围 {meta.global_count ?? 0} · 快讯 {meta.news_count ?? 0} · 自选 {meta.watchlist_count ?? 0}
@@ -1960,4 +1973,33 @@ export function DragonTigerCard({ date, onOpenStock }: {
       </AnimatePresence>
     </div>
   )
+}
+
+function ForecastReview({ reports, refresh }: { reports: AiReviewReport[]; refresh: () => void }) {
+  const verify = useMutation({ mutationFn: api.verifyReviews, onSuccess: refresh })
+  const rows = reports.flatMap(r => (r.forecasts ?? []).map(c => ({ r, c,
+    state: c.versions.at(-1)?.result.state ?? (c.direction ? '待检查' : '不可验证') })))
+  function stats(list: typeof rows) {
+    const count = (s: string) => list.filter(v => v.state === s).length
+    const hit = count('命中')
+    const done = hit + count('未命中')
+    return '命中 ' + (done ? hit + '/' + done : '—') + ' · 已判定 ' + done + '/' + list.length +
+      ['未到期','缺数据','不可验证','待检查'].map(s => ' · ' + s + ' ' + count(s)).join('')
+  }
+  const groups = [...new Set(rows.map(({r,c}) => [r.slot, c.phase ?? '未知', 'T+' + c.horizon, c.direction ?? '无方向'].join(' / ')))]
+  return <details className="rounded-card border border-border p-3 text-xs text-secondary">
+    <summary className="cursor-pointer">上证指数方向验证 · {stats(rows)}</summary>
+    <p className="my-2">按复盘日收盘至第 1、5 个交易日收盘判定，平盘不命中。旧报告不补录。阶段取基准日前最近记录。</p>
+    <button className="text-accent" disabled={verify.isPending} onClick={() => verify.mutate()}>{verify.isPending ? '核对中…' : '检查到期结果与行情修订'}</button>
+    {verify.isError && <span role="alert">验证失败，请检查指数日线</span>}
+    <div className="max-h-64 overflow-auto">
+      {groups.map(g => <p key={g}>{g} · {stats(rows.filter(({r,c}) => [r.slot, c.phase ?? '未知', 'T+' + c.horizon, c.direction ?? '无方向'].join(' / ') === g))}</p>)}
+      {rows.map(({r,c,state}) => <details className="border-t border-border py-1" key={r.id + c.horizon}>
+        <summary>{c.created} · {c.text || 'T+' + c.horizon + ' 无唯一判断'} · {state} {c.versions.at(-1)?.result.reason}</summary>
+        <p>{r.id} · {c.rule} · 基准日 {c.base} · {c.condition} · 封板质量 {c.quality ?? '未知'}</p>
+        <p>指数快照 {c.benchmark_at ? new Date(c.benchmark_at).toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'}) : '仅知数据日 ' + c.cutoff}</p>
+        {c.versions.map(({at,result:v},i) => <p key={i}>{at} · {v.state} · {v.end ?? '—'} · {v.start_price ?? '—'} → {v.end_price ?? '—'} {v.reason}</p>)}
+      </details>)}
+    </div>
+  </details>
 }

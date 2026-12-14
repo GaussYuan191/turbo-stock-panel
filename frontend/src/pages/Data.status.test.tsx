@@ -92,6 +92,10 @@ it('storage 为 null 时不崩, 存储卡片降级为占位', async () => {
   expect(crashed).toBe(false)
   expect(host.textContent).toContain('存储')
   expect(host.textContent).toContain('—')  // 总大小降级占位
+  expect(host.textContent).toContain('统计中')
+  expect(host.textContent).not.toContain('0 文件')
+  expect(host.textContent).not.toContain('0.0 MB')
+  expect(host.textContent?.match(/统计中/g)?.length).toBeGreaterThan(3)
   // 各 storage 数值区降级显示, 不出现 NaN/undefined
   expect(host.textContent).not.toContain('undefined')
   // busy 期间统计 null = 未知 (非"无数据"): 同步按钮不进首装引导呼吸态
@@ -108,6 +112,7 @@ it('非 busy 的空库 (stats_pending=false + 统计 null) 判为无数据, 显�
   })
 
   await renderPage()
+  expect(host.textContent).toContain('暂无数据')
   expect(host.querySelector('.animate-breath-sync')).not.toBeNull()
 })
 
@@ -126,4 +131,30 @@ it('统计后台刷新时每 2 秒重查, 完成后恢复正常轮询间隔', as
   expect(api.dataStatus).toHaveBeenCalledTimes(2)
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
   expect(api.dataStatus).toHaveBeenCalledTimes(2)
+})
+
+it('旧快照保留有效零值，完成后取消更新中提示', async () => {
+  const { api } = await import('@/lib/api')
+  const snapshot = { ...busyStatus, storage: { total_size_mb: 3, daily_files: 0, daily_size_mb: 0 } } as DataStatus
+  vi.mocked(api.dataStatus).mockResolvedValue(snapshot)
+  await renderPage()
+  expect(host.textContent).toContain('更新中')
+  expect(host.textContent).toContain('0 文件')
+  expect(host.textContent).toContain('0.0 MB')
+  vi.mocked(api.dataStatus).mockResolvedValue({ ...snapshot, indicators_ready: true, stats_pending: false })
+  await act(async () => { await client.invalidateQueries(); await new Promise(r => setTimeout(r, 30)) })
+  expect(host.textContent).not.toContain('更新中')
+})
+
+it('统计失败提供重试，重试后恢复，不引导清空或初始化', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(busyStatus)
+  await renderPage()
+  expect(host.textContent).toContain('数据统计获取失败')
+  expect(host.querySelector('.animate-breath-sync')).toBeNull()
+  const retry = Array.from(host.querySelectorAll('button')).find(el => el.textContent === '重试')
+  expect(retry).toBeTruthy()
+  await act(async () => { retry!.click(); await new Promise(r => setTimeout(r, 30)) })
+  expect(host.textContent).not.toContain('数据统计获取失败')
+  expect(host.textContent).toContain('统计中')
 })

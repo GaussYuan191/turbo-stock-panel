@@ -300,7 +300,9 @@ def _manifest_path(data_dir: Path, run_id: str) -> Path:
         raise ValueError("回测编号无效")
     root = Path(data_dir).resolve()
     path = root / "backtest_runs" / f"{run_id}.json"
-    if path.resolve() != path:
+    # Windows 并发创建目录时 resolve 可能保留扩展路径前缀。只接受同一完整路径。
+    resolved = path.resolve()
+    if resolved != path and not (os.name == "nt" and str(resolved) == "\\\\?\\" + str(path)):
         raise ValueError("回测记录目录无效")
     return path
 
@@ -315,7 +317,13 @@ def save_evidence(data_dir: Path, evidence: dict) -> None:
         raise ValueError("回测版本记录超过大小限制")
     # 先占用同编号写锁，防止两个 worker 的检查与原子替换之间发生覆盖。
     lock_path = path.with_suffix(".lock")
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except PermissionError as exc:
+        # Windows 文件正在删除时，竞争者可能收到拒绝访问。仅已发布时按冲突处理。
+        if os.name == "nt" and path.is_file():
+            raise FileExistsError("回测版本记录已存在") from exc
+        raise
     os.close(descriptor)
     try:
         if path.exists():

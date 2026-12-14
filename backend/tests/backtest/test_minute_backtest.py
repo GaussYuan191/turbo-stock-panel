@@ -450,3 +450,83 @@ def test_ex_div_day_limit_up_uses_exchange_reference(tmp_path, price_basis):
         assert entries[0]["entry_price"] == pytest.approx(7.45 / f_today, abs=0.01)
     execution = result.stats.get("execution", {})
     assert execution.get("buy_limit_up", 0) >= 1
+
+
+def test_beijing_seventh_bar_audit(tmp_path, monkeypatch):
+    """只隔离第七根，验证 14:29、14:30 及未来扰动。"""
+    from app.backtest.minute_replay import MinuteSignalReplayer
+    from app.services.screener import ScreenerService
+
+    days = _trading_days(8, date(2026, 1, 5))
+    target = days[-1]
+    symbol = "000001.SZ"
+    panel = _daily_panel(days, [symbol])
+    end = datetime.combine(target, datetime.min.time()).replace(hour=14, minute=30)
+    raw = pl.DataFrame([{
+        "symbol": symbol, "datetime": end + timedelta(minutes=i), "open": 10.7, "low": 10.7,
+        "high": 10.7, "close": 10.7, "volume": 100, "amount": 1070,
+    } for i in range(-29, 31)])
+    source = TEST_STRATEGY_SOURCE.replace('"daily_history_bars": 5,', '"daily_history_bars": 5, "minute_freq": "30m",')
+    (tmp_path / "test_minute_ping.py").write_text(source, encoding="utf-8")
+    engine = StrategyEngine(strategy_dirs=[tmp_path])
+    strategy = engine.get("test_minute_ping")
+
+    def replay(bars, daily=panel):
+        bt = BacktestEngine(_FakeMinuteRepo({target: bars}))
+        report = MinuteSignalReplayer(bt, engine).replay(
+            strategy, panel=daily, start=target, end=target, params={}, overrides={},
+        )
+        return [(hit.symbol, hit.trigger_time, hit.entry_price, hit.score) for hit in report.hits]
+
+    complete = raw.head(30)
+    baseline = replay(complete)
+    assert baseline and baseline[0][:2] == (symbol, "14:30")
+    assert replay(raw.head(29)) == []
+    assert replay(pl.concat([raw.head(29), raw.head(1)])) == []
+    assert replay(pl.concat([complete, complete.head(1)])) == baseline
+    assert replay(raw.head(0)) == []
+    shifted = raw.with_columns((pl.col("datetime") - timedelta(days=1)).alias("datetime"))
+    assert replay(shifted) == []
+    lunch = complete.with_columns((pl.col("datetime") - timedelta(minutes=120)).alias("datetime"))
+    assert replay(lunch) == []
+    future = raw.with_columns(pl.when(pl.col("datetime") > end).then(99.).otherwise(pl.col("close")).alias("close"))
+    changed = panel.with_columns(
+        pl.when(pl.col("date") == target).then(99.).otherwise(pl.col("close")).alias("close"),
+        pl.when(pl.col("date") == target).then(100).otherwise(0).alias("environment"),
+    )
+    assert replay(future, changed) == baseline
+    # 保留现场差异，不更改用户策略或把未收齐的分桶当成回放证据。
+    partial = ScreenerService._aggregate_1m_to_30m(raw.head(29), mark_complete=True)
+    assert partial["datetime"][0] == end and not partial["_complete"][0]
+    from app.strategy.engine import StrategyDataContext
+    from app.strategy.monitor import MonitorRuleEngine
+
+    prior = panel.filter(pl.col("date") < target)
+    def scan(frame):
+        ctx = StrategyDataContext(
+            asset_type="stock", timeframe="1m", as_of=target, current=prior.tail(1),
+            daily_history=prior, minute_30m_history=frame, history=pl.DataFrame(),
+        )
+        return engine.run("test_minute_ping", ctx)
+
+    scanned = scan(ScreenerService._aggregate_1m_to_30m(complete))
+    assert scanned.rows[0]["last_datetime"] == end
+    assert scanned.rows[0]["symbol"] == baseline[0][0]
+    assert scanned.scores.get(symbol, 0) == baseline[0][3]
+    from app.services.screener import closed_half_hours
+    assert not scan(closed_half_hours(partial, end)).rows
+    monitor = MonitorRuleEngine()
+    monitor.set_strategy_engine(engine)
+    monkeypatch.setattr("app.market_time.cn_now", lambda: end)
+    monitor.minute_loader = lambda *a, **kw: StrategyDataContext(
+        asset_type="stock", timeframe="1m", as_of=target, current=prior.tail(1),
+        daily_history=prior, minute_30m_history=ScreenerService._aggregate_1m_to_30m(complete),
+        history=pl.DataFrame(), minute_data_at={"30m": str(end)[:16]},
+    )
+    rule = {"strategy_id": "test_minute_ping"}
+    assert monitor._match_strategy(prior.tail(1), rule) == []
+    assert monitor._minute_gate.acquire(timeout=5)
+    monitor._minute_gate.release()
+    events = monitor._match_strategy(prior.tail(1), rule)
+    assert events and events[0][1] == symbol
+    assert monitor._match_strategy(prior.tail(1), rule) == []

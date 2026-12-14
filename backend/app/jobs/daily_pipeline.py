@@ -1160,6 +1160,8 @@ async def _run_scheduled_review(
             "focus": "",
             "content": content,
             "summary": meta.get("summary", ""),
+            "seal_quality": meta.get("seal_quality"),
+            "benchmark_at": meta.get("benchmark_at"),
             "emotion_score": meta.get("emotion_score"),
             "emotion_label": meta.get("emotion_label", ""),
         })
@@ -1441,6 +1443,11 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
             # 仍需刷进内存缓存, 否则 live_agg 基准列停留在旧交易日。放 finally 保证部分
             # 成功也生效; 随后异常继续上抛, 由 _run_tracked 标记任务 failed。
             repo.refresh_cache()
+        try:
+            from app.services import market_recap_reports
+            market_recap_reports.verify_reports(repo)
+        except Exception:
+            logger.exception("复盘验证暂不可用，可在复盘页重试")
         return result
 
     scheduler.add_job(

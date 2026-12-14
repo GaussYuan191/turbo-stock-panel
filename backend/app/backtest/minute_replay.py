@@ -14,7 +14,8 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as wall_time
 from functools import partial
 
 import polars as pl
@@ -113,6 +114,7 @@ class MinuteReplayResult:
     replayed_days: int = 0
     strategy_matches: int = 0
     buy_limit_up: int = 0
+    candidates: list[tuple] = field(default_factory=list)
     max_history_days: int = 0
     elapsed_ms: float = 0.0
 
@@ -140,6 +142,7 @@ class MinuteSignalReplayer:
         cancel_event=None,
         evidence=None,
         price_basis: BacktestPriceBasis = "qfq",
+        formal_signal: bool = False,
     ) -> MinuteReplayResult:
         t0 = time.perf_counter()
         result = MinuteReplayResult()
@@ -161,7 +164,7 @@ class MinuteSignalReplayer:
         panel_dates = panel.get_column("date").unique().sort().to_list()
         date_to_window: dict[date, tuple[date, date]] = {}
         for i, day in enumerate(panel_dates):
-            window_start = panel_dates[max(0, i - daily_bars)] if daily_bars > 0 else day
+            window_start = panel_dates[max(0, i - daily_bars + int(formal_signal and minute_freq == "30m"))] if daily_bars > 0 else day
             date_to_window[day] = (window_start, day)
 
         # 逐分区日回放: 只回放 [start, end] 内有分钟分区的交易日。
@@ -248,6 +251,7 @@ class MinuteSignalReplayer:
                 history=history,
                 daily_history=daily_history if not daily_history.is_empty() else None,
                 minute_30m_history=minute_30m_history,
+                formal_signal=formal_signal,
             )
             try:
                 run_result = self.strategy_engine.run(
@@ -274,6 +278,34 @@ class MinuteSignalReplayer:
                     ),
                 )
 
+            # 复核及后续成交观察只用于正式证据，不参与入场或候选过滤。
+            from app.strategy.minute_policy import CONFIRMATIONS
+            observations = {}
+            if (evidence is not None and formal_signal and run_result.rows
+                    and strategy.meta.get("id") in CONFIRMATIONS):
+                sid = strategy.meta["id"]
+                close_bars = minute_30m_history.filter(
+                    pl.col("datetime") == datetime.combine(day, wall_time(15))
+                )
+                reviewed = set()
+                if not close_bars.is_empty():
+                    closing = self.strategy_engine.run(sid, replace(context, closing_review=True), pool, params, overrides)
+                    reviewed = {r["symbol"] for r in closing.rows}
+                covered = set(close_bars["symbol"])
+                stamp = pl.col("datetime")
+                if history.schema["datetime"].time_zone is not None:
+                    stamp = stamp.dt.convert_time_zone("Asia/Shanghai").dt.replace_time_zone(None)
+                later = history.filter(
+                    (stamp.dt.date() == day) & (stamp.dt.time() > CONFIRMATIONS[sid])
+                    & (stamp.dt.time() <= wall_time(15))
+                    & (pl.col("volume") > 0) & (pl.col("low") > 0)
+                ).select("symbol", stamp.alias("datetime"), "low").sort("datetime")
+                for r in run_result.rows:
+                    sym = r["symbol"]
+                    observations[sym] = {
+                        "review": "缺行情" if sym not in covered else "保留" if sym in reviewed else "未保留",
+                        "next_trade": None,
+                    }
             result.replayed_days += 1
             result.strategy_matches += len(run_result.rows)
             for row in run_result.rows:
@@ -288,6 +320,8 @@ class MinuteSignalReplayer:
                 # 分钟 close 为运行所选的复权口径, 涨停价按原始价格比较。
                 adj = adj_factor.get(str(symbol), 1.0)
                 minute_raw = minute_close / adj if adj and adj > 0 else minute_close
+                trigger = row.get("last_datetime")
+                trigger_time = _trigger_hhmm(trigger, beijing_wall_clock=aggregate_30m is not None)
                 if prev is not None and prev > 0:
                     # 除权日涨停参考价 = raw_prev × f_prev / f_today = raw_prev / ex_factor
                     # (与 matrix/pipeline 的除权参考价同口径); 直接用 raw_prev 会把
@@ -301,11 +335,17 @@ class MinuteSignalReplayer:
                     limit_up = _scalar_limit_up_price(
                         reference, price_limit_pct(str(symbol), day, is_risk_warning=is_risk_warning_name(name)),
                     )
+                    if symbol in observations and adj > 0:
+                        valid = later.filter((pl.col("symbol") == symbol) & (pl.col("low") < limit_up * adj - 1e-9))
+                        if not valid.is_empty():
+                            observations[symbol]["next_trade"] = valid["datetime"][0].strftime("%H:%M")
                     if minute_raw >= limit_up - 1e-9:
+                        if evidence is not None:
+                            result.candidates.append((str(symbol), day, trigger_time, "涨停拒买", observations.get(symbol)))
                         result.buy_limit_up += 1
                         continue
-                trigger = row.get("last_datetime")
-                trigger_time = _trigger_hhmm(trigger, beijing_wall_clock=aggregate_30m is not None)
+                if evidence is not None:
+                    result.candidates.append((str(symbol), day, trigger_time, None, observations.get(symbol)))
                 result.hits.append(MinuteReplayHit(
                     trade_date=day,
                     symbol=str(symbol),

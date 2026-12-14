@@ -97,6 +97,7 @@ const mocks = vi.hoisted(() => ({
     review_slots_schedule: slots.map((s: any) => ({ ...s, label: s.slot })),
     review_watchlist_group_id: 'g1',
   })),
+  reviewReportSave: vi.fn(async () => ({ ok: true })),
   startReviewGeneration: vi.fn(),
 }))
 
@@ -110,13 +111,14 @@ vi.mock('@/lib/api', async (orig) => {
         as_of: '2026-12-04',
         indices: [{ symbol: '000001.SH', name: '上证指数', last_price: 3380, change_pct: 0.85 }],
         breadth: { total: 5000, up: 3100, down: 1700, flat: 200, up_pct: 62, down_pct: 34 },
-        limit: { limit_up: 64, broken: 12, limit_down: 2, seal_rate: 84, max_boards: 5, tiers: [] },
+        limit: { limit_up: 64, broken: 12, limit_down: 2, seal_rate: 84, sealed_ready: false, max_boards: 5, tiers: [] },
         amount: { total: 1.1e12, avg: 2e8 },
         emotion: { score: 66, label: '偏暖' },
         dragonTiger: vi.fn(),
       })),
       reviewContext: mocks.reviewContext,
       reviewReportsList: mocks.reviewReportsList,
+      reviewReportSave: mocks.reviewReportSave,
       updateReviewSlotsSchedule: mocks.updateReviewSlotsSchedule,
       dragonTiger: vi.fn(async () => ({ state: 'source_unavailable' })),
       getMarketRecapPrompt: vi.fn(async () => ({ custom: '', default: '默认', customized: false })),
@@ -189,6 +191,8 @@ async function renderPage() {
 it('renders 5 intraday slots, live context bar, slot generation and multi-slot schedule modal', async () => {
   await renderPage()
 
+  expect(host.textContent).toContain('封板 84% · 未修正')
+  expect(host.textContent).toContain('行情 2026-12-04')
   // 1. 五个标准复盘时段均展示
   const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map(el => el.textContent ?? '')
   expect(tabs).toHaveLength(5)
@@ -212,15 +216,31 @@ it('renders 5 intraday slots, live context bar, slot generation and multi-slot s
     watchlistGroupId: 'g1',
   })
 
+  const save = mocks.startReviewGeneration.mock.calls[0][2]
+  await act(async () => save('测试报告', { as_of: '2026-12-04', slot: 'midday', seal_quality: 'uncorrected' }))
+  expect(mocks.reviewReportSave).toHaveBeenCalledWith(expect.objectContaining({ seal_quality: 'uncorrected' }))
+
   // 4. 点击「09:26 盘前竞价」会自动打开当日已归档的盘前报告预览
   const preTab = Array.from(host.querySelectorAll('[role="tab"]'))[0] as HTMLButtonElement
   await act(async () => preTab.click())
   expect(host.textContent).toContain('外围偏暖，竞价承接良好')
 
+  expect(host.textContent).toContain('生成时封板状态未知')
   // 5. 打开多时段定时弹窗并确认显示 5 段开关
   const schedBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('定时 · 2段'))
   expect(schedBtn).toBeTruthy()
   await act(async () => schedBtn!.click())
   expect(document.body.textContent).toContain('多时段自动复盘')
   expect(document.body.querySelectorAll('[role="switch"]').length).toBeGreaterThanOrEqual(5)
+})
+
+it('only counts resolved forecasts in the hit rate', async () => {
+  const saved = await mocks.reviewReportsList()
+  const forecasts = ['命中','命中','命中','命中','未命中','未命中','未到期','未到期','缺数据','不可验证']
+  mocks.reviewReportsList.mockResolvedValueOnce({ reports: forecasts.map((state,i) => ({
+    ...saved.reports[0], id: 'forecast_' + i,
+    forecasts: [{ direction: '看涨', horizon: 1, versions: [{ result: { state } }] }],
+  })) })
+  await renderPage()
+  expect(host.textContent).toContain('命中 4/6 · 已判定 6/10 · 未到期 2 · 缺数据 1 · 不可验证 1')
 })

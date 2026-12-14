@@ -90,7 +90,7 @@ function CapBadge({ hasCap, isLocal, missingCapName, capInfo, localSuffix, custo
 export type FieldTab = { label: string; table: string }
 
 export function StatCard({
-  title, hint, stats, isInstrument = false, loading = false,
+  title, hint, stats, isInstrument = false, loading = false, emptyText = '暂无数据',
   active = false, done = false, skipped = false, stagePct = 0,
   tierKey, capLimits, customProvider,
   auto, onSettings, onShowFields, settingsOpen, subLabel, localBadgeSuffix, fieldTabs,
@@ -101,6 +101,7 @@ export function StatCard({
   stats: any | null | undefined
   isInstrument?: boolean
   loading?: boolean
+  emptyText?: string
   active?: boolean
   done?: boolean
   skipped?: boolean
@@ -280,7 +281,7 @@ export function StatCard({
           <>
             <div className="font-mono text-2xl font-bold tracking-tight tabular-nums text-foreground">—</div>
             <div className="text-[11px] text-muted mt-0.5">
-              暂无数据{renderFieldButtons()}
+              {emptyText}{renderFieldButtons()}
             </div>
           </>
         ) : (

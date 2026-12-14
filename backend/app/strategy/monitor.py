@@ -326,6 +326,12 @@ class MonitorRuleEngine:
     def __init__(self, alert_handler: Callable[[dict], None] | None = None):
         self._alert_handler = alert_handler
         self._rules: dict[str, dict] = {}  # rule_id → rule
+        self.minute_loader = None
+        self.minute_capabilities = None
+        self.minute_status = {}
+        self._minute_dates = {}
+        self._minute_results = {}
+        self._minute_gate = threading.Lock()
         # (rule_id, symbol, event_type) → 上次触发时间戳(秒)。用于 cooldown 去重。
         self._last_fire: dict[tuple[str, str, str], float] = {}
         # date 规则每个交易日只在首个轮询评估一次; 规则集变更时失效重评
@@ -366,6 +372,56 @@ class MonitorRuleEngine:
         # 只在 False → True 跳变时告警 (首轮观测不触发, 防止新建规则瞬间刷屏)。
         self._abnormal_condition_state: dict[tuple[str, str], bool] = {}
 
+    def _minute_result(self, sid, rule, overrides, df):
+        from app.market_time import cn_now
+        from app.strategy.minute_policy import CONFIRMATIONS
+
+        now = cn_now()
+        day = now.date()
+        rid = rule.get("id", sid)
+        end = CONFIRMATIONS.get(sid)
+        if end and now.time() < end:
+            self.minute_status[rid] = "等待 14:30 完整分桶"
+            return None
+        if self.minute_loader is None:
+            self.minute_status[rid] = "分钟数据服务未装配"
+            return None
+        symbols = tuple(sorted(df["symbol"].to_list()))
+        key = (day, sid, repr(overrides), symbols)
+        cached = self._minute_results.get(rid)
+        if cached and cached[0] == key and time.monotonic() < cached[1]:
+            return cached[2]
+        if not self._minute_gate.acquire(blocking=False):
+            return None
+        self.minute_status[rid] = "检查本地分钟覆盖"
+        engine = self._strategy_engine
+        results = self._minute_results
+
+        def work():
+            result = None
+            try:
+                params = dict(overrides.get("params") or {})
+                ctx = self.minute_loader(engine, day, [sid], timeframe="1m", current=df,
+                                         params_map={sid: params}, overrides_map={sid: overrides}, local_only=True)
+                if self.minute_capabilities and end:
+                    from app.strategy.minute_policy import supplement
+                    ctx = supplement(ctx, end, symbols, self.minute_capabilities(), now)
+                stamp = ctx.minute_data_at.get("30m") or ""
+                if not stamp.startswith(str(day)) or (end and stamp[-5:] < end.strftime("%H:%M")):
+                    self.minute_status[rid] = "完整分钟不足，暂停判定"
+                    return
+                result = engine.run(sid, ctx, pool=list(symbols), params=params, overrides=overrides)
+                self.minute_status[rid] = f"分钟截至 {stamp}，仅评估已覆盖标的"
+            except Exception:
+                self.minute_status[rid] = "分钟策略计算失败，暂停判定"
+                logger.exception("minute monitor failed for %s", sid)
+            finally:
+                results[rid] = key, time.monotonic() + 30, result
+                self._minute_gate.release()
+
+        threading.Thread(target=work, name="monitor-half-hour", daemon=True).start()
+        return None
+
     def set_strategy_engine(self, engine) -> None:
         """注入 StrategyEngine, type=strategy 规则据此跑策略。"""
         self._strategy_engine = engine
@@ -391,6 +447,7 @@ class MonitorRuleEngine:
 
     def invalidate_strategy_state(self) -> None:
         """策略注册表变更后清除策略池、结果和矩阵快照。"""
+        self._minute_results = {}
         self._strategy_pools.clear()
         self._strategy_signal_state.clear()
         self._strategy_signal_seen.clear()
@@ -472,6 +529,9 @@ class MonitorRuleEngine:
         }
         self._rules = new_rules
         active_ids = set(new_rules) - changed_ids
+        self._minute_results = {k: v for k, v in list(self._minute_results.items()) if k in active_ids}
+        self.minute_status = {k: v for k, v in list(self.minute_status.items()) if k in active_ids}
+        self._minute_dates = {k: v for k, v in self._minute_dates.items() if k[0] in active_ids}
         self._last_fire = {
             key: value for key, value in list(self._last_fire.items()) if key[0] in active_ids
         }
@@ -1290,7 +1350,8 @@ class MonitorRuleEngine:
              and (s.filter_history_fn or required_history_bars > 1))
             or (backend == "matrix_native" and overlay_days > 0)
         )
-        if needs_history:
+        minute = backend == "minute_filter" and s.minute_freq == "30m"
+        if needs_history and not minute:
             history_loader = self._history_loader_for(rule)
             if history_loader is None:
                 logger.debug("策略 %s 需要历史数据但未注入 history_loader (asset_type=%s), 跳过实时监控",
@@ -1327,7 +1388,7 @@ class MonitorRuleEngine:
                 logger.warning("策略 %s 加载历史窗口失败, 跳过: %s", sid, e)
                 return []
         try:
-            result = self._strategy_engine.run(
+            result = self._minute_result(sid, rule, overrides, df) if minute else self._strategy_engine.run(
                 sid,
                 current_context,
                 pool=(df["symbol"].cast(pl.Utf8).to_list()
@@ -1340,12 +1401,14 @@ class MonitorRuleEngine:
             logger.warning("策略 %s 执行失败: %s", sid, e)
             return []
 
+        if result is None:
+            return []
         # 记录本轮完整策略结果 (供策略页实时回显: /cached 端点直接读取, 不落盘)。
         # 与下面的事件无关, 无论是否产生通知结果都用于策略页实时回显。
         # 策略结果缓存仅用于股票策略页 /cached 回显; ETF 策略页走实时单跑, 不写入。
         # 写到 evaluate 提供的临时容器 (_building_strategy_results), 算完后整体替换,
         # 避免并发读到半填充状态。
-        if at == "stock":
+        if at == "stock" and not minute:
             try:
                 self._building_strategy_results[sid] = {
                     "total": result.total,
@@ -1382,6 +1445,13 @@ class MonitorRuleEngine:
 
         current_pool = eligible_symbols
         prev_pool = self._strategy_pools.get(pool_key)
+        if minute:
+            # 缺分桶不能说明标的退出，日内只发首次入选。
+            if self._minute_dates.get(pool_key) != result.as_of:
+                self._minute_dates[pool_key] = result.as_of
+                prev_pool = set()
+                self._strategy_signal_state[(*pool_key, "buy_signal")] = (str(result.as_of), set())
+            current_pool = current_pool | (prev_pool or set())
         self._strategy_pools[pool_key] = current_pool
 
         notify_events = set(rule.get("notify_events") or ("pool_entry", "pool_exit"))

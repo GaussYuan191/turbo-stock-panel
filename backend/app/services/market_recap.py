@@ -250,6 +250,19 @@ def _build_indices_block(overview: dict) -> str:
     return "\n".join(lines)
 
 
+_SEAL_LABELS = {
+    "corrected": "已修正", "uncorrected": "未修正", "missing": "不全", "unknown": "状态未知",
+}
+
+
+def _seal_quality(limit: dict) -> str:
+    if any(limit.get(k) is None for k in ("limit_up", "limit_down", "broken", "seal_rate")):
+        return "missing"
+    if limit.get("sealed_ready") is None:
+        return "unknown"
+    return "corrected" if limit["sealed_ready"] else "uncorrected"
+
+
 def _build_breadth_block(overview: dict) -> str:
     b = overview.get("breadth") or {}
     amt = overview.get("amount") or {}
@@ -257,6 +270,10 @@ def _build_breadth_block(overview: dict) -> str:
     tr = overview.get("trend") or {}
     act = overview.get("activity") or {}
 
+    quality = _seal_quality(lim)
+    rate = lim.get("seal_rate")
+    rate_text = f"{rate:.0f}%" if rate is not None else "—"
+    counts = " / ".join(str(lim[k]) if lim.get(k) is not None else "—" for k in ("limit_up", "broken", "limit_down"))
     total_amount = amt.get("total") or 0
     # 成交额单位换算为亿元(原始为元)
     amount_yi = total_amount / 1e8 if total_amount else 0
@@ -266,8 +283,10 @@ def _build_breadth_block(overview: dict) -> str:
         f"  (上涨占比 {b.get('up_pct',0):.1f}%, 中位数 {b.get('median_pct',0):+.2f}%, 均涨 {b.get('avg_pct',0):+.2f}%)",
         f"- 强势/弱势结构: 大涨(>3%/强涨) {b.get('strong_up',0)} 只 / 大跌 {b.get('strong_down',0)} 只"
         f" | 60日新高 {tr.get('new_high',0)} / 新低 {tr.get('new_low',0)}",
-        f"- 涨停/炸板/跌停: {lim.get('limit_up',0)} / {lim.get('broken',0)} / {lim.get('limit_down',0)}"
-        f"  (封板率 {lim.get('seal_rate',0):.0f}%, 最高连板 {lim.get('max_boards',0)})",
+        f"- 涨停/炸板/跌停: {counts}  (封板率 {rate_text}, 最高连板 {lim.get('max_boards', '—')})",
+        f"- 封板数据{_SEAL_LABELS[quality]}" + (
+            "，分析时注明限制，缺失值不能按零推断。" if quality != "corrected" else ""
+        ),
     ]
     if lim.get("tiers"):
         tiers_str = "、".join(f"{t['boards']}板×{t['count']}" for t in lim["tiers"][:5])
@@ -440,7 +459,8 @@ def _recap_summary(overview: dict) -> str:
     ) or "指数缺失"
     return (
         f"{idx_str} | 情绪{emo.get('score',50)}({emo.get('label','—')}) | "
-        f"涨停{lim.get('limit_up',0)} | 成交{total_amount:.0f}亿"
+        f"涨停{lim['limit_up'] if lim.get('limit_up') is not None else '—'}"
+        f"（封板数据{_SEAL_LABELS[_seal_quality(lim)]}） | 成交{total_amount:.0f}亿"
     )
 
 
@@ -530,6 +550,9 @@ async def recap_market_stream(
         "emotion_score": emo.get("score", 50),
         "emotion_label": emo.get("label", "—"),
         "summary": _recap_summary(overview),
+        "seal_quality": _seal_quality(overview.get("limit") or {}),
+        "benchmark_at": next((r.get("timestamp") for r in overview.get("indices") or []
+                              if r.get("symbol") == "000001.SH"), None),
         "global_count": global_count,
         "news_count": news_count,
         "watchlist_count": watchlist_count,
@@ -553,6 +576,8 @@ async def recap_market_stream(
             slot=slot_id,
             context_bundle=bundle,
         )
+        from app.services.recap_verification import PROMPT
+        user_prompt += PROMPT
         got_content = False
         async for delta in stream_ai_text(
             [

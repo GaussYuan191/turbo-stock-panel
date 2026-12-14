@@ -350,6 +350,19 @@ def mainline_recompute(request: Request):
     return {"ok": True, "rows": rows}
 
 
+@router.get("/mainline/metrics")
+def regime_mainline_metrics(
+    request: Request,
+    as_of: date,
+    kind: Annotated[str, Query(pattern="^(concept|industry)$")] = "concept",
+    member: Annotated[list[str] | None, Query(max_length=10)] = None,
+):
+    from app.services.market_mainline import mainline_metrics
+
+    items = mainline_metrics(request.app.state.repo, as_of, kind, member or [])
+    return {"as_of": as_of.isoformat(), "kind": kind, "items": items}
+
+
 @router.get("/mainline")
 def regime_mainline(
     request: Request,

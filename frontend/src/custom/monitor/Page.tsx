@@ -218,6 +218,7 @@ export function Monitor() {
   return (
     <div className="flex flex-col h-full">
       <PageHeader title="监控中心" subtitle="实时信号与规则管理" />
+      <LimitHistory />
       <PersonalWatchPanel rules={rulesQuery.data?.rules ?? []} rulesReady={rulesQuery.isSuccess} snapshot={personal} />
       <section aria-label="分时预警运行概况" className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-secondary">
@@ -1340,4 +1341,15 @@ function ExtFieldSection({ label, value, onChange, groups, loading }: {
       )}
     </div>
   )
+}
+
+function LimitHistory() {
+  const result = useQuery({ queryKey: QK.portfolioLimits, queryFn: api.portfolioLimits, refetchInterval: 15000 })
+  if (!result.data) return result.isError ? <small>集中度记录不可用</small> : null
+  const { rules, events } = result.data
+  return <details className="mx-5 max-h-44 shrink-0 overflow-auto text-xs text-secondary">
+    <summary className="cursor-pointer">持仓集中度 · {Object.keys(rules).length} 条规则 · 最近有效快照越限 {Object.values(rules).reduce((n,r) => n + r.active.length, 0)} 项</summary>
+    <p>在持仓总览设置上限，仅连续竞价实时全覆盖时更新。最近 200 条记录</p>
+    {events.map((e,i) => <p key={i}>{e.at} · {e.account === '__ALL__' ? '全部账户' : e.account} · {e.symbol} · {(100 * e.ratio).toFixed(2)}% {e.over ? '越限 >' : '恢复 ≤'} {e.limit}%</p>)}
+  </details>
 }

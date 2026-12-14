@@ -361,7 +361,11 @@ const OPEN_MODAL_KEYS = new Set([
   // 修复期间) 统计为 null = 未知 → 按有数据对待, 不误禁"修复数据"; 非 busy
   // 的 null = 表确为空 (后端空表返回 null 而非 rows:0) → 显示首装引导。
   const statsPending = s?.stats_pending === true
-  const hasData = statsPending || !!(s?.instruments?.rows || s?.daily?.rows)
+  const hasData = statsPending || !!(s?.instruments?.rows || s?.daily?.rows || s?.daily?.trading_days)
+  const statsProps = {
+    loading: isLoading,
+    emptyText: status.isError ? '获取失败' : statsPending ? '统计中' : '暂无数据',
+  }
   // none 档(无 key / 无效 key) → 禁用立即同步 (同步依赖付费档的批量端点)
   const isNoKey = settings.data?.mode === 'none'
   const indexOverviewStats = s ? {
@@ -453,7 +457,7 @@ const OPEN_MODAL_KEYS = new Set([
             hint="盘前同步 · 元数据快照"
             stats={s?.instruments}
             isInstrument
-            loading={isLoading}
+            {...statsProps}
             active={activeCard === 'instruments'}
             done={doneStages.has('instruments')}
             skipped={skippedCards.has('instruments')}
@@ -470,7 +474,7 @@ const OPEN_MODAL_KEYS = new Set([
             title="日 K"
             hint="增量同步 · 全市场"
             stats={s?.daily}
-            loading={isLoading}
+            {...statsProps}
             active={activeCard === 'daily'}
             done={doneStages.has('daily')}
             skipped={skippedCards.has('daily')}
@@ -490,7 +494,7 @@ const OPEN_MODAL_KEYS = new Set([
             title="除权因子"
             hint="增量同步 · 全市场"
             stats={s?.adj_factor}
-            loading={isLoading}
+            {...statsProps}
             active={activeCard === 'adj_factor'}
             done={doneStages.has('adj_factor')}
             skipped={skippedCards.has('adj_factor')}
@@ -510,7 +514,7 @@ const OPEN_MODAL_KEYS = new Set([
             title="Enriched"
             hint="复权 OHLCV + 技术指标"
             stats={s?.enriched}
-            loading={isLoading}
+            {...statsProps}
             active={activeCard === 'enriched'}
             done={doneStages.has('enriched')}
             skipped={skippedCards.has('enriched')}
@@ -531,7 +535,7 @@ const OPEN_MODAL_KEYS = new Set([
             title="指数"
             hint="CN_Index · 独立存储"
             stats={indexOverviewStats}
-            loading={isLoading}
+            {...statsProps}
             active={activeCard === 'index_daily'}
             done={doneStages.has('index_daily')}
             skipped={skippedCards.has('index_daily')}
@@ -556,7 +560,7 @@ const OPEN_MODAL_KEYS = new Set([
             title="ETF"
             hint="场内基金 · 独立存储"
             stats={etfOverviewStats}
-            loading={isLoading}
+            {...statsProps}
             tierKey="etf"
             capLimits={mergedCaps}
             customProvider={routeProviderDisplay(matrix.data, 'daily')}
@@ -576,7 +580,7 @@ const OPEN_MODAL_KEYS = new Set([
             title="分钟 K"
             hint="全市场同步"
             stats={s?.minute}
-            loading={isLoading}
+            {...statsProps}
             active={activeCard === 'minute'}
             done={doneStages.has('minute')}
             skipped={skippedCards.has('minute')}
@@ -591,17 +595,17 @@ const OPEN_MODAL_KEYS = new Set([
           />
         )
       case 'financials': {
-        const historicalShareRows = s?.financials?.tables?.shares?.rows ?? 0
+        const historicalShareRows = s?.financials?.tables?.shares?.rows
         return (
           <StatCard
             title="财务数据"
             hint="财报 / 指标 / 历史股本"
             stats={s?.financials ? { rows: s.financials.rows } : null}
-            loading={isLoading}
+            {...statsProps}
             tierKey="financials"
             capLimits={mergedCaps}
             customProvider={routeProviderDisplay(matrix.data, 'financial')}
-            subLabel={`历史股本 · ${historicalShareRows.toLocaleString()} 条`}
+            subLabel={`历史股本 · ${historicalShareRows == null ? '—' : historicalShareRows.toLocaleString()} 条`}
             // 财务不在盘后管道内, 顶部「立即同步」不含它 —— 给出独立的拉取入口
             onPull={() => setOpenSettings(v => v === 'financial-sync' ? null : 'financial-sync')}
             pullTitle="手动拉取财务数据"
@@ -639,14 +643,15 @@ const OPEN_MODAL_KEYS = new Set([
       <div ref={topRef} />
       <PageHeader
         title="数据"
+        className="max-md:pl-16 max-xl:flex-wrap max-xl:gap-2"
         subtitle="本地数据画像 · 同步状态 · 历史记录"
         right={
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               onClick={() => adjGate.guard(() => startSync.mutate())}
               disabled={isStarting}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn bg-gradient-to-r from-accent/25 to-accent/10 border border-accent/30 text-accent text-xs font-medium hover:from-accent/35 hover:to-accent/20 disabled:opacity-40 transition-all duration-150 ${
-                !hasData && !isLoading && !isStarting && !isRunning ? 'animate-breath-sync' : ''
+                !hasData && !status.isError && !isLoading && !isStarting && !isRunning ? 'animate-breath-sync' : ''
               }`}
             >
               {(isStarting || isRunning) ? (
@@ -729,6 +734,12 @@ const OPEN_MODAL_KEYS = new Set([
       />
 
       <div className="mx-auto px-8 py-6 space-y-6 max-w-6xl">
+        {status.isError && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-warning">
+            数据统计获取失败{s && '，保留上次统计（时间未知）'}
+            <button className="underline" disabled={status.isFetching} onClick={() => void status.refetch()}>重试</button>
+          </div>
+        )}
         {/* 无 Key 提示 —— 非阻断: 历史日K走免费通道, 实时等能力取决于所选数据源 */}
         {isNoKey && (
           <div className="flex items-center gap-2 rounded-card border border-border bg-elevated/40 px-3 py-2 text-xs">
@@ -881,10 +892,10 @@ const OPEN_MODAL_KEYS = new Set([
                     </button>
                   </div>
                   <div className="flex items-center gap-2 font-mono text-secondary">
-                    {s?.last_pipeline_run && (
-                      <span className={`inline-flex flex-col items-center leading-tight ${isToday(s.last_pipeline_run) ? 'text-bear' : 'text-secondary/70'}`}>
-                        <span>✓ {formatScheduleDatePart(s.last_pipeline_run)}</span>
-                        <span>{formatScheduleTimePart(s.last_pipeline_run)}</span>
+                    {s?.last_pipeline_success && (
+                      <span className={`inline-flex flex-col items-center leading-tight ${isToday(s.last_pipeline_success) ? 'text-bear' : 'text-secondary/70'}`}>
+                        <span>✓ {formatScheduleDatePart(s.last_pipeline_success)}</span>
+                        <span>{formatScheduleTimePart(s.last_pipeline_success)}</span>
                       </span>
                     )}
                     {s?.next_pipeline_run && (
@@ -923,6 +934,7 @@ const OPEN_MODAL_KEYS = new Set([
               <div className="flex items-center gap-2">
                 <HardDrive className="h-4 w-4 text-secondary" />
                 <h3 className="text-sm font-medium text-foreground">存储</h3>
+                {statsPending && !status.isError && <span className="text-xs text-muted">{storage ? '上次统计 · 更新中' : '统计中'}</span>}
               </div>
               {isLoading ? (
                 <Skeleton w="w-12" />
@@ -952,8 +964,8 @@ const OPEN_MODAL_KEYS = new Set([
                 <div key={item.label} className="flex items-center justify-between text-[11px]">
                   <span className="text-muted">{item.label}</span>
                   <div className="flex items-center gap-3">
-                    <span className="font-mono text-secondary">{item.files ?? 0} 文件</span>
-                    <span className="font-mono text-muted w-16 text-right">{(item.size ?? 0).toFixed(1)} MB</span>
+                    <span className="font-mono text-secondary">{item.files == null ? '—' : `${item.files} 文件`}</span>
+                    <span className="font-mono text-muted w-16 text-right">{item.size == null ? '—' : `${item.size.toFixed(1)} MB`}</span>
                   </div>
                 </div>
               ))}
@@ -962,7 +974,7 @@ const OPEN_MODAL_KEYS = new Set([
                 <div className="flex items-center justify-between text-[11px] border-t border-border/50 pt-2 mt-1">
                   <span className="text-muted">扩展数据</span>
                   <div className="flex items-center gap-3">
-                    <span className="font-mono text-secondary">{storage?.ext_data_files ?? extConfigs.data.items.length} 文件</span>
+                    <span className="font-mono text-secondary">{storage?.ext_data_files == null ? '—' : `${storage.ext_data_files} 文件`}</span>
                     <span className="font-mono text-muted w-16 text-right">
                       {storage?.ext_data_size_mb != null ? `${storage.ext_data_size_mb.toFixed(1)} MB` : '—'}
                     </span>
@@ -977,6 +989,7 @@ const OPEN_MODAL_KEYS = new Set([
         <div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SectionTitle icon={Database}>数据画像</SectionTitle>
+            {statsPending && !status.isError && <span className="mr-auto text-xs text-muted">统计中，已有统计为上次快照</span>}
             <button type="button" onClick={() => setShowImportExt(true)}
               className="inline-flex min-h-8 items-center gap-1.5 rounded-btn border border-border px-3 text-xs text-secondary transition-colors hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
               <Upload className="h-3.5 w-3.5" />导入扩展配置

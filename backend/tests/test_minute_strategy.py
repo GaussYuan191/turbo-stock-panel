@@ -524,3 +524,46 @@ def test_minute_context_without_engine_skips_daily_history():
         current=pl.DataFrame({"symbol": ["600001.SH"]}),
     )
     assert ctx.daily_history is None  # 无引擎声明 → 不装配日线
+
+def test_closed_half_hours():
+    from datetime import datetime
+    from app.services.screener import closed_half_hours
+
+    bars = pl.DataFrame({"symbol": ["A"] * 3, "datetime": [
+        datetime(2026, 8, 25, h, m) for h, m in [(14, 0), (14, 30), (15, 0)]
+    ]})
+    cutoff = datetime(2026, 8, 25, 14, 30)
+    assert closed_half_hours(bars, cutoff).height == 2
+    assert closed_half_hours(bars.with_columns(_complete=pl.Series([True, False, True])), cutoff).height == 1
+    assert closed_half_hours(pl.concat([bars, bars]), cutoff).is_empty()
+
+def test_formal_signal_freezes_before_close():
+    from datetime import datetime
+
+    from app.strategy.minute_policy import signal_window
+
+    sid = "custom_30m_reversal_scanner"
+    bars = pl.DataFrame({"symbol": ["A", "A", "B"], "datetime": [
+        datetime(2026, 8, 25, h, m) for h, m in [(14, 30), (15, 0), (15, 0)]
+    ], "close": [11.71, 10., 12.]})
+    assert signal_window(sid, bars, date(2026, 8, 25))["close"].to_list() == [11.71]
+    assert signal_window(sid, bars, date(2026, 8, 25), review=True).height == 3
+
+def test_monitor_supplement_complete_only(monkeypatch):
+    from datetime import datetime, time, timedelta
+
+    from app.services import kline_sync
+    from app.strategy.engine import StrategyDataContext
+    from app.strategy.minute_policy import supplement
+
+    end = datetime(2026, 8, 25, 14, 30)
+    past = pl.DataFrame({"symbol": ["A"], "datetime": [end - timedelta(days=1)]})
+    ctx = StrategyDataContext(asset_type="stock", timeframe="1m", as_of=end.date(), minute_30m_history=past)
+    monkeypatch.setattr(kline_sync, "intraday_monitor_support", lambda _: {"max_symbols": 1})
+    frame = pl.DataFrame([dict(symbol="A", datetime=end - timedelta(minutes=m), open=1., high=1.,
+                               low=1., close=1., volume=1) for m in range(30)])
+    monkeypatch.setattr(kline_sync, "fetch_intraday_monitor_batch", lambda *a, **kw: frame.head(29))
+    assert supplement(ctx, time(14, 30), ["A"], None, end) is ctx
+    monkeypatch.setattr(kline_sync, "fetch_intraday_monitor_batch", lambda *a, **kw: frame)
+    new = supplement(ctx, time(14, 30), ["A"], None, end)
+    assert new.minute_data_at["30m"] == "2026-08-25 14:30"

@@ -55,9 +55,29 @@ def observation_trends(request: Request):
 @router.get("/portfolio-quotes")
 def portfolio_quotes(request: Request):
     repo = request.app.state.repo
-    symbols = list(dict.fromkeys(lot["symbol"] for lot in load_all(repo.store.data_dir)))
+    from .limits import summaries
+    lots = load_all(repo.store.data_dir)
+    symbols = list(dict.fromkeys(lot["symbol"] for lot in lots))
     quote_service = getattr(request.app.state, "quote_service", None)
-    return {"quotes": read_symbol_quotes(repo, quote_service, symbols, QuoteFreshness.for_request(request))}
+    quotes = read_symbol_quotes(repo, quote_service, symbols, QuoteFreshness.for_request(request))
+    return {"quotes": quotes, "weights": summaries(repo, lots, quotes)}
+
+
+class PortfolioLimit(BaseModel):
+    account: str = Field(min_length=1, max_length=100)
+    limit: float | None = Field(gt=0, le=100)
+
+
+@router.get("/portfolio-limits")
+def portfolio_limits(request: Request):
+    from .limits import snapshot
+    return snapshot(request.app.state.repo.store.data_dir)
+
+
+@router.put("/portfolio-limits")
+def set_portfolio_limit(request: Request, body: PortfolioLimit):
+    from .limits import configure
+    return configure(request.app.state.repo.store.data_dir, body.account, body.limit)
 
 
 class PortfolioAccountIn(BaseModel):

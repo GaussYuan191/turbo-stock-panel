@@ -17,6 +17,7 @@ from pathlib import Path
 
 import polars as pl
 
+from app.market_time import cn_now
 from app.parquet import parquet_glob, scan_enriched_parquet
 from app.tickflow.repository import KlineRepository
 
@@ -26,6 +27,35 @@ logger = logging.getLogger(__name__)
 # 用于没有精确回看需求的场景 (自定义 SQL 筛选、盘后管道) 的数据充足性提示 (#303);
 # 策略运行用 engine.required_history_bars 的精确值。
 MIN_INDICATOR_WARMUP_DAYS = 30
+
+
+def closed_half_hours(frame: pl.DataFrame, cutoff: datetime) -> pl.DataFrame:
+    if frame.is_empty():
+        return frame.drop("_complete", strict=False)
+    ts = pl.col("datetime")
+    if frame.schema["datetime"].time_zone is not None:
+        ts = ts.dt.convert_time_zone("Asia/Shanghai").dt.replace_time_zone(None)
+    ends = [_time(h, m) for h in (10, 11, 13, 14, 15) for m in (0, 30)
+            if (h, m) not in {(13, 0), (15, 30)}]
+    frame = frame.with_columns(ts.alias("datetime"))
+    valid = (ts <= cutoff) & ts.dt.time().is_in(ends) & ~pl.struct("symbol", "datetime").is_duplicated()
+    if "_complete" in frame.columns:
+        valid &= pl.col("_complete")
+    return frame.filter(valid).drop("_complete", strict=False)
+
+
+def latest_minute_bar(frame: pl.DataFrame | None, cutoff: datetime) -> str | None:
+    """输入窗口中最新已结束的分钟 K 时间（北京时间），不代表全部标的均覆盖。"""
+    if frame is None or frame.is_empty() or "datetime" not in frame.columns:
+        return None
+    ts = pl.col("datetime")
+    if frame.schema["datetime"].time_zone is not None:
+        ts = ts.dt.convert_time_zone("Asia/Shanghai").dt.replace_time_zone(None)
+    valid = ts <= cutoff
+    if "_complete" in frame.columns:
+        valid &= pl.col("_complete")
+    last = frame.select(ts.filter(valid).max()).item()
+    return last.strftime("%Y-%m-%d %H:%M") if last else None
 
 
 def enriched_history_days(data_dir, asset_type: str = "stock", as_of: date | None = None) -> int:
@@ -321,6 +351,10 @@ class ScreenerService:
 
         warmup = 60
         start = target_date - timedelta(days=min((lookback_days + warmup) * 2, 180))
+        if lookback_days > 90:
+            partitions = self._prior_partition_dates(target_date, lookback_days + warmup)
+            if partitions:
+                start = min(start, partitions[-1])
 
         enriched_dir = self.repo.store.data_dir / self._enriched_dirname
         # 同 _compute_enriched_full: turnover_rate 存储列随行透传 (#187)
@@ -469,12 +503,13 @@ class ScreenerService:
         current: pl.DataFrame | None = None,
         market=None,
         cache_key: str | None = None,
+        local_only: bool = False,
     ):
         """按调用方要求装配标准策略数据上下文，不解释策略公式。"""
         from app.strategy.engine import StrategyDataContext
 
         self._assert_integrity(as_of)
-        if current is None:
+        if current is None and timeframe != "1m":
             current = self._load_enriched_for_date(as_of)
         if timeframe == "1m":
             # 分钟策略数据源是本地分钟K分区 (与日线 enriched 历史窗口解耦),
@@ -483,10 +518,15 @@ class ScreenerService:
             if engine is not None:
                 daily_bars = engine.minute_daily_history_bars(strategy_ids)
                 if daily_bars > 0:
-                    daily_history = self._load_enriched_history(as_of, daily_bars)
+                    daily_history = self._load_enriched_history(as_of, daily_bars + 1)
+                    if "date" not in daily_history.columns:
+                        raise ValueError("缺少分钟策略所需的已完成日线")
+                    daily_history = daily_history.filter(pl.col("date") < as_of)
 
             freqs_fn = getattr(engine, "minute_freqs", None) if engine is not None else None
             freqs = freqs_fn(strategy_ids) if callable(freqs_fn) else {"1m"}
+            if current is None and (freqs != {"30m"} or daily_history is None):
+                current = self._load_enriched_for_date(as_of)
             if "1m" in freqs:
                 days_fn = getattr(engine, "minute_history_days", None) if engine is not None else None
                 days_1m = days_fn(strategy_ids, freq="1m") if callable(days_fn) else 1
@@ -496,6 +536,11 @@ class ScreenerService:
 
             minute_30m_history = None
             if "30m" in freqs:
+                if daily_history is not None:
+                    dates = daily_history["date"].unique().sort().tail(daily_bars)
+                    daily_history = daily_history.filter(pl.col("date").is_in(dates.implode()))
+                    if freqs == {"30m"}:
+                        current = daily_history.filter(pl.col("date") == pl.col("date").max())
                 days_fn = getattr(engine, "minute_history_days", None) if engine is not None else None
                 days_30m = days_fn(strategy_ids, freq="30m") if callable(days_fn) else 15
                 preselect_fn = getattr(engine, "minute_preselect_symbols", None) if engine is not None else None
@@ -516,9 +561,21 @@ class ScreenerService:
                     days=days_30m,
                     target_symbols=preselected,
                     daily_history=daily_history,
+                    local_only=local_only,
                 )
 
+            cutoff = cn_now().replace(tzinfo=None)
+            if minute_30m_history is not None:
+                minute_30m_history = closed_half_hours(minute_30m_history, min(
+                    cutoff, datetime.combine(as_of, _time(15)),
+                ))
+            minute_data_at = {
+                "1m": latest_minute_bar(history, cutoff),
+                "30m": latest_minute_bar(minute_30m_history, cutoff),
+            }
             return StrategyDataContext(
+                minute_data_at=minute_data_at,
+                formal_signal=True,
                 asset_type=self.asset_type,
                 timeframe=timeframe,
                 as_of=as_of,
@@ -586,7 +643,7 @@ class ScreenerService:
         return df
 
     @staticmethod
-    def _aggregate_1m_to_30m(df: pl.DataFrame, *, complete_only: bool = False) -> pl.DataFrame:
+    def _aggregate_1m_to_30m(df: pl.DataFrame, *, complete_only: bool = False, mark_complete: bool = False) -> pl.DataFrame:
         """将 A 股 1 分钟 K 线聚合成标准 8 根 30 分钟 K 线 (10:00..15:00)。"""
         if df.is_empty():
             return df
@@ -634,6 +691,10 @@ class ScreenerService:
             aggs.append(pl.lit(None, dtype=pl.Float64).alias("amount"))
         if complete_only:
             aggs.append(pl.col("datetime").dt.truncate("1m").n_unique().alias("_minutes"))
+        elif mark_complete:
+            # 只标记覆盖，不过滤传给策略的原有窗口。集合竞价/午后起点不计入 30 根。
+            minutes = pl.col("datetime").dt.truncate("1m")
+            aggs.append((minutes.filter(~t.is_in([_time(9, 30), _time(13, 0)])).n_unique() == 30).alias("_complete"))
         bars = work.group_by(["symbol", "_bucket_dt"]).agg(aggs)
         if complete_only:
             bars = bars.filter(pl.col("_minutes") == 30).drop("_minutes")
@@ -647,6 +708,7 @@ class ScreenerService:
         days: int = 15,
         target_symbols: list[str] | None = None,
         daily_history: pl.DataFrame | None = None,
+        local_only: bool = False,
     ) -> pl.DataFrame:
         """为多日 30 分钟策略装配 30m K 线窗口 (优先本地 1m 聚合, 不足时走隔离的 kline_minute_30m 缓存按需补拉)。"""
         if self.asset_type != "stock":
@@ -680,7 +742,7 @@ class ScreenerService:
             if not raw_1m.is_empty():
                 covered = raw_1m.filter(pl.col("datetime").dt.date() == as_of)["symbol"].n_unique()
                 if covered >= max(1, len(symbols) // 2):
-                    return self._aggregate_1m_to_30m(raw_1m)
+                    return self._aggregate_1m_to_30m(raw_1m, complete_only=True)
 
         # Path 2: 隔离的 30m 缓存 (data/kline_minute_30m/) + 按需补拉
         cache_root = Path(self.repo.store.data_dir) / "kline_minute_30m"
@@ -693,6 +755,8 @@ class ScreenerService:
                 .tail(days)
                 .to_list()
             )
+        if target_dates and as_of not in target_dates:
+            target_dates = [*target_dates, as_of][-days:]
         if not target_dates:
             start_guess = as_of - timedelta(days=max(days * 2 + 5, 25))
             d = start_guess
@@ -715,20 +779,26 @@ class ScreenerService:
                         pass
 
         cached = pl.concat(cached_frames, how="vertical_relaxed") if cached_frames else empty
+        cutoff = cn_now().replace(tzinfo=None)
+        cached = closed_half_hours(cached, cutoff)
         sym_set = set(symbols)
         if cached.is_empty():
             missing_symbols = list(symbols)
         else:
+            ends = [_time(10), _time(10, 30), _time(11), _time(11, 30), _time(13, 30),
+                    _time(14), _time(14, 30), _time(15)]
+            required = max((datetime.combine(as_of, t) for t in ends if datetime.combine(as_of, t) <= cutoff),
+                           default=datetime.combine(as_of, _time()))
             stats = cached.group_by("symbol").agg(
-                pl.col("datetime").dt.date().max().alias("_max_date"),
+                pl.col("datetime").max().alias("_max_date"),
                 pl.len().alias("_n"),
             )
             ok_syms = set(
-                stats.filter((pl.col("_max_date") >= as_of) & (pl.col("_n") >= 60))["symbol"].to_list()
+                stats.filter((pl.col("_max_date") >= required) & (pl.col("_n") >= 60))["symbol"].to_list()
             )
             missing_symbols = [s for s in symbols if s not in ok_syms and s in sym_set]
 
-        if missing_symbols:
+        if missing_symbols and not local_only:
             from app.market_time import CN_TZ
             from app.services import kline_sync
             from app.tickflow.capabilities import CapabilitySet
@@ -774,6 +844,7 @@ class ScreenerService:
                     ).alias("amount"),
                 ]).drop_nulls(["symbol", "datetime", "close"])
 
+                fetched = closed_half_hours(fetched, cutoff)
                 # 除权对齐: 若 30m 源返回未复权价格 (匹配 raw_close 而非 qfq close), 按日线 qfq/raw 比例折算
                 if (
                     daily_history is not None

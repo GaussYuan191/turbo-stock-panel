@@ -104,6 +104,16 @@ def test_run_all_returns_fast_first_then_background_fills_cache(
     assert set(results) == {"fast_a", "fast_b", "slow_c"}
     assert all(r.get("computed_at") for r in results.values())
 
+    # 最后一条结果发布后还会整体写缓存并记录耗时，完成标志才是收尾完成的依据。
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        status = strategy_run_queue.MANAGER.task_status(resp["task_id"])
+        if status and status["complete"]:
+            assert not status["error"]
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("后台策略任务未完成")
     # 耗时已记录 → 下次按耗时升序 (快策略先算)
     timings = strategy_run_queue.load_run_timings(tmp_path)
     assert set(timings) == {"fast_a", "fast_b", "slow_c"}
@@ -213,6 +223,8 @@ def test_run_all_minute_timeframe_now_progressive(monkeypatch, tmp_path, fast_fi
     阻塞路径; 现在与日线同走单飞队列, 结果经 handle 快照合入 cached-summary。
     """
     engine = _FakeEngine({"m1": 0.01})
+    monkeypatch.setattr(_FakeService, "build_strategy_context",
+                        lambda *a, **kw: SimpleNamespace(minute_data_at={"1m": "2026-09-03 14:30"}))
     monkeypatch.setattr(screener_api, "ScreenerService", _FakeService)
     resp = screener_api.run_all(
         _request(tmp_path, engine),
@@ -226,6 +238,7 @@ def test_run_all_minute_timeframe_now_progressive(monkeypatch, tmp_path, fast_fi
     )
     # 渐进式响应形状: 结果 + pending 字段; fast_first_return 内策略已完成
     assert set(resp["results"]) == {"m1"}
+    assert resp["results"]["m1"]["minute_data_at"] == "2026-09-03 14:30"
     assert resp["complete"] is True
     assert resp["pending"] == []
     # 分钟结果不落 strategy_cache (日线语义) — 只能经 handle 快照合入 summary
@@ -386,3 +399,34 @@ def test_failed_cache_publication_does_not_report_strategy_result_available(monk
     })
     assert "a" not in result["results"]
     assert "a" in result["errors"]
+
+
+def test_minute_data_at_uses_actual_bar_not_daily_date_or_future_bucket():
+    from datetime import datetime
+
+    import polars as pl
+
+    from app.services.screener import latest_minute_bar
+
+    cutoff = datetime(2026, 9, 4, 14, 29)
+    bars = pl.DataFrame({"datetime": [datetime(2026, 9, 4, 14, 30), datetime(2026, 9, 3, 15)]})
+    assert latest_minute_bar(bars, cutoff) == "2026-09-03 15:00"
+    assert latest_minute_bar(bars, cutoff.replace(minute=30)) == "2026-09-04 14:30"
+    assert latest_minute_bar(pl.DataFrame(), cutoff) is None
+
+
+def test_minute_coverage_does_not_round_partial_bar_to_completed():
+    from datetime import datetime, timedelta
+
+    import polars as pl
+
+    from app.services.screener import ScreenerService, latest_minute_bar
+
+    start = datetime(2026, 9, 4, 13)
+    raw = pl.DataFrame([{
+        "symbol": "000001.SZ", "datetime": start + timedelta(minutes=i),
+        "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1,
+    } for i in [*range(61), 61, 61, *range(63, 91)]])
+    bars = ScreenerService._aggregate_1m_to_30m(raw, mark_complete=True)
+    assert latest_minute_bar(bars, start.replace(hour=15)) == "2026-09-04 14:00"
+    assert bars.drop("_complete").equals(ScreenerService._aggregate_1m_to_30m(raw))

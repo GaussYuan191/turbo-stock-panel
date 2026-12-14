@@ -504,6 +504,7 @@ export default function PortfolioOverview() {
           </Link>
         </div>
 
+        <Concentration key={activeAccount} account={activeAccount} data={quotes.data?.weights?.[activeAccount]} />
         {activeAccount === '__ALL__' && accountSummaries.length >= 2 && (
           <div className="mb-4">
             <div className="mb-2 text-xs font-medium text-secondary">多账户横向对比（点击卡片切入单账户明细）</div>
@@ -680,4 +681,35 @@ export default function PortfolioOverview() {
       )}
     </section>
   )
+}
+
+function Concentration({ account, data }: { account: string; data?: import('@/lib/api').PortfolioWeights }) {
+  const client = useQueryClient()
+  const limits = useQuery({ queryKey: QK.portfolioLimits, queryFn: api.portfolioLimits })
+  const [input, setInput] = useState('')
+  const save = useMutation({ mutationFn: api.setPortfolioLimit, onSuccess: v => client.setQueryData(QK.portfolioLimits, v) })
+  if (!data) return null
+  const pct = (v: number) => (100 * v).toFixed(1) + '%'
+  const stocks = Object.entries(data.stocks).sort((a,b) => b[1] - a[1])
+  const top = stocks.slice(0, 5)
+  const rule = limits.data?.rules[account]
+  return <section className="mb-4 space-y-2 rounded-card border border-border bg-surface p-3 text-xs text-secondary">
+    <strong>持仓集中度 · 估值覆盖 {stocks.length}/{stocks.length + data.missing.length} 只 · 可估值市值，不含现金</strong>
+    {top.length > 0 && <>
+      <p>最大单股 {top[0][0]} {pct(top[0][1])} · 前五合计 {pct(top.reduce((s, [,v]) => s + v, 0))}</p>
+      <details><summary className="cursor-pointer">单股及行业明细（当前分类）</summary>
+        {[stocks, Object.entries(data.industries)].map((group,i) => <p key={i}>{group.map(([k,v]) => k + ' ' + pct(v)).join(' · ')}</p>)}
+      </details>
+    </>}
+    {!!data.missing.length && <p className="text-warning">缺价未计入，占比仅供参考 · {data.missing.join('、')}</p>}
+    {!!data.carried.length && <p>沿用非实时价 · {data.carried.join('、')}</p>}
+    <div className="flex flex-wrap items-center gap-2">
+      单股上限 {rule ? rule.limit + '%' : '关闭'} · 仅实时全覆盖时提醒，≤ 上限恢复
+      <input aria-label="单股上限百分比" type="number" min="0" max="100" className="w-20 rounded bg-elevated p-1" value={input} onChange={e => setInput(e.target.value)} />%
+      <button disabled={save.isPending || !(+input > 0 && +input <= 100)} onClick={() => save.mutate({account, limit: +input})}>保存上限</button>
+      {rule && <button disabled={save.isPending} onClick={() => save.mutate({account, limit: null})}>关闭提醒</button>}
+      <Link to="/monitor" className="text-accent">监控记录</Link>
+      {(save.isError || limits.isError) && <span role="alert">提醒设置读写失败</span>}
+    </div>
+  </section>
 }

@@ -24,6 +24,7 @@ import {
   startAnalysis, findTodayReport, useHistoryReports,
   deleteReport, openHistoryReport, loadHistory,
 } from '@/lib/stockAnalysisStore'
+import { ResearchScore } from './ResearchScore'
 import { ResearchPanels } from './ResearchPanels'
 
 function loadSearchHistory(last: StockRef | null) {
@@ -226,6 +227,7 @@ export function StockAnalysis() {
             ) : (
               <>
                 <StockAnalysisBoard symbol={symbol} />
+                <ResearchScore key={'score-' + symbol} symbol={symbol} />
                 <ResearchPanels key={symbol} symbol={symbol} />
               </>
             )}

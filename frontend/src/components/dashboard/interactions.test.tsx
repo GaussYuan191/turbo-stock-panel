@@ -112,3 +112,20 @@ it('opens a leader separately from the sector constituents and falls back to the
   expect(host.querySelector('a[href="/concept-analysis"]')).toBeNull()
   expect(host.querySelector('a[href="/industry-analysis"]')).not.toBeNull()
 })
+
+it.each([
+  [158, 49, '76%'], [0, 8, '0%'], [8, 0, '100%'], [0, 0, '— · 无样本'], [undefined, 2, '数据不全'],
+] as const)('新高占比 %s / %s', async (high, low, expected) => {
+  Object.assign(ctx.data.trend, { new_high: high, new_low: low })
+  await render(widget('trend'))
+  expect(host.textContent).toContain('新高占比' + expected)
+  expect(host.querySelector('[title*="60日新高"]')).not.toBeNull()
+})
+
+it('封板率缺失与零值分开显示', async () => {
+  await render(widget('kpi'))
+  expect(host.textContent).toContain('封板率 —')
+  ctx.data.limit.seal_rate = 0
+  await render(widget('kpi'))
+  expect(host.textContent).toContain('封板率 0%')
+})

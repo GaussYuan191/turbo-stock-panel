@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { DatePicker } from '@/components/DatePicker'
 import { PageHeader } from '@/components/PageHeader'
@@ -24,7 +24,9 @@ export function buildBoardLadder(data?: LimitLadderResult, minimum = 2) {
 const statuses = { limit_up: '涨停', broken: '炸板', failed: '断板' }
 
 export default function BoardLeaders({ monitor = false }: { monitor?: boolean }) {
-  const [date, setDate] = useState('')
+  const [params] = useSearchParams()
+  const linkedDate = params.get('date') ?? ''
+  const [date, setDate] = useState(/^\d{4}-\d{2}-\d{2}$/.test(linkedDate) ? linkedDate : '')
   const [height, setHeight] = useState<number | null>(null)
   const [status, setStatus] = useState(monitor ? '' : 'limit_up')
   const [theme, setTheme] = useState('')

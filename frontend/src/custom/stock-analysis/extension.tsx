@@ -7,6 +7,8 @@ export const StockAnalysis = lazy(() => import('./Page').then(m => ({ default: m
 const extension: FrontendExtension = {
   id: 'official.stock-analysis',
   apiVersion: 1,
+  slots: [{ name: 'stock-preview.tabs', id: 'research-score', label: '研究评分',
+    component: lazy(() => import('./ResearchScore').then(m => ({ default: m.ResearchScore }))) }],
   routes: [
     { id: 'stock-analysis', path: '/stock-analysis', component: StockAnalysis },
   ],

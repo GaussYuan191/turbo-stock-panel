@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, Suspense } from 'react'
+import extension from './extension'
+import { SignalFollowupPanel } from '@/pages/backtest/SignalFollowupPanel'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -41,6 +43,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  vi.spyOn(api, 'extDataList').mockResolvedValue({ items: [] })
+  vi.spyOn(api, 'researchScore').mockImplementation(async symbol => ({ symbol, date: '2026-12-11', version: 'v1', total: null, items: [] }))
   vi.spyOn(api, 'klineDaily').mockRejectedValue(new Error('test: no quotes'))
   vi.spyOn(api, 'stockAnalysisLevels').mockRejectedValue(new Error('test: no levels'))
 })
@@ -100,4 +104,44 @@ it('keeps a deleted current stock out of history after refresh until an explicit
   expect(list()).toEqual([])
   await search(first)
   expect(list()).toEqual([first.symbol])
+})
+
+it('研究分同标的展示且切股不保留前一分数', async () => {
+  vi.mocked(api.researchScore).mockImplementation(async symbol => ({
+    symbol, date: '2026-12-11', version: 'v1', total: symbol === stocks[0].symbol ? 80 : null, items: [],
+  }))
+  await render(path + '?symbol=' + stocks[0].symbol)
+  await act(async () => { await new Promise(r => setTimeout(r, 25)) })
+  expect(host.textContent).toContain('80 / 100')
+  await search(stocks[1])
+  await act(async () => { await new Promise(r => setTimeout(r, 25)) })
+  expect(host.textContent).not.toContain('80 / 100')
+  expect(host.textContent).toContain('总分不可计算')
+})
+
+it('个股详情的研究评分标签与个股分析使用同一日期和评分', async () => {
+  const slot = extension.slots!.find(s => s.name === 'stock-preview.tabs')
+  if (!slot || slot.name !== 'stock-preview.tabs') throw new Error('缺少评分标签')
+  const Tab = slot.component
+  const symbol = stocks[0].symbol
+  vi.mocked(api.researchScore).mockResolvedValue({ symbol, date: '2026-12-11', version: 'v1', total: 80, items: [] })
+  await render(path + '?symbol=' + symbol)
+  await act(async () => { await new Promise(r => setTimeout(r, 25)) })
+  expect(host.textContent).toContain('80 / 100')
+  await act(async () => root.render(<QueryClientProvider client={client}><Suspense fallback={null}>
+    <Tab symbol={symbol} name={null} />
+  </Suspense></QueryClientProvider>))
+  expect(host.textContent).toContain('80 / 100')
+  expect(host.textContent).toContain('2026-12-11')
+})
+
+it('候选表现区分未成交、缺行情与未到期', async () => {
+  await act(async () => root.render(<SignalFollowupPanel report={{ count: 1, filled: 0, coverage: [1,0,0], rows: [{
+    symbol: '000001.SZ', date: '2026-12-11', time: '14:30', fill: '涨停拒买', net: null, gap: 0,
+    periods: [{ state: '完整', gain: .01, excess: -.01, mae: -.02 }, { state: '缺行情' }, { state: '未到期' }],
+  }] }} />))
+  expect(host.textContent).toContain('1.00% / -1.00% / -2.00%')
+  expect(host.textContent).toContain('缺行情')
+  expect(host.textContent).toContain('未到期')
+  expect(host.textContent).toContain('涨停拒买—')
 })

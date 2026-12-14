@@ -72,6 +72,7 @@ EXPECTED_OPEN_ENDPOINTS: set[str] = {
     "GET /api/regime/history",
     "GET /api/regime/latest",
     "GET /api/regime/mainline",
+    "GET /api/regime/mainline/metrics",
     "GET /api/regime/phases",
     "GET /api/regime/states",
     "GET /api/screener/cached",

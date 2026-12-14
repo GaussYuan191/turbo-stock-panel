@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date as date_cls
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -173,6 +174,8 @@ class SaveReportRequest(BaseModel):
     focus: str = ""
     content: str
     summary: str = ""
+    benchmark_at: int | None = None
+    seal_quality: Literal["corrected", "uncorrected", "missing", "unknown"] | None = None
     emotion_score: int | None = None
     emotion_label: str = ""
     push: bool = False  # 是否显式外发推送(manual 模式下需显式传 true)
@@ -182,6 +185,11 @@ class SaveReportRequest(BaseModel):
 def list_reports(request: Request):
     """获取全部历史复盘(按时间降序,后端已裁剪到上限)。"""
     return {"reports": market_recap_reports.list_reports()}
+
+
+@router.post("/verify")
+def verify_reports(request: Request):
+    return market_recap_reports.verify_reports(request.app.state.repo)
 
 
 @router.post("/reports")
@@ -194,6 +202,8 @@ def save_report(request: Request, req: SaveReportRequest):
         "focus": req.focus,
         "content": req.content,
         "summary": req.summary,
+        "seal_quality": req.seal_quality,
+        "benchmark_at": req.benchmark_at,
         "emotion_score": req.emotion_score,
         "emotion_label": req.emotion_label,
     })

@@ -254,7 +254,7 @@ async def test_recap_stream_includes_global_news_watchlist_and_slot_meta(monkeyp
         "emotion": {"score": 68, "label": "偏暖"},
         "breadth": {"up": 3200, "down": 1500, "flat": 100, "up_pct": 66.7},
         "amount": {"total": 1.2e12},
-        "limit": {"limit_up": 72, "broken": 14, "limit_down": 3, "seal_rate": 83.7, "max_boards": 5},
+        "limit": {"limit_up": 72, "broken": 14, "limit_down": 3, "seal_rate": 83.7, "sealed_ready": False, "max_boards": 5},
         "trend": {"above_ma5_pct": 65, "above_ma20_pct": 58, "above_ma60_pct": 51},
         "activity": {"avg_turnover": 2.4, "vol_ratio": 1.18},
     }
@@ -310,6 +310,8 @@ async def test_recap_stream_includes_global_news_watchlist_and_slot_meta(monkeyp
     ]
     meta_evt = events[0]
     assert meta_evt["type"] == "meta"
+    assert meta_evt["seal_quality"] == "uncorrected"
+    assert "未修正" in meta_evt["summary"]
     assert meta_evt["slot"] == "midday"
     assert meta_evt["slot_label"] == "午盘前瞻"
     assert meta_evt["global_count"] == 1
@@ -319,6 +321,7 @@ async def test_recap_stream_includes_global_news_watchlist_and_slot_meta(monkeyp
 
     sys_msg = captured[0][0]["content"]
     user_msg = captured[0][1]["content"]
+    assert "封板数据未修正" in user_msg
     assert "12:55" in sys_msg
     assert "恒生科技" in user_msg
     assert "午间重大产业政策落地" in user_msg
@@ -371,6 +374,22 @@ def test_api_context_and_reports_slot_compatibility(monkeypatch, tmp_path):
     list_resp = client.get("/api/market-recap/reports")
     assert list_resp.status_code == 200
     assert list_resp.json()["reports"][0]["slot"] == "post_close"
+    assert "seal_quality" not in list_resp.json()["reports"][0]
+    monkeypatch.setattr("app.services.preferences.get_review_push_mode", lambda: "manual")
+    payload = {"as_of": "2026-12-04", "content": "复盘", "seal_quality": "corrected"}
+    assert client.post("/api/market-recap/reports", json=payload).status_code == 200
+    assert client.get("/api/market-recap/reports").json()["reports"][0]["seal_quality"] == "corrected"
+    payload["seal_quality"] = "invalid"
+    assert client.post("/api/market-recap/reports", json=payload).status_code == 422
+
+
+def test_seal_quality_missing_and_zero():
+    missing = market_recap._build_breadth_block({"limit": {"sealed_ready": True}})
+    assert "封板率 —" in missing and "封板数据不全" in missing
+    zero = market_recap._build_breadth_block({"limit": {
+        "sealed_ready": True, "limit_up": 0, "broken": 1, "limit_down": 0, "seal_rate": 0,
+    }})
+    assert "封板率 0%" in zero and "封板数据已修正" in zero
 
 
 # ---------------------------------------------------------------- 5. 多时段调度偏好 & 节假日跳过

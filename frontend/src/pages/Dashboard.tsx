@@ -8,7 +8,7 @@ import { api, type AlertEvent, type DataStatus } from '@/lib/api'
 import { getFrontendExtensionRoutes } from '@/extensions/registry'
 import { QK } from '@/lib/queryKeys'
 import { DimensionMembersDialog, type DimensionMembersTarget } from '@/components/DimensionMembersDialog'
-import { useDataStatus, useCapabilities, usePreferences } from '@/lib/useSharedQueries'
+import { useDataStatus, useCapabilityMatrix, usePreferences } from '@/lib/useSharedQueries'
 import { preparationInterval } from '@/lib/refreshPolicy'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import type { NavItem } from '@/lib/listNav'
@@ -103,10 +103,10 @@ export function Dashboard() {
     turnover_leaders: snapshot.turnover_leaders.length ? snapshot.turnover_leaders : fallback.turnover_leaders,
     active_leaders: snapshot.active_leaders.length ? snapshot.active_leaders : fallback.active_leaders,
   } : snapshot
-  const caps = useCapabilities()
-  const hasDepth = !!caps.data?.capabilities?.['depth5.batch']
+  const matrix = useCapabilityMatrix()
+  const hasDepth = matrix.data?.capabilities.find(cap => cap.id === 'depth5')?.usable === true
   const sealedReady = !!data?.limit?.sealed_ready
-  const isSealedDegrade = !hasDepth || !sealedReady
+  const isSealedDegrade = !sealedReady
   // 空态引导文案按当前数据源分流: TickFlow 源提"免费服务器", 其他源提"当前数据源",
   // 弱化与默认 TickFlow 的隐式绑定 (None 档/免费 Key 等 TickFlow 概念仅在其被选中时出现)
   const prefs = usePreferences()
@@ -214,7 +214,8 @@ export function Dashboard() {
   const score = data.emotion?.score ?? 50
   const latestDate = dataStatus.data?.enriched?.latest_date ?? null
   const currentDate = selectedDate ?? data.as_of ?? ''
-  const quoteRunning = (!selectedDate || selectedDate === latestDate) && data.quote_status?.running
+  const quoteRunning = !selectedDate && data.quote_status?.running && !data.quote_status.paused
+    && data.quote_status.is_trading_hours === true && data.quote_status.mode === 'full_market'
   // 实时模式: none / watchlist / full_market。
   // watchlist 模式仅自选 ≤5 只实时, 看板呈现的大盘数据实为盘后快照, 需提示避免误读。
   const quoteMode = data.quote_status?.mode as ('none' | 'watchlist' | 'full_market') | undefined
@@ -260,7 +261,7 @@ export function Dashboard() {
       )}
       {/* 无除权因子能力时的同步前置确认 */}
       {adjGate.dialog}
-      <div className="relative mb-1.5 flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-card border border-border bg-gradient-to-r from-surface/90 to-surface/70 px-3 py-1.5 shadow-[0_1px_3px_hsl(var(--border)/0.4)] backdrop-blur-sm">
+      <div className="relative mb-1.5 max-md:ml-14 flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-card border border-border bg-gradient-to-r from-surface/90 to-surface/70 px-3 py-1.5 shadow-[0_1px_3px_hsl(var(--border)/0.4)] backdrop-blur-sm">
         <div className="pointer-events-none absolute left-0 top-0 h-full w-1 bg-gradient-to-b from-accent to-accent/20" aria-hidden />
         <div className="flex items-center gap-2">
           <Gauge className="h-4 w-4 text-accent" />
@@ -276,7 +277,10 @@ export function Dashboard() {
             {data.emotion.label} · {score}
           </span>
         </div>
-        <div className="flex items-center gap-3 text-[11px] text-muted">
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+          <span>{selectedDate ? '历史回看' : '行情日'}</span>
+          {selectedDate && <button className="text-accent" onClick={() => setSelectedDate(undefined)}>回到最新</button>}
+          {selectedDate && selectedDate !== data.as_of && <span className="text-warning">实际行情 {data.as_of ?? '时间未知'}</span>}
           {currentDate ? (
             <DatePicker
               value={currentDate}
@@ -286,10 +290,10 @@ export function Dashboard() {
               className="w-32"
             />
           ) : (
-            <span className="font-mono text-secondary">—</span>
+            <span className="font-mono text-secondary">时间未知</span>
           )}
           <span className="flex items-center gap-1"><Timer className="h-3 w-3" />{quoteAge(data.quote_status?.quote_age_ms)}</span>
-          <span className={quoteRunning ? 'text-accent' : 'text-warning'}>{quoteRunning ? '实时' : '非实时'}</span>
+          <span className={quoteRunning ? 'text-accent' : 'text-warning'}>{quoteRunning ? '实时' : data.quote_status?.paused ? '同步暂停' : '非实时'}</span>
           <button
             onClick={handleRefresh}
             disabled={manualFetching}

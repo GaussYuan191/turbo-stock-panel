@@ -40,6 +40,7 @@ vi.mock('@/lib/api', () => ({ api: {
 vi.mock('@/lib/useSharedQueries', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/useSharedQueries')>(),
   useSettings: () => ({ data: { onboarding_completed: true } }),
+  useDataStatus: () => ({ data: undefined }),
   useCapabilityMatrix: () => ({ data: { capabilities: [] } }),
   usePreferences: () => ({ data: layoutMocks.prefs }),
   useVersion: () => ({ data: { version: '0.4.1' } }),

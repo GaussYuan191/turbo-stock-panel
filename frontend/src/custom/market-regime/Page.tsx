@@ -27,6 +27,7 @@ import { DatePicker } from '@/components/DatePicker'
 import { toast } from '@/components/Toast'
 import { Modal } from '@/components/Modal'
 import { cn } from '@/lib/cn'
+import { PersistenceTable } from './PersistenceTable'
 import './Regime.css'
 
 const STATE_ORDER: RegimeState[] = ['strong', 'lean_strong', 'range', 'lean_weak', 'weak']
@@ -157,13 +158,13 @@ function SectionTitle({ icon: Icon, title, hint }: { icon: typeof Activity; titl
 const cardCls = 'regime-panel'
 
 // ── 主组件 ────────────────────────────────────────────────
-export function Regime() {
+export function Regime({ phaseDate = '' }: { phaseDate?: string }) {
   const qc = useQueryClient()
   const [range, setRange] = useState<RangePreset>('1y')
-  const [asOfDate, setAsOfDate] = useState('')
+  const [asOfDate, setAsOfDate] = useState(phaseDate)
   // 视图 tab: 市场环境(状态/趋势/日历) 与 情绪周期(阶段/主线) 两组内容同页切换,
   // 避免单页过长需要大幅滚动。两组共用时间范围与重算入口。
-  const [view, setView] = useState<'regime' | 'phase'>('regime')
+  const [view, setView] = useState<'regime' | 'phase'>(phaseDate ? 'phase' : 'regime')
   const [customOpen, setCustomOpen] = useState(false)
   // 日历热力图显示模式: false=单行(月份网格横向排列+滚动条, 默认), true=展开(换行完整网格)
   const [calendarExpanded, setCalendarExpanded] = useState(false)
@@ -201,7 +202,7 @@ export function Regime() {
   const [autoSyncing, setAutoSyncing] = useState(false)
   useEffect(() => {
     const cov = coverage.data
-    if (!cov || autoSyncedRef.current) return
+    if (endDate || !cov || autoSyncedRef.current) return
     if (cov.rows > 0 && cov.latest_date && cov.enriched_latest_date && cov.enriched_latest_date > cov.latest_date) {
       autoSyncedRef.current = true
       setAutoSyncing(true)
@@ -219,7 +220,7 @@ export function Regime() {
         .catch(() => { /* 自动补算失败时不打断已有历史查看 */ })
         .finally(() => setAutoSyncing(false))
     }
-  }, [coverage.data, qc])
+  }, [coverage.data, qc, endDate])
   const rows: RegimeRow[] = history.data?.rows ?? []
   // 年数/自定义窗口通过 limit 拉取, 阶段与主线接口只接受日期边界。
   // 用已返回交易日收口, 避免主图为近一年、统计却混入全部历史。
@@ -264,9 +265,9 @@ export function Regime() {
   const latestMainlines = useMemo(() => {
     const mlRows = mainline.data?.rows ?? []
     if (mlRows.length === 0) return []
-    const lastDate = mlRows[mlRows.length - 1].date
+    const lastDate = detailEnd
     return mlRows.filter(r => r.date === lastDate && r.rank <= 3)
-  }, [mainline.data])
+  }, [mainline.data, detailEnd])
 
   // ── 时间轴点击选中日: 当日行 + 当日主线 top3 (主查询窗口内可回看任意一天) ──
   const selRow = useMemo(
@@ -789,7 +790,7 @@ export function Regime() {
               >
                 <span className="regime-state-dot" style={{ backgroundColor: MARKET_PHASE_COLORS[phaseStreak?.phase ?? 'repair'] }} />
                 {MARKET_PHASE_LABELS[phaseStreak?.phase ?? 'repair']}
-                {phaseStreak && <small>第 {phaseStreak.streak} 天</small>}
+                {phaseStreak && <small>{phaseStreak.streak === rows.length ? '至少' : '第'} {phaseStreak.streak} 天</small>}
             </p>
             {phaseStreak && (
               <p title={MARKET_PHASE_GUIDE[phaseStreak.phase].meaning}>
@@ -1008,8 +1009,11 @@ export function Regime() {
               </button>
             ))}
           </div>
-          <span>按所选范围内的榜首天数排序</span>
+          <span>点击上方时间轴，回看对应交易日</span>
         </div>
+        {mainline.isLoading ? <p role="status">正在加载主线排行…</p> : mainline.isError
+          ? <button className="regime-action" onClick={() => void mainline.refetch()}>主线加载失败，点击重试</button>
+          : detailEnd && <PersistenceTable kind={mainlineKind} active={view === 'phase'} days={rows} ranks={mainline.data?.rows ?? []} date={selDate ?? detailEnd} />}
         <div id="regime-mainline-filter" hidden={!filterOpen}>
           {filterOpen && (
             <MainlineFilterPanel
@@ -1021,6 +1025,7 @@ export function Regime() {
             />
           )}
         </div>
+        <h3 className="mt-4 text-xs font-semibold text-secondary">所选范围 · 榜首天数排名</h3>
         <div className="mt-2 table-scroll">
           <table className="w-full min-w-[560px] text-left text-[12px]">
             <thead>

@@ -52,7 +52,35 @@ def save_report(report: dict) -> dict:
     payload = dict(report)
     if payload.get("slot") not in _VALID_SLOTS:
         payload["slot"] = "post_close"
-    return _normalize_slot_field(_store.save_report(payload))
+    from uuid import uuid4
+
+    from app.services.recap_verification import capture
+
+    with _store._lock:
+        reports = _store.list_reports()
+        for old in reports:
+            if all(old.get(k) == payload.get(k) for k in ("as_of", "slot", "content", "focus")):
+                return _normalize_slot_field(old)
+        payload["id"] = "mkr_" + uuid4().hex
+        payload["created_at"] = _store._now_iso()
+        payload["forecasts"] = capture(payload)
+        from app.config import settings
+        from app.services.regime_builder import load_regime_history
+        history = load_regime_history(settings.data_dir)
+        if {"date", "phase"} <= set(history.columns):
+            prior = [(str(day), phase) for day, phase in history.select("date", "phase").iter_rows()
+                     if str(day) < str(payload.get("as_of"))]
+            if prior:
+                day, phase = max(prior, key=lambda pair: pair[0])
+                for call in payload["forecasts"]:
+                    call.update(phase=phase, phase_date=day)
+        _store._save_all([payload, *reports])
+    return payload
+
+
+def verify_reports(repo):
+    from app.services.recap_verification import verify
+    return verify(_store, repo)
 
 
 def delete_report(report_id: str) -> bool:

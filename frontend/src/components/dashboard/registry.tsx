@@ -10,6 +10,7 @@ import { Suspense, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BarChart3, BellRing, Flame, LineChart, Link2, Sparkles, Target, TrendingUp, TrendingDown, Coins, Repeat } from 'lucide-react'
 import type { AlertEvent, OverviewMarket } from '@/lib/api'
+import { sealQuality, sealRateText, SEAL_LABELS } from '@/lib/sealQuality'
 import { fmtBigNum } from '@/lib/format'
 import { toNavItems, type NavItem } from '@/lib/listNav'
 import type { DimensionMembersTarget } from '@/components/DimensionMembersDialog'
@@ -116,6 +117,7 @@ function LadderMetric({ to, label, className, children }: {
 
 function KpiWidget({ ctx }: { ctx: WidgetCtx }) {
   const { data, hasDepth, isSealedDegrade, sealedReady } = ctx
+  const quality = sealQuality(data.limit)
   const strongUp = data.breadth.strong_up ?? 0
   const strongDown = data.breadth.strong_down ?? 0
   const upLadder = ladderHref(ctx)
@@ -128,13 +130,13 @@ function KpiWidget({ ctx }: { ctx: WidgetCtx }) {
       <KpiCell label="个股涨 / 平 / 跌" value={<><span className="text-bull">{data.breadth.up}</span><span className="text-muted">/</span><span className="text-muted">{data.breadth.flat}</span><span className="text-muted">/</span><span className="text-bear">{data.breadth.down}</span></>} sub={`上涨率 ${data.breadth.up_pct.toFixed(1)}%`} />
       <KpiCell label="强势 / 弱势" value={<><span className="text-bull">{strongUp}</span><span className="text-muted">/</span><span className="text-bear">{strongDown}</span></>} sub="涨跌 ≥3%" />
       <KpiCell
-        label={<span className="inline-flex items-center gap-1">涨停 / 跌停<SealedBadge degraded={isSealedDegrade} hasDepth={hasDepth} isHistorical={false} sealedReady={sealedReady} sealedCountsUp={{ real: data.limit.limit_up, fake: data.limit.fake_up ?? 0, pending: 0 }} sealedCountsDown={{ real: data.limit.limit_down, fake: data.limit.fake_down ?? 0, pending: 0 }} rawUp={data.limit.limit_up + (data.limit.fake_up ?? 0)} rawDown={data.limit.limit_down + (data.limit.fake_down ?? 0)} invalidateKeys={['overview-market', 'limit-ladder']} /></span>}
+        label={<span className="inline-flex items-center gap-1">涨停 / 跌停{quality === 'missing' || quality === 'unknown' ? <span className="text-warning">{SEAL_LABELS[quality]}</span> : <SealedBadge degraded={isSealedDegrade} hasDepth={hasDepth} isHistorical={!!ctx.asOf} sealedReady={sealedReady} sealedCountsUp={{ real: data.limit.limit_up, fake: data.limit.fake_up ?? 0, pending: 0 }} sealedCountsDown={{ real: data.limit.limit_down, fake: data.limit.fake_down ?? 0, pending: 0 }} rawUp={data.limit.limit_up + (data.limit.fake_up ?? 0)} rawDown={data.limit.limit_down + (data.limit.fake_down ?? 0)} invalidateKeys={['overview-market', 'limit-ladder']} />}</span>}
         value={<>
           <LadderMetric to={upLadder} label={`查看涨停梯队，${data.limit.limit_up}只`} className="text-bull">{data.limit.limit_up}</LadderMetric>
           <span className="text-muted">/</span>
           <LadderMetric to={downLadder} label={`查看跌停梯队，${data.limit.limit_down}只`} className="text-bear">{data.limit.limit_down}</LadderMetric>
         </>}
-        sub={`封板率 ${(data.limit.seal_rate ?? 0).toFixed(0)}%`}
+        sub={`封板率 ${sealRateText(data.limit.seal_rate)}`}
       />
       <KpiCell
         label="最高连板"
@@ -158,6 +160,10 @@ function KpiWidget({ ctx }: { ctx: WidgetCtx }) {
 
 function TrendWidget({ ctx }: { ctx: WidgetCtx }) {
   const { data } = ctx
+  const { new_high: high, new_low: low } = data.trend
+  const missing = !Number.isFinite(high) || !Number.isFinite(low)
+  const share = missing ? '数据不全' : high + low === 0 ? '— · 无样本' : `${Math.round(high / (high + low) * 100)}%`
+  const tone = missing || high + low === 0 ? 'text-muted' : high >= low ? 'text-bull' : 'text-bear'
   return (
     <div className="flex h-full flex-col">
       <div>
@@ -169,16 +175,16 @@ function TrendWidget({ ctx }: { ctx: WidgetCtx }) {
           <MiniMetric label="站上MA60" value={`${data.trend.above_ma60_pct.toFixed(0)}%`} cls="text-accent" />
           <MiniMetric label="60日新高" value={`${compactCount(data.trend.new_high)}`} cls="text-bull" />
           <MiniMetric label="60日新低" value={`${compactCount(data.trend.new_low)}`} cls="text-bear" />
-          <MiniMetric label="高低比" value={`${data.trend.new_high + data.trend.new_low > 0 ? Math.round(data.trend.new_high / (data.trend.new_high + data.trend.new_low) * 100) : 50}%`} cls={data.trend.new_high >= data.trend.new_low ? 'text-bull' : 'text-bear'} />
+          <MiniMetric label={<span title="60日新高家数 ÷（60日新高家数 + 60日新低家数）">新高占比</span>} value={share} cls={tone} />
         </div>
       </div>
       <div className="mt-1.5 border-t border-border pt-1.5">
         <SectionTitle icon={Target} title="实用监控" hint="盘中观察" />
         <div className="grid grid-cols-3 gap-1.5">
-          <MiniMetric label="炸板" value={`${data.limit.broken ?? 0}`} cls="text-warning" />
-          <MiniMetric label="跌停" value={`${data.limit.limit_down ?? 0}`} cls="text-bear" />
+          <MiniMetric label="炸板" value={`${data.limit.broken ?? '—'}`} cls="text-warning" />
+          <MiniMetric label="跌停" value={`${data.limit.limit_down ?? '—'}`} cls="text-bear" />
           <MiniMetric label="站上MA60" value={`${data.trend.above_ma60_pct.toFixed(0)}%`} cls="text-accent" />
-          <MiniMetric label="新高/新低" value={`${compactCount(data.trend.new_high)}/${compactCount(data.trend.new_low)}`} cls={data.trend.new_high >= data.trend.new_low ? 'text-bull' : 'text-bear'} />
+          <MiniMetric label="新高/新低" value={`${compactCount(data.trend.new_high)}/${compactCount(data.trend.new_low)}`} cls={tone} />
           <MiniMetric label="高换手数" value={`${data.activity.high_turnover}`} cls="text-accent" />
           <MiniMetric label="放量占比" value={`${fmtPrice(data.activity.high_vol_ratio, 1)}%`} cls="text-accent" />
         </div>
@@ -294,7 +300,7 @@ export const WIDGET_DEFS: WidgetDef[] = [
         <>
           <SectionTitle icon={Flame} title="涨停梯队"
             action={to ? { to, label: '完整梯队' } : undefined}
-            hint={<span className="inline-flex items-center gap-1">{`涨停 ${ctx.data.limit.limit_up}`}{ctx.isSealedDegrade && <span className="text-[9px] px-1 rounded bg-yellow-500/10 text-yellow-600 dark:text-yellow-500">{ctx.hasDepth ? '未修正' : '降级'}</span>}</span>}
+            hint={<span className="inline-flex items-center gap-1">{`涨停 ${ctx.data.limit.limit_up}`}{ctx.isSealedDegrade && <span className="text-[9px] px-1 rounded bg-yellow-500/10 text-yellow-600 dark:text-yellow-500">{SEAL_LABELS[sealQuality(ctx.data.limit)]}</span>}</span>}
           />
           <LadderMini limit={ctx.data.limit} activeSymbol={ctx.activeSymbol('ladder')}
             onStockClick={(symbol, name, navList) => ctx.openStock('ladder', symbol, name, navList)}

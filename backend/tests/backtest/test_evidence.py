@@ -214,6 +214,7 @@ def test_real_service_checks_and_persists_exact_result_inputs(service_factory, t
     assert load_evidence(tmp_path, result.run_id) == result.evidence
     assert result.evidence["data"]["datasets"]
     assert result.evidence["config"]["asset_type"] == "stock"
+    assert result.evidence["outputs"]["signal_followup"]["count"] > 0
     assert service.engine._evidence is None
     assert result.evidence["execution_timing"]["status"] == "passed"
 
@@ -338,7 +339,16 @@ def test_panel_audit_freezes_external_timeseries_values(service_factory, monkeyp
 def test_report_path_rejects_symlink_even_inside_data_directory(tmp_path):
     target = tmp_path / "other"
     target.mkdir()
-    (tmp_path / "backtest_runs").symlink_to(target, target_is_directory=True)
+    link = tmp_path / "backtest_runs"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # 无创建符号链接权限的 Windows 环境，仍用真实目录重定向验证越界拒绝。
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
     with pytest.raises(ValueError, match="目录无效"):
         save_evidence(tmp_path, {"schema_version": 1, "run_id": "012345abcd"})
 
@@ -445,6 +455,9 @@ def test_minute_replay_checks_intraday_future_and_tracks_minute_inputs(tmp_path,
     assert result.error is None
     assert result.evidence["lookahead"]["status"] == ("failed" if leak else "passed")
     assert len([key for key in result.evidence["data"]["datasets"] if key.startswith("minute_replay/")]) == 4
+    report = result.evidence["outputs"]["signal_followup"]
+    assert report["count"] == 4
+    assert report["filled"] == len(result.trades)
 
 
 @pytest.mark.parametrize("backend", ["matrix_native", "polars_expr"])

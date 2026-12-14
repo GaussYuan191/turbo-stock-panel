@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef, useCallback, useId, memo, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { SignalFollowupPanel } from './SignalFollowupPanel'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Play, FlaskConical, Clock, Loader2, Square, Search, Plus, X, SlidersHorizontal, BarChart3, Gauge, Zap, ListPlus, HelpCircle, ChevronRight, AlertTriangle, Layers, BookmarkPlus, Download, Filter, Star, TrendingUp, CalendarRange, RefreshCw } from 'lucide-react'
@@ -2628,6 +2629,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
           </p>
         )}
         {result && <BacktestEvidencePanel key={result.run_id} evidence={result.evidence} />}
+        {result?.evidence?.outputs?.signal_followup && <SignalFollowupPanel report={result.evidence.outputs.signal_followup} />}
 
         {/* 旧全量模拟结果: 固定前瞻收益统计 (兼容历史缓存结果) */}
         {result && !result.error && result.stats && result.stats.mode === 'full' && result.stats.full_kind !== 'candidate_execution' && (

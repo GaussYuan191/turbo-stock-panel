@@ -268,3 +268,17 @@ def test_cached_result_overlays_live_quotes(monkeypatch, tmp_path):
     assert row["change_pct"] == 0.04483
     assert row["score"] == 50.0
     assert payload["today_ever_rows"]["002543.SZ"]["close"] == 8.39
+
+
+def test_cross_day_minute_summary_is_only_returned_for_requested_task(monkeypatch, tmp_path):
+    item = {"as_of": "2026-12-11", "minute_data_at": "2026-12-11 14:30", "total": 2}
+    monkeypatch.setattr(screener_api.strategy_run_queue, "MANAGER", SimpleNamespace(
+        task_status=lambda tid: {"id": tid, "complete": True},
+        minute_summaries=lambda **kw: [{"as_of": item["as_of"], "task_id": "m", "results": {"m1": item}}],
+    ))
+    monkeypatch.setattr(screener_api, "_cached_with_realtime", lambda req: {"as_of": "2026-12-09", "results": {}})
+    request = _request(tmp_path)
+    assert screener_api.get_cached_summary(request)["results"] == {}
+    summary = screener_api.get_cached_summary(request, task_id="m")
+    assert summary["as_of"] == "2026-12-09"
+    assert summary["results"]["m1"] == item

@@ -32,6 +32,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/stock-analysis", tags=["stock-analysis"])
 
 
+@router.get("/research-score")
+def research_score(request: Request, symbol: str, flow: str = Query("", max_length=160)):
+    from app.services.research_score import diagnose
+
+    if not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", symbol):
+        raise HTTPException(400, "无效的股票代码")
+    repo = request.app.state.repo
+    if repo.resolve_asset_type(symbol) != "stock":
+        raise HTTPException(400, "研究评分仅支持 A 股股票")
+    return diagnose(repo, symbol, flow)
+
+
 @router.get("/messages")
 def stock_messages(request: Request, symbol: str, kind: str, name: str = ""):
     from app.services.stock_messages import MessagesUnavailableError, get_stock_messages

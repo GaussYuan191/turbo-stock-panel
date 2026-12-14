@@ -244,3 +244,32 @@ it.each(['single', 'all'] as const)('refreshes %s strategy prices on ordinary qu
   expect(host.querySelector('output')?.textContent).toBe('000001.SZ 12 0.02')
   expect(api.screenerCachedSummary).toHaveBeenCalledTimes(1)
 })
+
+it('分钟数据时间独立于日线，单跑结果不会被旧摘要冒充', async () => {
+  vi.mocked(api.screenerRunPreset).mockResolvedValueOnce({
+    as_of: '2026-11-09', minute_data_at: '2026-11-09 14:30',
+    strategy: 'minute', total: 2, rows: [{ symbol: '000002.SZ' }], elapsed_ms: 2,
+  })
+  await render()
+  await clickCard('分钟策略')
+  expect(host.textContent).toContain('日线指标 ' + day)
+  expect(host.textContent).toContain('分钟 K 2026-11-09 14:30')
+  expect(host.textContent).toContain('结果日 2026-11-09')
+  await clickCard('日线策略')
+  expect(host.textContent).not.toContain('结果日 2026-11-09')
+  expect(host.querySelector('output')?.textContent).toContain('000001.SZ')
+})
+
+it('切换资产后忽略上一次尚未返回的分钟结果', async () => {
+  let resolve!: (result: Awaited<ReturnType<typeof api.screenerRunPreset>>) => void
+  vi.mocked(api.screenerRunPreset).mockReturnValueOnce(new Promise(r => { resolve = r }))
+  await render()
+  await clickCard('分钟策略')
+  await clickCard('ETF')
+  await act(async () => resolve({
+    as_of: day, strategy: 'minute', total: 1, rows: [{ symbol: '000002.SZ' }], elapsed_ms: 2,
+  }))
+  await tick()
+  expect(host.textContent).not.toContain('000002.SZ')
+  expect(host.textContent).not.toContain('日线指标 ' + day)
+})

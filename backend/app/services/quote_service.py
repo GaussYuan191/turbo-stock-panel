@@ -1541,6 +1541,10 @@ class QuoteService:
             execution_events: list[dict] = []
             engine = None
 
+            if stock_ready and self._repo is not None:
+                from app.custom.research_flow.limits import schedule
+                schedule(self._repo, self)
+
             # 通用监控规则评估 (统一引擎: signal/price/market/strategy)
             if self._app_state:
                 engine = getattr(self._app_state, "monitor_engine", None)

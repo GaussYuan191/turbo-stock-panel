@@ -196,3 +196,19 @@ def test_update_cache_strategy_keeps_warnings(tmp_path):
     cached = strategy_cache.read_cache(tmp_path)
     assert cached["results"]["s1"]["warnings"] == ["数据不足"]
     assert cached["results"]["other"]["total"] == 1  # 同日其余策略不受影响
+
+
+def test_minute_preset_uses_its_own_bar_frequency(monkeypatch, tmp_path):
+    svc = _CoverageSvc([])
+    engine = _MinimalEngine()
+    monkeypatch.setattr(engine, "get", lambda sid: SimpleNamespace(meta={}, minute_freq="30m"))
+    monkeypatch.setattr(svc, "build_strategy_context", lambda *a, **kw: SimpleNamespace(
+        as_of=svc.latest_date(), minute_data_at={"1m": "2026-09-10 14:45", "30m": "2026-09-10 14:30"},
+    ))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path)), strategy_engine=engine,
+    )))
+    monkeypatch.setattr(screener_api, "ScreenerService", lambda *a, **kw: svc)
+    resp = screener_api.run_preset(screener_api.PresetRequest(strategy_id="s1", timeframe="1m"), request)
+    assert resp["minute_data_at"] == "2026-09-10 14:30"
+    assert resp["as_of"] == date(2026, 9, 10)
