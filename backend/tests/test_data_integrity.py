@@ -742,9 +742,10 @@ def test_candidate_days_excludes_market_holiday(monkeypatch):
 
 
 def test_candidate_days_falls_back_to_weekday_without_calendar(monkeypatch):
-    """未配置 fuyao apikey → 直接降级周几近似 (近似会把节假日误报为缺失日)。"""
+    """未配置 fuyao 且内置预设不可用 → 直接降级周几近似 (近似会把节假日误报为缺失日)。"""
     fake = SimpleNamespace(is_custom_provider=lambda name: False)
     monkeypatch.setattr(app.data_providers, "custom", fake)
+    monkeypatch.setattr(di, "_preset_trading_calendar", lambda: None)
     got = _candidate_days(date(2026, 9, 28), 7)
     assert got == [
         date(2026, 9, 21), date(2026, 9, 22), date(2026, 9, 23),
@@ -775,3 +776,49 @@ def test_scan_no_false_missing_when_etf_lags_over_holiday(tmp_path, monkeypatch)
     for day in (date(2026, 9, 22), date(2026, 9, 23), date(2026, 9, 24)):
         _write_daily_partition(tmp_path, "kline_etf_daily", day, None)
     assert scan_recent_integrity(tmp_path, today=date(2026, 9, 28)) == []
+
+
+def test_candidate_days_uses_builtin_preset_without_fuyao(monkeypatch):
+    """未配置 fuyao 时应回退内置 tivelo_market_cn 交易日历预设而非空日历。"""
+    fake = SimpleNamespace(is_custom_provider=lambda name: False)
+    monkeypatch.setattr(app.data_providers, "custom", fake)
+    di._CAL = (0.0, None)
+    sept = _candidate_days(date(2026, 9, 28), 7)
+    assert date(2026, 9, 25) not in sept
+    assert date(2026, 9, 24) in sept
+    dec = _candidate_days(date(2026, 12, 18), 7)
+    for d in (date(2026, 12, 15), date(2026, 12, 16), date(2026, 12, 17)):
+        assert d in dec
+
+
+def test_deep_scan_marks_missing_days_repairable_without_fuyao(tmp_path, monkeypatch):
+    """无 fuyao 时内置日历可确认开市日，缺失日应标记为 missing 而非 unconfirmed。"""
+    fake = SimpleNamespace(is_custom_provider=lambda name: False)
+    monkeypatch.setattr(app.data_providers, "custom", fake)
+    di._CAL = (0.0, None)
+    _write_daily_partition(tmp_path, "kline_daily", date(2026, 12, 14), None)
+    _write_daily_partition(tmp_path, "kline_daily", date(2026, 12, 18), _ts_ms(date(2026, 12, 18), time(15, 0)))
+    issues = scan_recent_integrity(tmp_path, today=date(2026, 12, 18), lookback_days=7, deep=True)
+    assert [(i.day, i.kind) for i in issues] == [
+        (date(2026, 12, 15), "missing"),
+        (date(2026, 12, 16), "missing"),
+        (date(2026, 12, 17), "missing"),
+    ]
+
+
+def test_sparse_bootstrap_partition_flagged_as_missing(tmp_path, monkeypatch):
+    """全市场表在缺口日被单股补齐写入 2 行分区时，自检必须将其判为覆盖不完整。"""
+    _patch_fuyao_calendar(monkeypatch, {
+        date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10),
+        date(2026, 12, 11), date(2026, 12, 14), date(2026, 12, 15),
+    })
+    full_syms = tuple(f"600{i:03d}.SH" for i in range(120))
+    for d in (date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10), date(2026, 12, 11), date(2026, 12, 14)):
+        _write_daily_partition(tmp_path, "kline_daily", d, None, symbols=full_syms)
+    _write_daily_partition(tmp_path, "kline_daily", date(2026, 12, 15), None, symbols=("600519.SH", "002436.SZ"))
+    issues = scan_recent_integrity(tmp_path, today=date(2026, 12, 18), lookback_days=14)
+    assert len(issues) == 1
+    assert issues[0].day == date(2026, 12, 15)
+    assert issues[0].kind == "missing"
+    assert issues[0].symbols == ()
+    assert "覆盖不完整" in issues[0].reason

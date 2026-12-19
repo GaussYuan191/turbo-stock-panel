@@ -156,7 +156,58 @@ def classify_state(metrics: dict) -> tuple[str, int]:
 
 # ───────────────────────── 批量聚合 ─────────────────────────
 
-def _aggregate_daily(df: pl.DataFrame, index_pct_map: dict | None = None) -> pl.DataFrame:
+_SPARSE_MARKET_REF_MIN = 100
+_SPARSE_MARKET_MIN_RATIO = 0.20
+_SPARSE_MARKET_ABS_FLOOR = 50
+
+
+def _parquet_dir_row_count(part_dir: Path) -> int | None:
+    import pyarrow.parquet as pq
+
+    files = sorted(part_dir.glob("*.parquet"))
+    if not files:
+        return None
+    total = 0
+    for path in files:
+        try:
+            total += pq.read_metadata(path).num_rows
+        except Exception:  # noqa: BLE001
+            return None
+    return total
+
+
+def _min_market_rows(repo, df: pl.DataFrame | None = None) -> int:
+    """全市场 regime 聚合的最小样本股数门槛; 小型测试夹具 (<100 标的) 返回 0 不拦截。"""
+    ref = 0
+    if repo is not None:
+        data_dir = getattr(getattr(repo, "store", None), "data_dir", None)
+        if data_dir is not None:
+            inst_cnt = _parquet_dir_row_count(Path(data_dir) / "instruments")
+            if inst_cnt:
+                ref = max(ref, inst_cnt)
+        if ref < _SPARSE_MARKET_REF_MIN:
+            get_inst = getattr(repo, "get_instruments", None)
+            if callable(get_inst):
+                try:
+                    inst = get_inst()
+                    if inst is not None and not inst.is_empty():
+                        ref = max(ref, inst.height)
+                except Exception:  # noqa: BLE001
+                    pass
+    if df is not None and not df.is_empty() and "date" in df.columns:
+        try:
+            max_daily = int(df.group_by("date").len()["len"].max() or 0)
+            ref = max(ref, max_daily)
+        except Exception:  # noqa: BLE001
+            pass
+    if ref < _SPARSE_MARKET_REF_MIN:
+        return 0
+    return max(_SPARSE_MARKET_ABS_FLOOR, int(ref * _SPARSE_MARKET_MIN_RATIO))
+
+
+def _aggregate_daily(
+    df: pl.DataFrame, index_pct_map: dict | None = None, *, min_stocks: int = 0,
+) -> pl.DataFrame:
     """对多日多 symbol 的 enriched DataFrame 按 date 聚合环境指标。
 
     纯 polars 聚合, 不重算指标(假设 df 已含 signal_*/change_pct/ma20 等列)。
@@ -253,10 +304,14 @@ def _aggregate_daily(df: pl.DataFrame, index_pct_map: dict | None = None) -> pl.
     # 转成 dict 列表做分类(规则引擎需逐日算, 但只扫 grouped 行数=天数, 不再回扫全表)
     index_pct_map = index_pct_map or {}
     rows = []
+    skipped_sparse = 0
     for r in grouped.iter_rows(named=True):
         up = r.get("up_count", 0) or 0
         down = r.get("down_count", 0) or 0
         total = r.get("total_count", 0) or 0
+        if min_stocks > 0 and total < min_stocks:
+            skipped_sparse += 1
+            continue
         limit_up = r.get("limit_up", 0) or 0
         broken = r.get("broken_limit", 0) or 0
         # MA20 上方占比: 来自向量化聚合 (None→0)
@@ -324,6 +379,8 @@ def _aggregate_daily(df: pl.DataFrame, index_pct_map: dict | None = None) -> pl.
             # 梯队指标(阶段判定所需); phase 由 refresh_phase_labels 统一重标
             **finalize_ladder_row(r),
         })
+    if skipped_sparse:
+        logger.info("regime aggregate: skipped %d sparse day(s) with < %d stocks", skipped_sparse, min_stocks)
     return pl.DataFrame(rows) if rows else pl.DataFrame()
 
 
@@ -398,6 +455,7 @@ def _scan_enriched_fallback(
     *,
     index_pct_map: dict | None = None,
     excluded_symbols: list[str] | None = None,
+    min_stocks: int = 0,
 ) -> pl.DataFrame | None:
     """缓存不覆盖时的慢路径: 分批扫描并直接返回日级环境聚合。
 
@@ -428,8 +486,10 @@ def _scan_enriched_fallback(
         historical_shares = repo.get_historical_shares()
 
         # 收集目标区间内所有交易日, 决定是否分批
-        target_dates = sorted(d for d in enriched_date_set(repo)
-                              if start <= d <= end)
+        target_dates = sorted(
+            d for d in enriched_date_set(repo, full_market_only=min_stocks > 0)
+            if start <= d <= end
+        )
         if not target_dates:
             return None
 
@@ -440,7 +500,8 @@ def _scan_enriched_fallback(
             if df.is_empty():
                 return None
             df = _filter_excluded_symbols(df, excluded_symbols)
-            result = _aggregate_daily(df, index_pct_map)
+            agg_kwargs = {"min_stocks": min_stocks} if min_stocks > 0 else {}
+            result = _aggregate_daily(df, index_pct_map, **agg_kwargs)
             return result if not result.is_empty() else None
 
         # 大范围: 每批个股明细立即压缩为日级行, 只保留小型聚合结果。
@@ -451,12 +512,13 @@ def _scan_enriched_fallback(
         logger.info("regime fallback: %d 天分 %d 批逐批聚合 (每批≤%d天 + %d天warmup)",
                     len(target_dates), len(batches), batch_days, warmup_days)
         daily_parts: list[pl.DataFrame] = []
+        agg_kwargs = {"min_stocks": min_stocks} if min_stocks > 0 else {}
         for bs, be in batches:
             df = _compute_batch(repo, enriched_dir, instruments, historical_shares, bs, be, warmup_days)
             if df.is_empty():
                 continue
             df = _filter_excluded_symbols(df, excluded_symbols)
-            daily = _aggregate_daily(df, index_pct_map)
+            daily = _aggregate_daily(df, index_pct_map, **agg_kwargs)
             if not daily.is_empty():
                 daily_parts.append(daily)
         if not daily_parts:
@@ -511,23 +573,27 @@ def run_regime_batch(repo, start: date, end: date) -> pl.DataFrame:
     df = repo.get_enriched_range(start, end)
     if df is None or df.is_empty():
         logger.info("regime batch: enriched cache miss [%s~%s], fallback to scan", start, end)
+        min_stocks = _min_market_rows(repo)
         result = _scan_enriched_fallback(
             repo,
             start,
             end,
             index_pct_map=index_pct_map,
             excluded_symbols=excluded_symbols,
+            min_stocks=min_stocks,
         )
         if result is None or result.is_empty():
             logger.info("regime batch: no enriched data for [%s~%s]", start, end)
             return pl.DataFrame()
         return result
 
+    min_stocks = _min_market_rows(repo, df)
     df = _filter_excluded_symbols(df, excluded_symbols)
     if df.is_empty():
         return pl.DataFrame()
 
-    return _aggregate_daily(df, index_pct_map)
+    agg_kwargs = {"min_stocks": min_stocks} if min_stocks > 0 else {}
+    return _aggregate_daily(df, index_pct_map, **agg_kwargs)
 
 
 # ───────────────────────── 持久化(upsert) ─────────────────────────
@@ -592,8 +658,19 @@ def refresh_phase_labels(data_dir: Path, *, start: date | None = None) -> int:
 def replace_regime_range(data_dir: Path, start: date, end: date, new_rows: pl.DataFrame) -> None:
     """历史修正允许删除已不再存在的统计行, 不保留旧的假结果。"""
     old = load_regime_history(data_dir)
-    kept = old.filter(~pl.col("date").is_between(start, end)) if not old.is_empty() else old
-    combined = pl.concat([kept, new_rows], how="diagonal_relaxed").sort("date")
+    kept = old.filter(~pl.col("date").is_between(start, end)) if not old.is_empty() else pl.DataFrame()
+    if kept.is_empty():
+        combined = new_rows
+    elif new_rows.is_empty():
+        combined = kept
+    else:
+        combined = pl.concat([kept, new_rows], how="diagonal_relaxed")
+    if combined.is_empty() or "date" not in combined.columns:
+        p = regime_path(data_dir)
+        if p.exists():
+            p.unlink()
+        return
+    combined = combined.sort("date").unique(subset=["date"], keep="last")
     atomic_write_parquet(combined, regime_path(data_dir))
 
 
@@ -706,8 +783,8 @@ def compute_regime_incremental(
     today = today or cn_today()
     existing = load_regime_history(data_dir)
 
-    # 缺口: enriched 有哪些天, regime 缺哪些
-    enriched_dates = enriched_date_set(repo)
+    # 缺口: enriched 有哪些天, regime 缺哪些 (过滤单股按需补齐的稀疏分区)
+    enriched_dates = enriched_date_set(repo, full_market_only=True) or enriched_date_set(repo)
     existing_dates = set(existing["date"].to_list()) if not existing.is_empty() else set()
     missing = sorted(
         d for d in enriched_dates
@@ -731,22 +808,28 @@ def compute_regime_incremental(
     return new_rows
 
 
-def enriched_date_set(repo) -> set[date]:
+def enriched_date_set(repo, *, full_market_only: bool = False) -> set[date]:
     """扫描 kline_daily_enriched 分区目录, 返回所有已有日期集合。"""
     enriched_dir = repo.store.data_dir / "kline_daily_enriched"
     dates: set[date] = set()
     if not enriched_dir.exists():
         return dates
+    min_stocks = _min_market_rows(repo) if full_market_only else 0
     for part in enriched_dir.glob("date=*/part.parquet"):
         try:
             ds = part.parent.name.replace("date=", "")
-            dates.add(date.fromisoformat(ds))
+            d = date.fromisoformat(ds)
         except ValueError:
             continue
+        if min_stocks > 0:
+            cnt = _parquet_dir_row_count(part.parent)
+            if cnt is not None and cnt < min_stocks:
+                continue
+        dates.add(d)
     return dates
 
 
 def earliest_enriched_date(repo) -> date | None:
     """返回 enriched 最早日期(供全量重算定起点)。无数据返回 None。"""
-    dates = enriched_date_set(repo)
+    dates = enriched_date_set(repo, full_market_only=True) or enriched_date_set(repo)
     return min(dates) if dates else None

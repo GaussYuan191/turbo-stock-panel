@@ -570,3 +570,53 @@ def test_compute_incremental_respects_since_cutoff(tmp_path, monkeypatch):
         _FakeRepo(), tmp_path, today=date(2026, 1, 7), since=date(2026, 1, 5)
     )
     assert seen_ranges == [(date(2026, 1, 6), date(2026, 1, 6))]
+
+
+def test_aggregate_daily_skips_sparse_days():
+    """全市场模式下样本数远低于门槛的稀疏日期不进入 regime 聚合。"""
+    full_rows = [
+        {
+            "date": date(2026, 12, 14), "symbol": f"S{i:03d}", "close": 10.0,
+            "change_pct": 0.02 if i % 2 == 0 else -0.01, "amount": 1e7, "ma20": 9.5,
+            "signal_limit_up": i == 0, "signal_limit_down": False,
+            "signal_broken_limit_up": False, "consecutive_limit_ups": 1 if i == 0 else 0,
+        }
+        for i in range(60)
+    ]
+    sparse_rows = [
+        {
+            "date": date(2026, 12, 15), "symbol": f"S{i:03d}", "close": 10.0,
+            "change_pct": -0.01, "amount": 1e7, "ma20": 9.5,
+            "signal_limit_up": False, "signal_limit_down": False,
+            "signal_broken_limit_up": False, "consecutive_limit_ups": 0,
+        }
+        for i in range(2)
+    ]
+    out = regime_builder._aggregate_daily(pl.DataFrame(full_rows + sparse_rows), min_stocks=50)
+    assert out["date"].to_list() == [date(2026, 12, 14)]
+
+
+def test_full_market_enriched_dates_ignores_sparse_partitions(tmp_path):
+    """enriched_date_set(full_market_only=True) 与 earliest_enriched_date 跳过单股补齐稀疏分区。"""
+    inst_dir = tmp_path / "instruments"
+    inst_dir.mkdir(parents=True)
+    pl.DataFrame({"symbol": [f"S{i:03d}.SZ" for i in range(150)]}).write_parquet(inst_dir / "part.parquet")
+
+    enriched_dir = tmp_path / "kline_daily_enriched"
+    for d, n in ((date(2026, 12, 14), 120), (date(2026, 12, 15), 2)):
+        part = enriched_dir / f"date={d.isoformat()}"
+        part.mkdir(parents=True)
+        pl.DataFrame({
+            "symbol": [f"S{i:03d}.SZ" for i in range(n)],
+            "date": [d] * n,
+        }).write_parquet(part / "part.parquet")
+
+    class _Store:
+        data_dir = tmp_path
+
+    class _FakeRepo:
+        store = _Store
+
+    repo = _FakeRepo()
+    assert regime_builder.enriched_date_set(repo, full_market_only=True) == {date(2026, 12, 14)}
+    assert regime_builder.earliest_enriched_date(repo) == date(2026, 12, 14)

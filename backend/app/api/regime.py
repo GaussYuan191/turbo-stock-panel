@@ -140,7 +140,12 @@ def regime_coverage(request: Request):
     """regime 数据覆盖元信息(供数据画像)。"""
     info = dict(regime_builder.get_regime_coverage(_data_dir(request)))
     repo = getattr(request.app.state, "repo", None)
-    enriched_dates = regime_builder.enriched_date_set(repo) if repo is not None else set()
+    enriched_dates = (
+        (regime_builder.enriched_date_set(repo, full_market_only=True)
+         or regime_builder.enriched_date_set(repo))
+        if repo is not None
+        else set()
+    )
     info["enriched_latest_date"] = max(enriched_dates).isoformat() if enriched_dates else None
     return info
 
@@ -188,6 +193,7 @@ def regime_recompute(
             "mainline_rows": mainline_rows,
         }
     end = end or cn_today()
+    full_rebuild = start is None
     if start is None:
         # 全量: 从 enriched 最早日强制重算到今天
         earliest = regime_builder.earliest_enriched_date(repo)
@@ -196,7 +202,9 @@ def regime_recompute(
             return {"ok": True, "computed": 0}
         start = earliest
     new_rows = regime_builder.run_regime_batch(repo, start=start, end=end)
-    if not new_rows.is_empty():
+    if full_rebuild:
+        regime_builder.replace_regime_range(data_dir, date.min, end, new_rows)
+    elif not new_rows.is_empty():
         regime_builder.upsert_regime_history(data_dir, new_rows)
     phase_days = regime_builder.refresh_phase_labels(data_dir)
 
@@ -205,7 +213,12 @@ def regime_recompute(
     mainline_rows = 0
     for kind in ("concept", "industry"):
         rows = market_mainline.compute_mainline_range(repo, data_dir, start, end, kind=kind)
-        if not rows.is_empty():
+        if full_rebuild:
+            if not rows.is_empty() or not market_mainline.load_mainline_history(data_dir, kind).is_empty():
+                market_mainline.replace_mainline_range(data_dir, date.min, end, kind, rows)
+            if not rows.is_empty():
+                mainline_rows += rows.height
+        elif not rows.is_empty():
             market_mainline.upsert_mainline_history(data_dir, rows)
             mainline_rows += rows.height
 

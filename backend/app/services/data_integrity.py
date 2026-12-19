@@ -50,6 +50,12 @@ AUTO_REPAIR_MAX_LAG_DAYS = 5
 # 参与检测的日K族表 (实时 flush 会写这三族的 daily/enriched)
 _DAILY_TABLES = ("kline_daily", "kline_etf_daily", "kline_index_daily")
 
+# 稀疏分区判定: 仅当表处于全市场模式(参考行数 >= 100)且单日行数低于阈值时判为覆盖不完整
+# (例如单股按需补齐 daily_bootstrap 在缺口日提前建出的 2 行分区)。
+_SPARSE_BASELINE_MIN_ROWS = 100
+_SPARSE_MIN_RATIO = 0.5
+_SPARSE_ABS_FLOOR = 50
+
 # 表 → 资产族 (用于管道/修复侧按族取起点)
 TABLE_FAMILY = {
     "kline_daily": "stock",
@@ -123,24 +129,25 @@ def _partition_problem(
         if not path.resolve().is_relative_to(root.resolve()):
             return "corrupt", "文件链接指向数据目录以外, 请手动检查目录", (), ()
         try:
-            parquet = pq.ParquetFile(path)
-            rows += parquet.metadata.num_rows
-            if not deep:
-                continue
-            if not set(DAILY_REQUIRED).issubset(parquet.schema.names):
-                bad.append(path.name)
-                reasons.append("日K字段不完整")
-                unknown_symbols = True
-                continue
-            columns = [*DAILY_REQUIRED, *(["amount"] if "amount" in parquet.schema.names else [])]
-            for batch in parquet.iter_batches(batch_size=65536, columns=columns):
-                invalid = invalid_daily_rows(pl.from_arrow(batch), day)
-                if not invalid.is_empty():
+            with path.open("rb") as fh:
+                parquet = pq.ParquetFile(fh)
+                rows += parquet.metadata.num_rows
+                if not deep:
+                    continue
+                if not set(DAILY_REQUIRED).issubset(parquet.schema.names):
                     bad.append(path.name)
-                    reasons.append(_invalid_daily_reason(invalid, day))
-                    values = invalid["symbol"].unique().to_list()
-                    unknown_symbols |= any(s is None or not s.strip() for s in values)
-                    symbols.update(s for s in values if s and s.strip())
+                    reasons.append("日K字段不完整")
+                    unknown_symbols = True
+                    continue
+                columns = [*DAILY_REQUIRED, *(["amount"] if "amount" in parquet.schema.names else [])]
+                for batch in parquet.iter_batches(batch_size=65536, columns=columns):
+                    invalid = invalid_daily_rows(pl.from_arrow(batch), day)
+                    if not invalid.is_empty():
+                        bad.append(path.name)
+                        reasons.append(_invalid_daily_reason(invalid, day))
+                        values = invalid["symbol"].unique().to_list()
+                        unknown_symbols |= any(s is None or not s.strip() for s in values)
+                        symbols.update(s for s in values if s and s.strip())
         except Exception as exc:  # noqa: BLE001 — 单文件失败记录为检查问题, 继续检查其他文件
             logger.warning("日K文件检查失败 %s: %s", path, exc)
             bad.append(path.name)
@@ -292,7 +299,59 @@ def _partition_is_snapshot(day: date, part_dir: Path, quote_ts_max_ms: int | Non
     return defects is None or bool(defects)
 
 
-def inspect_daily_partition(data_dir: Path, table: str, day: date, *, deep: bool = True) -> IntegrityIssue | None:
+def _partition_row_count(part_dir: Path) -> int | None:
+    """从 parquet 元数据汇总单日分区行数 (不解压数据页); 无文件或读失败返回 None。"""
+    import pyarrow.parquet as pq
+
+    files = sorted(part_dir.glob("*.parquet"))
+    if not files:
+        return None
+    total = 0
+    for path in files:
+        try:
+            total += pq.read_metadata(path).num_rows
+        except Exception:  # noqa: BLE001
+            return None
+    return total
+
+
+def _table_row_baseline(
+    base: Path,
+    existing_days: set[date] | None = None,
+    *,
+    sample_size: int = 20,
+) -> int:
+    """估算表在正常完整交易日的参考行数 (取最近 sample_size 个分区的 75 分位)。"""
+    if not base.exists():
+        return 0
+    if existing_days is None:
+        days: list[date] = []
+        for part in base.glob("date=*"):
+            if not part.is_dir():
+                continue
+            try:
+                days.append(date.fromisoformat(part.name[5:]))
+            except ValueError:
+                continue
+    else:
+        days = list(existing_days)
+    if not days:
+        return 0
+    recent = sorted(days, reverse=True)[:sample_size]
+    counts: list[int] = []
+    for d in recent:
+        cnt = _partition_row_count(base / f"date={d.isoformat()}")
+        if cnt is not None and cnt > 0:
+            counts.append(cnt)
+    if not counts:
+        return 0
+    counts.sort()
+    return counts[int((len(counts) - 1) * 0.75)]
+
+
+def inspect_daily_partition(
+    data_dir: Path, table: str, day: date, *, deep: bool = True, expected_rows: int | None = None,
+) -> IntegrityIssue | None:
     if table not in TABLE_FAMILY:
         raise ValueError("不支持的日K资产类型")
     part = Path(data_dir) / table / f"date={day}"
@@ -305,6 +364,18 @@ def inspect_daily_partition(data_dir: Path, table: str, day: date, *, deep: bool
     defects = _partition_snapshot_defects(day, part, _quote_ts_max_ms(part))
     if defects is None or defects:
         return IntegrityIssue(day, table, "snapshot", symbols=tuple(sorted(defects)) if defects else ())
+    baseline = expected_rows if expected_rows is not None else _table_row_baseline(Path(data_dir) / table)
+    if baseline >= _SPARSE_BASELINE_MIN_ROWS:
+        rows = _partition_row_count(part)
+        min_rows = max(_SPARSE_ABS_FLOOR, int(baseline * _SPARSE_MIN_RATIO))
+        if rows is not None and rows < min_rows:
+            return IntegrityIssue(
+                day,
+                table,
+                "missing",
+                symbols=(),
+                reason=f"日K覆盖不完整（仅 {rows} 条，正常约 {baseline} 条）",
+            )
     return None
 
 
@@ -338,10 +409,32 @@ _CAL_LOCK = threading.Lock()
 _CAL: tuple[float, set[date] | None] = (0.0, None)  # (取数时刻, 交易日集合)
 
 
-def _trading_calendar() -> set[date] | None:
-    """A 股交易日集合 (fuyao 近一年); 从未取到过 → None (调用方回退周几近似)。
+def _preset_trading_calendar() -> set[date] | None:
+    """从内置 tivelo_market_cn 日历预设提取 A 股交易日集合 (XSHG)。"""
+    try:
+        from tivelo_market_cn.presets import compile_calendar, installed_calendar_presets
 
-    与 trading_day.is_trading_day 探测链第 1 环同源; 这里需要**任意历史日**
+        days: set[date] = set()
+        for preset in installed_calendar_presets():
+            years = sorted({row.year for row in preset.contents.years if row.venue_id == "XSHG"})
+            if not years:
+                continue
+            cal = compile_calendar(
+                preset,
+                venue_id="XSHG",
+                start=date(years[0], 1, 1),
+                end=date(years[-1], 12, 31),
+            )
+            days.update(d.trading_date for d in cal.contents.days if d.is_open)
+        return days or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _trading_calendar() -> set[date] | None:
+    """A 股交易日集合 (优先 fuyao，回退内置 tivelo_market_cn 日历预设); 不可用 → None。
+
+    与 trading_day.is_trading_day 探测链同源; 这里需要**任意历史日**
     的判定, 故直接消费整年集合。线程安全 (gate / boot / 修复管道共用)。
     """
     now = time.monotonic()
@@ -351,17 +444,28 @@ def _trading_calendar() -> set[date] | None:
         if fetched_at and now - fetched_at < _CAL_TTL_S:
             return cached
     fetched: set[date] | None = None
+    fuyao_enabled = False
     try:
         from app.data_providers import custom as custom_sources
 
         if custom_sources.is_custom_provider("fuyao"):
+            fuyao_enabled = True
             raw = custom_sources.get_provider("fuyao").trading_days()
             if raw:
                 fetched = set(raw)
-    except Exception:  # noqa: BLE001 — 日历不可用不上抛, 回退 stale/近似
+    except Exception:  # noqa: BLE001 — 日历不可用不上抛, 回退 stale/内置预设/近似
         fetched = None
+
+    if fetched is not None:
+        result = fetched
+    elif fuyao_enabled and cached is not None:
+        result = cached
+    else:
+        preset = _preset_trading_calendar()
+        result = preset if preset is not None else cached
+
     with _CAL_LOCK:
-        _CAL = (now, fetched if fetched is not None else cached)
+        _CAL = (now, result)
         return _CAL[1]
 
 
@@ -432,6 +536,7 @@ def scan_recent_integrity(
             continue
 
         earliest = min(existing)
+        baseline = _table_row_baseline(base, existing)
         for day in sorted(candidates):
             done += 1
             if on_progress:
@@ -444,7 +549,7 @@ def scan_recent_integrity(
                         reason="交易日历不可用, 该日期是否开市尚未确认" if day in unconfirmed else "交易日日K缺失",
                     ))
                 continue
-            issue = inspect_daily_partition(data_dir, table, day, deep=deep)
+            issue = inspect_daily_partition(data_dir, table, day, deep=deep, expected_rows=baseline)
             if issue is not None:
                 issues.append(issue)
 

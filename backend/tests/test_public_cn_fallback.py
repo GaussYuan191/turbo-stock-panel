@@ -82,7 +82,7 @@ def test_tencent_daily_sends_requested_bounds_to_upstream(monkeypatch):
     provider = PublicChinaProvider()
 
     def get(url, referer, params):
-        ticker, period, start, end, _ = params["param"].split(",")
+        ticker, period, start, end, *_ = params["param"].split(",")
         assert (ticker, period, start, end) == ("sz002242", "day", "2025-12-01", "2026-12-01")
         return _Resp({"code": 0, "data": {"sz002242": {
             "day": [["2025-12-01", "10", "10", "11", "9", "30"]],
@@ -91,6 +91,25 @@ def test_tencent_daily_sends_requested_bounds_to_upstream(monkeypatch):
     monkeypatch.setattr(provider, "_get", get)
     rows = provider._tencent_bars("002242.SZ", 101, datetime(2025, 12, 1), datetime(2026, 12, 1))
     assert rows[0]["date"] == date(2025, 12, 1)
+
+
+def test_tencent_daily_parses_amount_from_newfqkline(monkeypatch):
+    provider = PublicChinaProvider()
+
+    def get(url, referer, params):
+        assert url == "https://web.ifzq.gtimg.cn/appstock/app/newfqkline/get"
+        assert params["param"].endswith(",")
+        return _Resp({"code": 0, "data": {"sh000001": {
+            "day": [
+                ["2026-12-17", "3627.66", "3616.04", "3633.41", "3612.02", "390367016.00", {}, "0.80", "62427087.05", "0.00", "0.00"],
+                ["2026-12-18", "3625.95", "3619.74", "3641.24", "3603.73", "423009350.00"],
+            ],
+        }}})
+
+    monkeypatch.setattr(provider, "_get", get)
+    rows = provider._tencent_bars("000001.SH", 101, datetime(2026, 12, 16), datetime(2026, 12, 18))
+    assert rows[0]["amount"] == pytest.approx(62427087.05 * 10_000.0)
+    assert rows[1]["amount"] is None
 
 
 def _provider(monkeypatch, payload) -> PublicChinaProvider:

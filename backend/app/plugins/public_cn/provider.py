@@ -48,7 +48,7 @@ _FULL_MINUTE_WORKERS = 8
 _KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 _TRENDS_URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
 _MINUTE_KLINE_URL = "https://ifzq.gtimg.cn/appstock/app/kline/mkline"
-_TENCENT_DAILY_URL = "https://ifzq.gtimg.cn/appstock/app/kline/kline"
+_TENCENT_DAILY_URL = "https://web.ifzq.gtimg.cn/appstock/app/newfqkline/get"
 _SINA_KLINE_URL = (
     "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php"
     "/CN_MarketData.getKLineData"
@@ -901,7 +901,7 @@ class PublicChinaProvider:
     def _tencent_bars(
         self, symbol: str, period: int, start: datetime | None, end: datetime | None
     ) -> list[dict]:
-        """腾讯 K 线兜底: 日K 为不复权原始价; 无成交额 (amount 置空)。
+        """腾讯 K 线兜底: 日K 走 newfqkline 不复权 (含第 9 列成交额, 万元 × 10_000 转为元); 分钟仍走 mkline。
 
         成交量口径与本地库一致: 主板/创业板/ETF 为手, 科创板为股 (除以 100)。
         """
@@ -917,7 +917,7 @@ class PublicChinaProvider:
             first = start.date().isoformat() if start else ""
             last = end.date().isoformat() if end else ""
             response = self._get(
-                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,{first},{last},{count}"}
+                _TENCENT_DAILY_URL, "https://gu.qq.com/", {"param": f"{ticker},day,{first},{last},{count},"}
             )
             key = "day"
         else:
@@ -957,6 +957,8 @@ class PublicChinaProvider:
             open_, close_, high_, low_, volume = values
             if high_ < max(open_, close_) or low_ > min(open_, close_):
                 continue
+            amount_wan = _number(bar[8]) if daily and len(bar) >= 9 else None
+            amount = amount_wan * 10_000.0 if amount_wan is not None and amount_wan > 0 else None
             rows.append(
                 {
                     "symbol": symbol,
@@ -966,7 +968,7 @@ class PublicChinaProvider:
                     "low": low_,
                     "close": close_,
                     "volume": volume / 100 if star else volume,
-                    "amount": None,
+                    "amount": amount,
                 }
             )
         return rows
