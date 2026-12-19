@@ -114,7 +114,7 @@ export function StrategyNavChart({ result }: Props) {
   // 主题变化: 增量 applyOptions, 不重建实例/序列
   useEffect(() => {
     chartRef.current?.applyOptions({
-      layout: { textColor: ct.text, panes: { separatorColor: ct.border } },
+      layout: { textColor: ct.text, panes: { separatorColor: ct.border, separatorHoverColor: ct.crosshair } },
       grid: { horzLines: { color: ct.grid } },
       timeScale: { borderColor: ct.border },
       crosshair: { vertLine: { color: ct.crosshair, labelBackgroundColor: ct.crosshairLabelBg },
@@ -246,10 +246,10 @@ export function StrategyNavChart({ result }: Props) {
         <span className="ml-auto flex items-center gap-3 font-mono text-[10px] text-muted">
           {hoverRow ? <>
             <span>{hoverRow.date}</span>
-            <span className="text-[#3b82f6]">{moneyFmt.format(hoverRow.nav)}</span>
-            {showBenchmark && hoverRow.benchmark != null && <span className="text-[#94a3b8]">{hoverRow.benchmark.toFixed(2)}点</span>}
-            {showPosition && hoverRow.position != null && <span className="text-[#f59e0b]">{hoverRow.position.toFixed(0)}%</span>}
-            {hoverRow.drawdown != null && <span className="text-[#f04438]">{hoverRow.drawdown.toFixed(1)}%</span>}
+            <span className="text-accent">{moneyFmt.format(hoverRow.nav)}</span>
+            {showBenchmark && hoverRow.benchmark != null && <span className="text-secondary">{hoverRow.benchmark.toFixed(2)}点</span>}
+            {showPosition && hoverRow.position != null && <span className="text-warning">{hoverRow.position.toFixed(0)}%</span>}
+            {hoverRow.drawdown != null && <span className="text-bull">{hoverRow.drawdown.toFixed(1)}%</span>}
           </> : <span>滚轮缩放 · 拖动平移 · 悬停读数</span>}
         </span>
       </div>

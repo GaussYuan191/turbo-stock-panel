@@ -23,6 +23,7 @@ import { QK } from '@/lib/queryKeys'
 import { selectableStrategies, strategyOptionLabel } from '@/lib/strategyLibrary'
 import { useQuoteStatus } from '@/lib/useSharedQueries'
 import { cn } from '@/lib/cn'
+import { useChartTheme } from '@/lib/theme'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { boardTag } from '@/components/stock-table/primitives'
 import { PageHeader } from '@/components/PageHeader'
@@ -65,26 +66,15 @@ function normalizeBase(values: Array<number | null | undefined>): Array<number |
 function NavChart({ nav }: { nav: Array<{ date: string; nav: number; benchmark_close?: number }> }) {
   const elRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const ct = useChartTheme()
 
   useEffect(() => {
     if (!elRef.current) return
     chartRef.current = echarts.init(elRef.current, undefined, { renderer: 'canvas' })
     const onResize = () => chartRef.current?.resize()
     window.addEventListener('resize', onResize)
-    // 跟随亮暗主题切换重设坐标轴配色
-    const observer = new MutationObserver(() => {
-      const darkNow = document.documentElement.classList.contains('dark')
-      const axisColor = darkNow ? '#8E8E96' : '#52525B'
-      const splitColor = darkNow ? '#353539' : '#E4E4E7'
-      chartRef.current?.setOption({
-        xAxis: { axisLine: { lineStyle: { color: splitColor } }, axisLabel: { color: axisColor } },
-        yAxis: { axisLabel: { color: axisColor }, splitLine: { lineStyle: { color: splitColor } } },
-      })
-    })
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
     return () => {
       window.removeEventListener('resize', onResize)
-      observer.disconnect()
       chartRef.current?.dispose()
       chartRef.current = null
     }
@@ -93,26 +83,26 @@ function NavChart({ nav }: { nav: Array<{ date: string; nav: number; benchmark_c
   useEffect(() => {
     const chart = chartRef.current
     if (!chart) return
-    const dark = document.documentElement.classList.contains('dark')
-    const axisColor = dark ? '#8E8E96' : '#52525B'
-    const splitColor = dark ? '#353539' : '#E4E4E7'
     chart.setOption({
       grid: { left: 56, right: 16, top: 16, bottom: 28 },
       tooltip: {
         trigger: 'axis',
+        backgroundColor: ct.tooltipBg,
+        borderColor: ct.tooltipBorder,
+        textStyle: { color: ct.tooltipText, fontSize: 12 },
         valueFormatter: (v: number) => fmtMoney(v),
       },
       xAxis: {
         type: 'category',
         data: nav.map(n => n.date),
-        axisLine: { lineStyle: { color: splitColor } },
-        axisLabel: { color: axisColor, fontSize: 10 },
+        axisLine: { lineStyle: { color: ct.border } },
+        axisLabel: { color: ct.text, fontSize: 10 },
       },
       yAxis: {
         type: 'value',
         scale: true,
-        axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => fmtMoney(v, 0) },
-        splitLine: { lineStyle: { color: splitColor } },
+        axisLabel: { color: ct.text, fontSize: 10, formatter: (v: number) => fmtMoney(v, 0) },
+        splitLine: { lineStyle: { color: ct.grid } },
       },
       series: [
         {
@@ -128,17 +118,17 @@ function NavChart({ nav }: { nav: Array<{ date: string; nav: number; benchmark_c
           type: 'line' as const,
           data: normalizeBase(nav.map(n => n.benchmark_close)),
           showSymbol: false,
-          lineStyle: { color: dark ? '#8E8E96' : '#52525B', width: 1.5, type: 'dashed' as const },
+          lineStyle: { color: ct.text, width: 1.5, type: 'dashed' as const },
         }] : []),
       ],
       legend: {
         top: 0,
         right: 0,
-        textStyle: { color: axisColor, fontSize: 10 },
+        textStyle: { color: ct.text, fontSize: 10 },
         itemWidth: 14,
       },
     })
-  }, [nav])
+  }, [nav, ct])
 
   return <div ref={elRef} className="h-48 w-full" />
 }
@@ -565,7 +555,7 @@ function SuggestInput({
         <div
           data-suggest-drop
           style={dropStyle}
-          className="z-[70] flex animate-[sg-drop-in_120ms_ease-out] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl shadow-black/60 ring-1 ring-black/30"
+          className="z-[70] flex animate-[sg-drop-in_120ms_ease-out] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xl shadow-black/15 dark:shadow-black/60 ring-1 ring-border/50"
         >
           {/* 结果计数 + 键盘操作提示 */}
           <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-elevated/40 px-3 py-1.5 text-[10px] text-muted">
@@ -1113,25 +1103,15 @@ const COMPARE_COLORS = ['#3B82F6', '#F59E0B', '#10B981', '#EF4444', '#8B5CF6', '
 function CompareChart({ rows }: { rows: PaperCompareRow[] }) {
   const elRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const ct = useChartTheme()
 
   useEffect(() => {
     if (!elRef.current) return
     chartRef.current = echarts.init(elRef.current, undefined, { renderer: 'canvas' })
     const onResize = () => chartRef.current?.resize()
     window.addEventListener('resize', onResize)
-    const observer = new MutationObserver(() => {
-      const darkNow = document.documentElement.classList.contains('dark')
-      const axisColor = darkNow ? '#8E8E96' : '#52525B'
-      const splitColor = darkNow ? '#353539' : '#E4E4E7'
-      chartRef.current?.setOption({
-        xAxis: { axisLine: { lineStyle: { color: splitColor } }, axisLabel: { color: axisColor } },
-        yAxis: { axisLabel: { color: axisColor }, splitLine: { lineStyle: { color: splitColor } } },
-      })
-    })
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
     return () => {
       window.removeEventListener('resize', onResize)
-      observer.disconnect()
       chartRef.current?.dispose()
       chartRef.current = null
     }
@@ -1140,27 +1120,27 @@ function CompareChart({ rows }: { rows: PaperCompareRow[] }) {
   useEffect(() => {
     const chart = chartRef.current
     if (!chart) return
-    const dark = document.documentElement.classList.contains('dark')
-    const axisColor = dark ? '#8E8E96' : '#52525B'
-    const splitColor = dark ? '#353539' : '#E4E4E7'
     chart.setOption({
       grid: { left: 52, right: 16, top: 30, bottom: 26 },
       tooltip: {
         trigger: 'axis',
+        backgroundColor: ct.tooltipBg,
+        borderColor: ct.tooltipBorder,
+        textStyle: { color: ct.tooltipText, fontSize: 12 },
         valueFormatter: (v: number) => v?.toFixed(4),
       },
       xAxis: {
         type: 'time',
-        axisLine: { lineStyle: { color: splitColor } },
-        axisLabel: { color: axisColor, fontSize: 10 },
+        axisLine: { lineStyle: { color: ct.border } },
+        axisLabel: { color: ct.text, fontSize: 10 },
       },
       yAxis: {
         type: 'value',
         scale: true,
-        axisLabel: { color: axisColor, fontSize: 10, formatter: (v: number) => v.toFixed(2) },
-        splitLine: { lineStyle: { color: splitColor } },
+        axisLabel: { color: ct.text, fontSize: 10, formatter: (v: number) => v.toFixed(2) },
+        splitLine: { lineStyle: { color: ct.grid } },
       },
-      legend: { top: 0, right: 0, textStyle: { color: axisColor, fontSize: 10 }, itemWidth: 14 },
+      legend: { top: 0, right: 0, textStyle: { color: ct.text, fontSize: 10 }, itemWidth: 14 },
       series: rows.map((r, i) => ({
         name: r.name,
         type: 'line' as const,
@@ -1173,7 +1153,7 @@ function CompareChart({ rows }: { rows: PaperCompareRow[] }) {
         itemStyle: { color: COMPARE_COLORS[i % COMPARE_COLORS.length] },
       })),
     })
-  }, [rows])
+  }, [rows, ct])
 
   return <div ref={elRef} className="h-56 w-full" />
 }
@@ -1431,7 +1411,7 @@ function NavSpark({ nav }: { nav: Array<{ date: string; nav: number }> }) {
     .join(' ')
   return (
     <svg width={w} height={h} className="mx-auto block" aria-hidden>
-      <polyline points={d} fill="none" stroke={up ? '#F04438' : '#12B76A'} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+      <polyline points={d} fill="none" stroke={up ? 'hsl(var(--bull))' : 'hsl(var(--bear))'} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
   )
 }

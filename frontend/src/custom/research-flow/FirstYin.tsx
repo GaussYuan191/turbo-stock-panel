@@ -183,7 +183,7 @@ function FirstYinEvidence({
   ]
 
   return (
-    <aside className="self-start rounded-card border border-border bg-surface p-4 space-y-4">
+    <aside className="rounded-card border border-border bg-surface p-4 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[15px] font-semibold text-foreground">{item.name || item.symbol}</h2>
@@ -390,7 +390,7 @@ export default function FirstYin() {
         />
       </SessionTools>
 
-      <div className="min-h-0 flex-1 overflow-auto p-5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
         {session.isPending && <p role="status" className="text-sm text-secondary">正在回放本地连板与日线…</p>}
         {session.isError && <p role="alert" className="text-sm text-danger">首阴回踩读取失败，可刷新重试。</p>}
         {data && (
@@ -470,8 +470,9 @@ export default function FirstYin() {
 
                 {!visible.length && <p className="text-sm text-secondary">当前回看窗口和筛选条件下没有匹配事件。</p>}
                 {selected && (
-                  <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)]">
-                    <div className="self-start rounded-card border border-border bg-surface table-scroll">
+                  <div className="grid min-h-[28rem] flex-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)] xl:items-stretch">
+                    <div className="relative flex min-h-[26rem] flex-col overflow-hidden rounded-card border border-border bg-surface xl:min-h-0">
+                      <div className="table-scroll min-h-0 flex-1 !max-h-none xl:absolute xl:inset-0">
                       <table className={`${tableClass} min-w-[760px]`}>
                         <thead>
                           <tr>
@@ -544,6 +545,7 @@ export default function FirstYin() {
                           })}
                         </tbody>
                       </table>
+                      </div>
                     </div>
                     <FirstYinEvidence
                       item={selected}

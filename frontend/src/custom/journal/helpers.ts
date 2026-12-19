@@ -23,23 +23,23 @@ export const VERDICT_META: Record<
   },
   matched: {
     label: '符合预期',
-    cls: 'border-border bg-elevated text-secondary hover:text-emerald-400',
-    activeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 font-medium',
+    cls: 'border-border bg-elevated text-secondary hover:text-emerald-700 dark:hover:text-emerald-400',
+    activeCls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-medium',
   },
   exceeded: {
     label: '超预期',
-    cls: 'border-border bg-elevated text-secondary hover:text-rose-400',
-    activeCls: 'border-rose-500/40 bg-rose-500/15 text-rose-400 font-medium',
+    cls: 'border-border bg-elevated text-secondary hover:text-rose-700 dark:hover:text-rose-400',
+    activeCls: 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-400 font-medium',
   },
   missed: {
     label: '不及预期',
-    cls: 'border-border bg-elevated text-secondary hover:text-amber-400',
-    activeCls: 'border-amber-500/40 bg-amber-500/15 text-amber-400 font-medium',
+    cls: 'border-border bg-elevated text-secondary hover:text-amber-700 dark:hover:text-amber-400',
+    activeCls: 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400 font-medium',
   },
   untriggered: {
     label: '未触发',
     cls: 'border-border bg-elevated text-secondary hover:text-foreground',
-    activeCls: 'border-slate-500/40 bg-slate-500/15 text-slate-300 font-medium',
+    activeCls: 'border-slate-500/40 bg-slate-500/15 text-slate-700 dark:text-slate-300 font-medium',
   },
 }
 
@@ -65,15 +65,15 @@ export function fmtAmountYi(yuan: number | null | undefined): string {
 }
 
 export function disciplineBadgeCls(score: number): string {
-  if (score >= 4) return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
-  if (score === 3) return 'border-amber-500/35 bg-amber-500/10 text-amber-400'
-  return 'border-rose-500/35 bg-rose-500/10 text-rose-400'
+  if (score >= 4) return 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+  if (score === 3) return 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+  return 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-400'
 }
 
 export function pctColorCls(v: number | null | undefined): string {
   if (v == null || Number.isNaN(v)) return 'text-secondary'
-  if (v > 0) return 'text-[#F04438]'
-  if (v < 0) return 'text-[#12B76A]'
+  if (v > 0) return 'text-bull'
+  if (v < 0) return 'text-bear'
   return 'text-secondary'
 }
 

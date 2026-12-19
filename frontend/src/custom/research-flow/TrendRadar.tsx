@@ -85,7 +85,7 @@ function ScoreTrajectorySvg({ history }: { history: TrendWorkbenchItem['history'
           {valid[0].date} ~ {valid[valid.length - 1].date}
         </span>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-22 w-full" role="img" aria-label="30日趋势评分曲线图">
+      <svg viewBox={`0 0 ${width} ${height}`} className="h-[88px] w-full" role="img" aria-label="30日趋势评分曲线图">
         <line x1={padX} y1={toY(70)} x2={width - padX} y2={toY(70)} stroke="currentColor" className="text-bull/55" strokeWidth="1" strokeDasharray="4 3" />
         <line x1={padX} y1={toY(45)} x2={width - padX} y2={toY(45)} stroke="currentColor" className="text-bear/55" strokeWidth="1" strokeDasharray="4 3" />
         <polyline fill="none" stroke="currentColor" className="text-accent" strokeWidth="2" points={polyline} />
@@ -116,7 +116,7 @@ function TrendDiagnosisCard({ item }: { item: TrendWorkbenchItem }) {
   const weakDim = scoredDims.length ? [...scoredDims].sort((a, b) => (a.value ?? 100) - (b.value ?? 100))[0] : null
 
   return (
-    <aside className="self-start rounded-card border border-border bg-surface p-4 space-y-4">
+    <aside className="rounded-card border border-border bg-surface p-4 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -394,7 +394,7 @@ export default function TrendRadar() {
         />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
         {workbench.isError && <p role="alert" className="mb-3 text-sm text-danger">趋势数据读取失败，可刷新重试。</p>}
         {workbench.isPending && <p role="status" className="text-sm text-secondary">正在计算趋势评分…</p>}
 
@@ -459,10 +459,11 @@ export default function TrendRadar() {
         )}
 
         {rows.length > 0 && (
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)]">
-            <div className="self-start rounded-card border border-border bg-surface table-scroll">
-              <table className="w-full min-w-[820px] text-left text-sm">
-                <thead className="bg-elevated/40 text-secondary">
+          <div className="grid min-h-[28rem] flex-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)] xl:items-stretch">
+            <div className="relative flex min-h-[26rem] flex-col overflow-hidden rounded-card border border-border bg-surface xl:min-h-0">
+              <div className="table-scroll min-h-0 flex-1 !max-h-none xl:absolute xl:inset-0">
+              <table className="w-full min-w-[820px] text-left text-xs">
+                <thead className="bg-elevated text-secondary">
                   <tr>
                     <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">证券</th>
                     <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">状态</th>
@@ -518,6 +519,7 @@ export default function TrendRadar() {
                   })}
                 </tbody>
               </table>
+              </div>
             </div>
 
             {selected && <TrendDiagnosisCard item={selected} />}

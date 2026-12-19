@@ -16,16 +16,16 @@ const number = (value: number | null, digits = 2) => value == null ? '—' : val
 const percent = (value: number | null, signed = true) => value == null ? '—' : `${signed && value > 0 ? '+' : ''}${number(value * 100)}%`
 const money = (value: number | null) => value == null ? '—' : `${number(value / 1e8)} 亿元`
 const positiveColor = (value: number | null) => value == null || value === 0 ? 'text-muted' : value > 0 ? 'text-bull' : 'text-bear'
-const heads = (labels: readonly string[]) => <thead className="text-muted"><tr>
+const heads = (labels: readonly string[]) => <thead className="sticky top-0 bg-elevated text-muted"><tr>
   {labels.map(label => <th scope="col" key={label} className="px-2 py-2 text-left font-medium">{label}</th>)}
 </tr></thead>
-const rowStyle = 'border-t border-border/60 align-top [&>td]:px-2 [&>td]:py-2'
+const rowStyle = 'border-t border-border/60 align-top transition-colors hover:bg-elevated/40 [&>td]:px-2 [&>td]:py-2'
 
 function Panel({ label, icon: Icon, action, children }: { label: string; icon: LucideIcon; action?: ReactNode; children: ReactNode }) {
-  return <section className="min-w-0 overflow-hidden rounded-card border border-border/60 bg-surface/40" aria-label={label}>
+  return <section className="min-w-0 overflow-hidden rounded-card border border-border/70 bg-surface/80" aria-label={label}>
     <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-4 py-3">
       <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-        <Icon className="size-4 text-sky-400" aria-hidden="true" />{label}
+        <Icon className="size-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />{label}
       </h2>
       {action}
     </header>

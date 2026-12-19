@@ -89,8 +89,8 @@ export function SnapshotDeck({
             className={cn(
               'rounded border px-1.5 py-px text-[10px]',
               isFrozen
-                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400'
-                : 'border-sky-500/35 bg-sky-500/10 text-sky-400',
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                : 'border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-400',
             )}
           >
             {isFrozen ? '已随日记冻结' : '实时装配'}
@@ -110,11 +110,11 @@ export function SnapshotDeck({
             成交 <strong className="font-mono text-foreground">{fmtAmountYi(m.amount_total)}</strong>
           </span>
           <span className="text-[11px] text-secondary">
-            涨跌 <span className="font-mono text-[#F04438]">{m.breadth.up}</span> /{' '}
-            <span className="font-mono text-[#12B76A]">{m.breadth.down}</span>
+            涨跌 <span className="font-mono text-bull">{m.breadth.up}</span> /{' '}
+            <span className="font-mono text-bear">{m.breadth.down}</span>
           </span>
           <span className="text-[11px] text-secondary">
-            涨停 <strong className="font-mono text-[#F04438]">{m.limit.limit_up}</strong> · 炸板{' '}
+            涨停 <strong className="font-mono text-bull">{m.limit.limit_up}</strong> · 炸板{' '}
             <strong className="font-mono text-foreground">{m.limit.broken}</strong> · 连板{' '}
             <strong className="font-mono text-foreground">{m.limit.max_boards}</strong>
           </span>
@@ -154,7 +154,7 @@ export function SnapshotDeck({
               m.top_industries.map(ind => (
                 <span
                   key={ind.name}
-                  className="rounded border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-rose-400"
+                  className="rounded border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-rose-700 dark:text-rose-400"
                 >
                   {ind.name} {ind.change_pct != null ? fmtPctSigned(ind.change_pct) : ''}
                 </span>
@@ -316,7 +316,7 @@ export function SnapshotDeck({
                     >
                       <div className="min-w-0">
                         <div className="truncate font-medium text-foreground">
-                          <span className={f.side === 'buy' ? 'text-[#F04438]' : 'text-[#12B76A]'}>
+                          <span className={f.side === 'buy' ? 'text-bull' : 'text-bear'}>
                             {f.side === 'buy' ? '买' : '卖'}
                           </span>{' '}
                           {f.name} <span className="font-mono text-[11px] text-muted">{f.symbol}</span>

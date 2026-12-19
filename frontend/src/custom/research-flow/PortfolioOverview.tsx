@@ -430,7 +430,7 @@ export default function PortfolioOverview() {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-5 py-4">
         {lots.isPending && <p role="status" className="text-sm text-secondary">正在读取持仓批次…</p>}
         {lots.isError && (
           <p role="alert" className="mb-3 text-sm text-danger">
@@ -568,9 +568,10 @@ export default function PortfolioOverview() {
             账户「{activeAccount}」名下暂无登记批次，可在 <Link to="/lots" className="text-accent hover:underline">持仓提醒</Link> 添加或将已有批次调拨至此账户。
           </p>
         ) : (
-          <div className="rounded-card border border-border bg-surface table-scroll">
-            <table className="w-full min-w-[1080px] text-sm">
-              <thead className="border-b border-border bg-elevated/40 text-secondary">
+          <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+            <div className="table-scroll min-h-0 flex-1 !max-h-none">
+            <table className="w-full min-w-[1080px] text-xs">
+              <thead className="border-b border-border bg-elevated text-secondary">
                 <tr>
                   {(activeAccount === '__ALL__' && viewScope === 'split'
                     ? ['证券', '所属账户', '趋势研判', '批次数', '登记数量', '加权成本', '最新报价', '浮动盈亏（元）', '浮动收益率', '单日涨跌幅', '单日市值变动（元）', '行情日期']
@@ -666,6 +667,7 @@ export default function PortfolioOverview() {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         )}
       </div>
@@ -705,9 +707,9 @@ function Concentration({ account, data }: { account: string; data?: import('@/li
     {!!data.carried.length && <p>沿用非实时价 · {data.carried.join('、')}</p>}
     <div className="flex flex-wrap items-center gap-2">
       单股上限 {rule ? rule.limit + '%' : '关闭'} · 仅实时全覆盖时提醒，≤ 上限恢复
-      <input aria-label="单股上限百分比" type="number" min="0" max="100" className="w-20 rounded bg-elevated p-1" value={input} onChange={e => setInput(e.target.value)} />%
-      <button disabled={save.isPending || !(+input > 0 && +input <= 100)} onClick={() => save.mutate({account, limit: +input})}>保存上限</button>
-      {rule && <button disabled={save.isPending} onClick={() => save.mutate({account, limit: null})}>关闭提醒</button>}
+      <input aria-label="单股上限百分比" type="number" min="0" max="100" className="h-7 w-20 rounded-input border border-border bg-base px-2 text-xs text-foreground" value={input} onChange={e => setInput(e.target.value)} />%
+      <button type="button" className="inline-flex h-7 items-center rounded-btn border border-border bg-elevated px-2.5 text-xs font-medium text-foreground transition-colors hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-45" disabled={save.isPending || !(+input > 0 && +input <= 100)} onClick={() => save.mutate({account, limit: +input})}>保存上限</button>
+      {rule && <button type="button" className="inline-flex h-7 items-center rounded-btn border border-border bg-surface px-2.5 text-xs text-secondary transition-colors hover:border-danger/50 hover:text-danger disabled:opacity-45" disabled={save.isPending} onClick={() => save.mutate({account, limit: null})}>关闭提醒</button>}
       <Link to="/monitor" className="text-accent">监控记录</Link>
       {(save.isError || limits.isError) && <span role="alert">提醒设置读写失败</span>}
     </div>

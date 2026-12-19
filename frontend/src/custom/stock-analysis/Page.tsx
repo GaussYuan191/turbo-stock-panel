@@ -157,21 +157,21 @@ export function StockAnalysis() {
                   title="查看个股日 K 详情"
                   className="group flex items-center gap-2 text-sm rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-elevated transition-colors"
                 >
-                  <span className="text-foreground font-medium group-hover:text-sky-300 transition-colors">{name}</span>
+                  <span className="text-foreground font-medium group-hover:text-sky-600 dark:group-hover:text-sky-300 transition-colors">{name}</span>
                   <span className="text-[10px] font-mono text-muted">{symbol}</span>
                   <ExternalLink className="h-3 w-3 text-muted opacity-0 group-hover:opacity-100 transition-opacity" />
                 </button>
                 <button
                   onClick={handleAnalyze}
                   disabled={checking}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn bg-gradient-to-r from-sky-500/25 to-blue-500/15 border border-sky-400/30 text-sky-300 text-xs font-medium hover:from-sky-500/35 hover:to-blue-500/25 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn bg-gradient-to-r from-sky-500/20 to-blue-500/15 border border-sky-500/35 text-sky-700 dark:text-sky-300 text-xs font-medium hover:from-sky-500/30 hover:to-blue-500/25 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {checking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
                   AI 个股分析
                 </button>
                 <button
                   onClick={() => setShowPriceAlerts(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn border border-sky-400/25 bg-sky-400/[0.08] text-sky-300 text-xs font-medium hover:border-sky-400/40 hover:bg-sky-400/[0.12] transition-all"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn border border-sky-500/30 bg-sky-500/[0.08] text-sky-700 dark:text-sky-300 text-xs font-medium hover:border-sky-500/45 hover:bg-sky-500/[0.14] transition-all"
                   title="设置价格点位提醒"
                 >
                   <Bell className="h-3.5 w-3.5" />
@@ -340,7 +340,7 @@ function DailyStockAnalysis({ symbol }: { symbol: string }) {
       <div className="px-4 py-3 border-b border-border/40">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <LineChart className="h-4 w-4 text-sky-400 shrink-0" />
+            <LineChart className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
             <span className="text-sm font-medium text-foreground">关键价位分析</span>
           </div>
           <div className="flex items-baseline gap-2 shrink-0">
@@ -380,7 +380,7 @@ function HistorySidebar() {
     <aside className="self-start sticky top-0">
       <div className="rounded-card border border-border/60 bg-surface/40 overflow-hidden">
         <div className="px-3 py-2.5 border-b border-border/40 flex items-center gap-2">
-          <HistoryIcon className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+          <HistoryIcon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
           <span className="text-xs font-medium text-foreground">历史报告</span>
           {loaded && reports.length > 0 && (
             <span className="ml-auto text-[10px] text-muted">{reports.length}</span>
@@ -415,7 +415,7 @@ function HistorySidebar() {
                     <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted">
                       <span>{fmtRelative(r.created_at)}</span>
                       {r.close != null && <span className="font-mono">价 {r.close.toFixed(2)}</span>}
-                      {r.focus && <span className="text-sky-300/70 truncate">关注: {r.focus}</span>}
+                      {r.focus && <span className="text-sky-700/80 dark:text-sky-300/70 truncate">关注: {r.focus}</span>}
                     </div>
                     {r.summary && (
                       <div className="mt-1 text-[11px] text-muted truncate">{r.summary}</div>
@@ -448,11 +448,11 @@ function ConfirmModal({ report, onView, onRedo, onClose }: {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" onClick={onClose}>
       <div
-        className="w-full max-w-sm bg-surface border border-border rounded-2xl p-5 shadow-2xl"
+        className="w-full max-w-sm bg-surface border border-border rounded-dialog p-5 shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 mb-2">
-          <HistoryIcon className="h-4 w-4 text-sky-400" />
+          <HistoryIcon className="h-4 w-4 text-sky-600 dark:text-sky-400" />
           <span className="text-sm font-medium text-foreground">该个股已有分析报告</span>
         </div>
         <p className="text-xs text-secondary leading-relaxed mb-1">
@@ -466,7 +466,7 @@ function ConfirmModal({ report, onView, onRedo, onClose }: {
             查看历史
           </button>
           <button onClick={onRedo}
-            className="flex-1 h-8 rounded-lg bg-gradient-to-r from-sky-500/20 to-blue-500/15 border border-sky-400/30 text-xs text-sky-300 hover:from-sky-500/30 transition-all">
+            className="flex-1 h-8 rounded-lg bg-gradient-to-r from-sky-500/20 to-blue-500/15 border border-sky-500/35 text-xs text-sky-700 dark:text-sky-300 hover:from-sky-500/30 transition-all">
             重新分析
           </button>
         </div>

@@ -478,7 +478,7 @@ export function JournalPage() {
         }
       />
 
-      <div className="min-h-full bg-[radial-gradient(circle_at_15%_-5%,rgba(59,130,246,0.08),transparent_32%)] px-4 py-4 sm:px-6">
+      <div className="min-h-full dark:bg-[radial-gradient(circle_at_15%_-5%,rgba(59,130,246,0.08),transparent_32%)] px-4 py-4 sm:px-6">
         <div className="mx-auto max-w-[1320px] space-y-3">
           {/* 顶栏三视图切换 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -620,7 +620,7 @@ export function JournalPage() {
                               className={cn(
                                 'h-4 w-4',
                                 score <= draft.discipline_score
-                                  ? 'fill-amber-400 text-amber-400'
+                                  ? 'fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400'
                                   : 'text-muted',
                               )}
                             />
@@ -806,7 +806,7 @@ export function JournalPage() {
                                 ...prev,
                                 trade_notes: prev.trade_notes.filter((_, i) => i !== idx),
                               }))}
-                              className="rounded p-1 text-muted hover:text-rose-400"
+                              className="rounded p-1 text-muted hover:text-rose-700 dark:hover:text-rose-400"
                               aria-label="删除此条归因"
                             >
                               <X className="h-3.5 w-3.5" />
@@ -822,7 +822,7 @@ export function JournalPage() {
                     <label className="block text-xs font-semibold text-foreground">3. 得失、错题打标与知识复训</label>
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-rose-400">错题标签：</span>
+                        <span className="text-[11px] text-rose-700 dark:text-rose-400">错题标签：</span>
                         {meta.mistake_tags.map(tag => {
                           const active = draft.behavior_tags.includes(tag)
                           return (
@@ -833,7 +833,7 @@ export function JournalPage() {
                               className={cn(
                                 'rounded-btn border px-2 py-0.5 text-[11px] transition-colors',
                                 active
-                                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-400 font-medium'
+                                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-700 dark:text-rose-400 font-medium'
                                   : 'border-border bg-elevated/50 text-secondary hover:text-foreground',
                               )}
                             >
@@ -843,7 +843,7 @@ export function JournalPage() {
                         })}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-emerald-400">正向纪律：</span>
+                        <span className="text-[11px] text-emerald-700 dark:text-emerald-400">正向纪律：</span>
                         {meta.good_tags.map(tag => {
                           const active = draft.behavior_tags.includes(tag)
                           return (
@@ -854,7 +854,7 @@ export function JournalPage() {
                               className={cn(
                                 'rounded-btn border px-2 py-0.5 text-[11px] transition-colors',
                                 active
-                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400 font-medium'
+                                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-medium'
                                   : 'border-border bg-elevated/50 text-secondary hover:text-foreground',
                               )}
                             >
@@ -1011,7 +1011,7 @@ export function JournalPage() {
                                 ...prev,
                                 tomorrow_plans: prev.tomorrow_plans.filter((_, i) => i !== idx),
                               }))}
-                              className="rounded p-1 text-muted hover:text-rose-400"
+                              className="rounded p-1 text-muted hover:text-rose-700 dark:hover:text-rose-400"
                               aria-label="删除此条预案"
                             >
                               <X className="h-3.5 w-3.5" />
@@ -1033,7 +1033,7 @@ export function JournalPage() {
                       <div key={item.label} className="flex items-center justify-between text-xs">
                         <span className={item.ok ? 'text-foreground' : 'text-muted'}>{item.label}</span>
                         {item.ok ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                         ) : (
                           <span className="h-3 w-3 rounded-full border border-border" />
                         )}
@@ -1091,7 +1091,7 @@ export function JournalPage() {
                                   <button
                                     type="button"
                                     onClick={() => deleteMut.mutate(item.trade_date)}
-                                    className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-400"
+                                    className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-700 dark:text-rose-400"
                                     aria-label={`确认删除 ${item.trade_date}`}
                                   >
                                     <Check className="h-3 w-3" />
@@ -1109,7 +1109,7 @@ export function JournalPage() {
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteDate(item.trade_date)}
-                                  className="opacity-70 hover:text-rose-400 hover:opacity-100"
+                                  className="opacity-70 hover:text-rose-700 dark:hover:text-rose-400 hover:opacity-100"
                                   aria-label={`删除 ${item.trade_date}`}
                                 >
                                   <Trash2 className="h-3 w-3" />
@@ -1126,7 +1126,7 @@ export function JournalPage() {
                               </div>
                               <div className="mt-0.5 flex items-center justify-between text-[10px] text-secondary">
                                 <span>{item.market_cycle} · {item.mindset}</span>
-                                {mistakeCnt > 0 && <span className="text-rose-400">{mistakeCnt}个错题</span>}
+                                {mistakeCnt > 0 && <span className="text-rose-700 dark:text-rose-400">{mistakeCnt}个错题</span>}
                               </div>
                             </button>
                           </div>

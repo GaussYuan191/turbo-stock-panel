@@ -240,7 +240,7 @@ export function SettingsPagePacksPanel() {
           )}>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-sm text-foreground">
-                {p.error ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-danger" /> : p.enabled ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" /> : <Package className="h-3.5 w-3.5 shrink-0 text-muted" />}
+                {p.error ? <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-danger" /> : p.enabled ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" /> : <Package className="h-3.5 w-3.5 shrink-0 text-muted" />}
                 <span className="truncate">{p.label || '(未验证)'}</span>
               </div>
               <div className="mt-0.5 truncate font-mono text-[11px] text-muted">{p.id}</div>

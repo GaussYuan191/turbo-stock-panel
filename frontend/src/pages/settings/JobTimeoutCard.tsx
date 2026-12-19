@@ -206,8 +206,8 @@ export function JobTimeoutCard() {
           <button
             onClick={() => toggleAllCompress.mutate(!compressAnyOn)}
             disabled={toggleAllCompress.isPending}
-            className={`shrink-0 relative h-5 w-9 rounded-full transition-colors disabled:opacity-40 ${
-              compressAnyOn ? 'bg-accent' : 'bg-elevated'
+            className={`shrink-0 relative h-5 w-9 rounded-full border transition-colors disabled:opacity-40 ${
+              compressAnyOn ? 'border-transparent bg-accent' : 'border-border bg-elevated'
             }`}
             title={compressAnyOn ? '全部关闭' : '全部开启'}
           >
@@ -253,8 +253,8 @@ function CompressToggleRow({ label, desc, enabled, pending, onToggle }: {
       <button
         onClick={onToggle}
         disabled={pending}
-        className={`shrink-0 relative h-4 w-7 rounded-full transition-colors disabled:opacity-40 ${
-          enabled ? 'bg-accent' : 'bg-elevated'
+        className={`shrink-0 relative h-4 w-7 rounded-full border transition-colors disabled:opacity-40 ${
+          enabled ? 'border-transparent bg-accent' : 'border-border bg-elevated'
         }`}
         title={enabled ? '点击关闭' : '点击开启'}
       >

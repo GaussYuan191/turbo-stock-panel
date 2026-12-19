@@ -29,6 +29,7 @@ import {
 import { api, type ExtDataField } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
+import { useTheme } from '@/lib/theme'
 import type { DimensionGroup, QuoteMap } from '@/lib/analysis-adapter'
 import { computeQuoteMetrics } from '@/lib/analysis-adapter'
 import { fmtPct, priceColorClass } from '@/lib/format'
@@ -242,10 +243,12 @@ export function DimensionHeatmap({
     })
   }, [groups, quoteMap])
 
-  // 根据涨跌比渲染颜色强度
+  const isDark = useTheme() === 'dark'
+
+  // 根据涨跌比渲染颜色强度（明暗主题各自保证文字与背景对比度）
   const colors = colorScheme === 'blue'
-    ? { up: [59, 130, 246], down: [96, 165, 250], bg: [30, 64, 175] }
-    : { up: [245, 158, 11], down: [251, 191, 36], bg: [180, 83, 9] }
+    ? { up: isDark ? [96, 165, 250] : [29, 78, 216], bg: isDark ? [59, 130, 246] : [37, 99, 235] }
+    : { up: isDark ? [251, 191, 36] : [180, 83, 9], bg: isDark ? [245, 158, 11] : [217, 119, 6] }
 
   return (
     <div>
@@ -270,19 +273,20 @@ export function DimensionHeatmap({
           const size = Math.max(0.6, Math.min(1.4, g.count / (enriched[0]?.count || 1)))
           const active = selectedKey === g.key
           const [r, gr, b] = colors.up
+          const [br, bg_, bb] = colors.bg
 
           return (
             <button
               key={g.key}
               onClick={() => onSelect(active ? null : g.key)}
-              className="px-2.5 py-1.5 rounded-sm text-[11px] whitespace-nowrap cursor-pointer hover:brightness-125 transition-all"
+              className="px-2.5 py-1.5 rounded-sm text-[11px] whitespace-nowrap cursor-pointer transition-colors hover:opacity-90"
               style={{
                 fontSize: `${10 + size * 2}px`,
-                color: active ? '#fff' : `rgba(${r},${gr},${b},${0.6 + upRatio * 0.4})`,
+                color: active ? '#fff' : `rgba(${r},${gr},${b},${isDark ? 0.72 + upRatio * 0.28 : 0.85 + upRatio * 0.15})`,
                 backgroundColor: active
-                  ? `rgba(${r},${gr},${b},0.7)`
-                  : `rgba(${r},${gr},${b},${0.08 + upRatio * 0.15})`,
-                outline: active ? `1px solid rgba(${r},${gr},${b},0.8)` : 'none',
+                  ? `rgba(${br},${bg_},${bb},${isDark ? 0.75 : 0.88})`
+                  : `rgba(${br},${bg_},${bb},${isDark ? 0.1 + upRatio * 0.16 : 0.08 + upRatio * 0.12})`,
+                outline: active ? `1px solid rgba(${br},${bg_},${bb},0.85)` : 'none',
                 outlineOffset: 1,
               }}
               title={`${g.key}: ${g.count}只, 涨${qm.upCount}/跌${qm.downCount}, 均幅${qm.avgPct != null ? fmtPct(qm.avgPct) : '—'}`}
@@ -290,7 +294,7 @@ export function DimensionHeatmap({
               {g.key}
               <span className="ml-1 opacity-60">{g.count}</span>
               {qm.avgPct != null && (
-                <span className={`ml-1 ${priceColorClass(qm.avgPct)}`} style={{ fontSize: '9px' }}>
+                <span className={`ml-1 ${active ? 'text-white/90' : priceColorClass(qm.avgPct)}`} style={{ fontSize: '9px' }}>
                   {fmtPct(qm.avgPct)}
                 </span>
               )}

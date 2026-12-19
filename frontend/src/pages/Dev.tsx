@@ -118,7 +118,7 @@ function MinuteProbePanel() {
           </div>
           <div className="rounded-btn bg-elevated p-3">
             <div className="text-xs text-muted">有数据</div>
-            <div className="mt-1 text-lg font-semibold text-emerald-400">{hasData}</div>
+            <div className="mt-1 text-lg font-semibold text-emerald-700 dark:text-emerald-400">{hasData}</div>
           </div>
           <div className="rounded-btn bg-elevated p-3">
             <div className="text-xs text-muted">缺失</div>
@@ -148,7 +148,7 @@ function MinuteProbePanel() {
                   </td>
                   <td className="px-4 py-2 text-center">
                     {r.ok ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
                         <CheckCircle2 className="h-4 w-4" /> 有
                       </span>
                     ) : (
@@ -371,7 +371,7 @@ function LadderTestPanel() {
             }
           }}
           disabled={triggerMut.isPending}
-          className="flex items-center gap-1.5 rounded-btn border border-amber-400/40 bg-amber-400/10 px-4 py-1.5 text-sm font-medium text-amber-400 hover:bg-amber-400/20 disabled:opacity-50 cursor-pointer"
+          className="flex items-center gap-1.5 rounded-btn border border-amber-500/35 bg-amber-500/10 px-4 py-1.5 text-sm font-medium text-amber-700 dark:text-amber-400 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
         >
           {triggerMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bell className="h-4 w-4" />}
           真实触发预警
@@ -383,9 +383,9 @@ function LadderTestPanel() {
         )}
       </div>
 
-      <div className="rounded-btn border border-amber-400/30 bg-amber-400/5 p-3 text-xs text-muted">
-        <span className="font-medium text-amber-400">模拟触发</span>:纯条件判断,不落盘不推送。
-        <span className="font-medium text-amber-400 ml-2">真实触发</span>:走完整链路(落盘 alerts.jsonl + 推送飞书 + SSE 通知),会在监控中心和飞书看到预警。
+      <div className="rounded-btn border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-muted">
+        <span className="font-medium text-amber-700 dark:text-amber-400">模拟触发</span>:纯条件判断,不落盘不推送。
+        <span className="font-medium text-amber-700 dark:text-amber-400 ml-2">真实触发</span>:走完整链路(落盘 alerts.jsonl + 推送飞书 + SSE 通知),会在监控中心和飞书看到预警。
       </div>
 
       {pushMsg && (
@@ -401,13 +401,13 @@ function LadderTestPanel() {
 
       {result && result.triggered.length > 0 && (
         <div className="space-y-2">
-          <h3 className="text-sm font-medium text-emerald-400">✅ 会触发 ({result.triggered.length})</h3>
+          <h3 className="text-sm font-medium text-emerald-700 dark:text-emerald-400">✅ 会触发 ({result.triggered.length})</h3>
           {result.triggered.map((ev) => (
-            <div key={ev.rule_id} className="rounded-btn border border-emerald-400/30 bg-emerald-400/5 p-3 text-sm">
+            <div key={ev.rule_id} className="rounded-btn border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm">
               <div className="flex items-center gap-2 mb-1">
                 <span className="font-medium text-foreground">{ev.symbol}</span>
                 {ev.name && <span className="text-secondary">{ev.name}</span>}
-                <span className="ml-auto rounded bg-emerald-400/15 px-1.5 py-0.5 text-xs text-emerald-400">{ev.type}</span>
+                <span className="ml-auto rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs text-emerald-700 dark:text-emerald-400">{ev.type}</span>
               </div>
               <div className="text-xs text-secondary">{ev.message}</div>
               <div className="mt-1 text-xs text-muted tabular-nums">

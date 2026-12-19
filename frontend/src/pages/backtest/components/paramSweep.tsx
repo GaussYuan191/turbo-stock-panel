@@ -213,7 +213,7 @@ export function CombosHint({ show, combos, gridError }: { show: boolean; combos:
   if (!show) return null
   const bad = combos > GRID_MAX_COMBINATIONS || !!gridError
   return (
-    <div className={`text-xs ${bad ? 'text-red-400' : 'text-secondary'}`}>
+    <div className={`text-xs ${bad ? 'text-danger' : 'text-secondary'}`}>
       {gridError
         ? gridError
         : combos === 0

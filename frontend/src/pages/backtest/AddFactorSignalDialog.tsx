@@ -111,7 +111,7 @@ export function AddFactorSignalDialog({
       <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Zap className="h-4 w-4 shrink-0 text-amber-400" />
+            <Zap className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span id="add-factor-signal-title" className="text-sm font-semibold text-foreground">因子加入信号条件</span>
           </div>
           {selected && <p className="mt-1 font-mono text-[11px] text-muted">{selected.factor_name}</p>}
@@ -185,7 +185,7 @@ export function AddFactorSignalDialog({
           type="button"
           onClick={() => save.mutate()}
           disabled={save.isPending || !selected || !thresholdValid || !name.trim()}
-          className="inline-flex items-center gap-1.5 rounded-btn bg-amber-500/90 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-btn bg-amber-600 dark:bg-amber-500 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-500 dark:hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Zap className="h-3.5 w-3.5" />
           {save.isPending ? '保存中…' : '保存信号'}

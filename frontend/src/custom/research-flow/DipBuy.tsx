@@ -132,7 +132,7 @@ function DipBuyPlanCard({
   const plan = buildDipBuyPlan(item)
 
   return (
-    <aside className="self-start rounded-card border border-border bg-surface p-4 space-y-4">
+    <aside className="rounded-card border border-border bg-surface p-4 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -438,7 +438,7 @@ export default function DipBuy() {
         />
       </SessionTools>
 
-      <div className="min-h-0 flex-1 overflow-auto p-5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
         {result.isPending && <p role="status" className="text-sm text-secondary">正在计算趋势回踩候选…</p>}
         {result.isError && <p role="alert" className="text-sm text-danger">低吸雷达读取失败，可刷新重试。</p>}
         {data && (
@@ -524,8 +524,9 @@ export default function DipBuy() {
                     {items.length ? '当前筛选条件下暂无匹配的低吸标的。' : '当日没有满足趋势回踩条件的股票。'}
                   </p>
                 ) : (
-                  <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)]">
-                    <div className="self-start rounded-card border border-border bg-surface table-scroll">
+                  <div className="grid min-h-[28rem] flex-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)] xl:items-stretch">
+                    <div className="relative flex min-h-[26rem] flex-col overflow-hidden rounded-card border border-border bg-surface xl:min-h-0">
+                      <div className="table-scroll min-h-0 flex-1 !max-h-none xl:absolute xl:inset-0">
                       <table className={`${tableClass} min-w-[780px]`}>
                         <thead>
                           <tr>
@@ -623,6 +624,7 @@ export default function DipBuy() {
                           })}
                         </tbody>
                       </table>
+                      </div>
                     </div>
 
                     {selected && (

@@ -123,7 +123,7 @@ export function PetWorkshop() {
   }
 
   return <main className="mx-auto w-full max-w-6xl space-y-4 p-4 text-foreground sm:p-6">
-    <h1 className="text-xl font-semibold">桌宠工坊</h1>
+    <h1 className="border-b border-border/60 pb-3 text-xl font-semibold tracking-tight text-foreground">桌宠工坊</h1>
 
     <section className="space-y-3 rounded-card border border-border bg-surface p-4" aria-labelledby="desktop-pet-selection">
       <div className="flex flex-wrap items-center justify-between gap-2">

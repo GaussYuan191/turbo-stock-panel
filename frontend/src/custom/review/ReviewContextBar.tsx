@@ -248,7 +248,7 @@ export function ReviewContextBar({
           title="展开查看全部外围市场行情"
         >
           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-secondary">
-            <Globe className="h-3.5 w-3.5 text-sky-400" />
+            <Globe className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
             <span>外围</span>
           </span>
           {loading && !context ? (
@@ -280,7 +280,7 @@ export function ReviewContextBar({
           className="flex min-w-0 max-w-[14rem] items-center gap-1.5 text-left transition-colors hover:text-accent"
           title="展开查看实时财经快讯"
         >
-          <Newspaper className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <Newspaper className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="shrink-0 text-[11px] font-medium text-secondary">
             快讯 <span className="font-mono text-foreground">{newsItems.length}</span>
           </span>
@@ -304,7 +304,7 @@ export function ReviewContextBar({
               onChange={(e) => onToggleWatchlist(e.target.checked)}
               className="h-3.5 w-3.5 rounded border-border accent-accent"
             />
-            <Star className={cn('h-3 w-3', includeWatchlist ? 'text-amber-400' : 'text-muted')} />
+            <Star className={cn('h-3 w-3', includeWatchlist ? 'text-amber-600 dark:text-amber-400' : 'text-muted')} />
             <span>联动自选</span>
           </label>
 
@@ -447,12 +447,12 @@ export function ReviewContextBar({
                       <span className="font-mono tabular-nums">{n.published_at || n.published_date}</span>
                       <span>· {n.source}</span>
                       {n.important && (
-                        <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1 text-[9px] text-rose-400">
+                        <span className="rounded border border-rose-500/30 bg-rose-500/10 px-1 text-[9px] text-rose-700 dark:text-rose-400">
                           重要
                         </span>
                       )}
                       {n.watchlist_hit && (
-                        <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 text-[9px] text-amber-400">
+                        <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 text-[9px] text-amber-700 dark:text-amber-400">
                           关联自选
                         </span>
                       )}
@@ -494,7 +494,7 @@ export function ReviewContextBar({
                       {fmtPctPoints(item.change_pct)}
                     </span>
                     {item.news_title && (
-                      <span className="rounded bg-amber-500/15 px-1 text-[9px] text-amber-400">快讯</span>
+                      <span className="rounded bg-amber-500/15 px-1 text-[9px] text-amber-700 dark:text-amber-400">快讯</span>
                     )}
                   </button>
                 ))}

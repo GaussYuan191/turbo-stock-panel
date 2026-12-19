@@ -45,7 +45,7 @@ export function AiDraftPanel({
             <button
               type="button"
               onClick={onStop}
-              className="inline-flex items-center gap-1 rounded-btn border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/20"
+              className="inline-flex items-center gap-1 rounded-btn border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-700 dark:text-rose-400 hover:bg-rose-500/20"
             >
               <Square className="h-3 w-3" />停止生成
             </button>
@@ -73,7 +73,7 @@ export function AiDraftPanel({
       </div>
 
       {error && (
-        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
           <DataRecoveryHint
             compact
             message={`${error}（提示：未配置 AI Key 时仍可正常使用全部手动总结、日历与行为统计功能）`}
@@ -104,7 +104,7 @@ export function AiDraftPanel({
                 disabled={!draftText || streaming}
                 className={cn(
                   'inline-flex items-center gap-1 rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40',
-                  'border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25',
+                  'border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25',
                 )}
               >
                 <Check className="h-3 w-3" />一键填入四段编辑器

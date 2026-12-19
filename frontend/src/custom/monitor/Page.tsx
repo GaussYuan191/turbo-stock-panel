@@ -38,14 +38,14 @@ const SEVERITY_CONFIG: Record<string, { bar: string; icon: any; iconCls: string 
   critical: { bar: 'bg-danger',           icon: Flame,       iconCls: 'text-danger' },
 }
 const SOURCE_BADGE_STYLE: Record<string, string> = {
-  strategy: 'bg-amber-400/10 text-amber-400 border-amber-400/20',
+  strategy: 'bg-amber-500/10 text-amber-700 border-amber-500/25 dark:text-amber-400',
   signal:   'bg-accent/10 text-accent border-accent/20',
-  price:    'bg-emerald-400/10 text-emerald-400 border-emerald-400/20',
-  market:   'bg-purple-500/10 text-purple-400 border-purple-500/20',
-  sector:   'bg-cyan-500/10 text-cyan-700 border-cyan-500/20 dark:text-cyan-300',
-  abnormal: 'bg-orange-500/10 text-orange-500 border-orange-500/20 dark:text-orange-400',
-  volume_delta: 'bg-rose-500/10 text-rose-400 border-rose-500/20 dark:text-rose-300',
-  date:     'bg-violet-500/10 text-violet-500 border-violet-500/20 dark:text-violet-300',
+  price:    'bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:text-emerald-400',
+  market:   'bg-purple-500/10 text-purple-700 border-purple-500/25 dark:text-purple-400',
+  sector:   'bg-cyan-500/10 text-cyan-700 border-cyan-500/25 dark:text-cyan-300',
+  abnormal: 'bg-orange-500/10 text-orange-700 border-orange-500/25 dark:text-orange-400',
+  volume_delta: 'bg-rose-500/10 text-rose-700 border-rose-500/25 dark:text-rose-300',
+  date:     'bg-violet-500/10 text-violet-700 border-violet-500/25 dark:text-violet-300',
 }
 
 /**
@@ -61,7 +61,7 @@ function renderMessage(source: string, message: string) {
   return (
     <>
       <span className="text-foreground/80">{pre}</span>
-      <span className="text-amber-400 font-medium">{strategyName}</span>
+      <span className="text-amber-700 dark:text-amber-400 font-medium">{strategyName}</span>
       <span className="text-foreground/80">{mid}</span>
       <span className={direction === '移出' ? 'text-bear font-medium' : 'text-danger font-medium'}>{direction}</span>
       <span className="text-foreground/80">{post}</span>
@@ -294,13 +294,13 @@ export function Monitor() {
               </div>
             </div>
             {filter === 'intraday' && <div className="flex flex-wrap gap-2 border-b border-border px-4 py-2 text-xs">
-              <select aria-label="筛选指标" value={alertMetric} onChange={e => setAlertMetric(e.target.value)} className="rounded border border-border bg-background px-1">
+              <select aria-label="筛选指标" value={alertMetric} onChange={e => setAlertMetric(e.target.value)} className="rounded-input border border-border bg-base px-1.5 py-0.5 text-foreground">
                 <option value="">全部指标</option>
                 {Object.entries(INTRADAY_METRICS).map(([id, item]) => <option key={id} value={id}>{item.label}</option>)}
               </select>
-              <input aria-label="筛选代码" placeholder="证券代码" value={alertSymbol} onChange={e => setAlertSymbol(e.target.value)} className="w-24 rounded border border-border bg-background px-1" />
-              <input aria-label="筛选交易日" type="date" value={alertDate} onChange={e => setAlertDate(e.target.value)} className="rounded border border-border bg-background px-1" />
-              <select aria-label="筛选名单来源" value={alertRole} onChange={e => setAlertRole(e.target.value)} className="rounded border border-border bg-background px-1">
+              <input aria-label="筛选代码" placeholder="证券代码" value={alertSymbol} onChange={e => setAlertSymbol(e.target.value)} className="w-24 rounded-input border border-border bg-base px-1.5 py-0.5 text-foreground" />
+              <input aria-label="筛选交易日" type="date" value={alertDate} onChange={e => setAlertDate(e.target.value)} className="rounded-input border border-border bg-base px-1.5 py-0.5 text-foreground" />
+              <select aria-label="筛选名单来源" value={alertRole} onChange={e => setAlertRole(e.target.value)} className="rounded-input border border-border bg-base px-1.5 py-0.5 text-foreground">
                 <option value="">全部名单来源</option><option value="holdings">持仓</option><option value="focused">主动关注</option>
               </select>
             </div>}
@@ -538,7 +538,7 @@ function AlertsList({ alertsQuery, confirmClear, setConfirmClear, total, enterTs
                               {eventMeta.action}
                             </span>
                             {sname
-                              ? <span className="text-[11px] font-medium text-amber-400">「{sname}」</span>
+                              ? <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">「{sname}」</span>
                               : ev.message && <span className="truncate text-[10px] text-muted">{ev.message}</span>}
                           </div>
                         ) : (
@@ -895,11 +895,11 @@ function RulesList({ rulesQuery, personal, onEdit, onCopy }: {
                   </span>
                   {r.builtin && <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[9px] text-secondary">内置</span>}
                   {r.lot_id && (
-                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-400/10 text-emerald-500" title="由「持仓提醒」页托管, 请在持仓提醒页修改或删除">批次</span>
+                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" title="由「持仓提醒」页托管, 请在持仓提醒页修改或删除">批次</span>
                   )}
                   {scopePaused && <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[9px] text-muted">个人范围外</span>}
                   {r.asset_type === 'index' && (
-                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-sky-500/10 text-sky-400">指数</span>
+                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold bg-sky-500/10 text-sky-700 dark:text-sky-400">指数</span>
                   )}
                   {/* 个股类型: 直接显示可点击的代码+名称; 分组类型: 分组chip跳自选页; 其他类型显示规则名 */}
                   {r.scope === 'symbols' && r.symbols.length > 0 ? (
@@ -1022,7 +1022,7 @@ function RulesList({ rulesQuery, personal, onEdit, onCopy }: {
                 </div>
               ) : r.type === 'abnormal' ? (
                 <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1 pl-0.5">
-                  <span className="rounded bg-orange-500/8 px-1.5 py-0.5 text-[9px] text-orange-500 dark:text-orange-400">
+                  <span className="rounded bg-orange-500/10 px-1.5 py-0.5 text-[9px] text-orange-700 dark:text-orange-400">
                     接近度 ≥ {r.threshold_pct ?? 70}%
                   </span>
                   <span className="rounded bg-elevated px-1.5 py-0.5 text-[9px] text-secondary">
@@ -1040,7 +1040,7 @@ function RulesList({ rulesQuery, personal, onEdit, onCopy }: {
                 </div>
               ) : r.type === 'volume_delta' ? (
                 <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1 pl-0.5">
-                  <span className="rounded bg-rose-500/8 px-1.5 py-0.5 text-[9px] font-mono text-rose-500 dark:text-rose-300">
+                  <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[9px] font-mono text-rose-700 dark:text-rose-300">
                     {r.metric === 'amount'
                       ? `单轮增量 ≥ ${Math.round((r.threshold_amount ?? 1e6) / 1e4).toLocaleString()} 万元`
                       : `单轮增量 ≥ ${(r.threshold_volume ?? 9000).toLocaleString()} 手`}
@@ -1057,7 +1057,7 @@ function RulesList({ rulesQuery, personal, onEdit, onCopy }: {
               ) : r.type === 'strategy' && r.strategy_id ? (
                 <div className="mt-1 flex flex-wrap items-center gap-1 pl-0.5">
                   {(r.score_min != null || r.score_max != null) && (
-                    <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-500 dark:text-amber-300">
+                    <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-700 dark:text-amber-300">
                       评分 {r.score_min ?? 0}–{r.score_max ?? 100}
                     </span>
                   )}

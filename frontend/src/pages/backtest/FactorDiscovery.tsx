@@ -33,7 +33,7 @@ type Verdict = 'valid' | 'edge' | 'invalid' | 'error'
 // P0 判读为客户端经验规则, metrics_v2 (服务端显著性) 落地后切换为服务端 verdict
 const VERDICT_META: Record<Verdict, { label: string; cls: string }> = {
   valid: { label: '有效', cls: 'bg-bull/10 text-bull' },
-  edge: { label: '边缘', cls: 'bg-amber-400/10 text-amber-500' },
+  edge: { label: '边缘', cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-400' },
   invalid: { label: '无效', cls: 'bg-base text-muted' },
   error: { label: '失败', cls: 'bg-danger/10 text-danger' },
 }
@@ -716,7 +716,7 @@ function BatchDiscovery({
                   <div className="ml-auto flex h-1.5 w-40 overflow-hidden rounded-full bg-base">
                     {([
                       ['bg-bull', verdictCounts.valid],
-                      ['bg-amber-400', verdictCounts.edge],
+                      ['bg-amber-500 dark:bg-amber-400', verdictCounts.edge],
                       ['bg-border', verdictCounts.invalid],
                       ['bg-danger/70', verdictCounts.error],
                     ] as const).map(([cls, count]) => count > 0 && (
@@ -821,7 +821,7 @@ function BatchDiscovery({
                             type="button"
                             onClick={() => setSignalFrom(item)}
                             disabled={!!item.error}
-                            className="flex h-7 w-7 items-center justify-center rounded-btn text-muted transition-colors hover:bg-amber-400/10 hover:text-amber-400 disabled:opacity-40"
+                            className="flex h-7 w-7 items-center justify-center rounded-btn text-muted transition-colors hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-400 disabled:opacity-40"
                             title="加入信号条件（方向按 IC 预填，阈值给建议值）"
                             aria-label={`把 ${item.label} 加入信号条件`}
                           >

@@ -1,30 +1,30 @@
 .tsp-sidebar,
 .tsp-nav-flyout,
 .tsp-sidebar-trigger {
-  --sidebar-surface: #f6f7f9;
-  --sidebar-panel: #fff;
-  --sidebar-line: #dfe1e7;
-  --sidebar-note: #5e6370;
-  --sidebar-hover: #eceef2;
-  --sidebar-accent: #603db5;
-  --sidebar-select: #e6e8ee;
-  --sidebar-rise: #b52b2d;
-  --sidebar-fall: #127249;
-  --sidebar-warning: #875500;
+  --sidebar-surface: hsl(var(--surface));
+  --sidebar-panel: hsl(var(--surface));
+  --sidebar-line: hsl(var(--border));
+  --sidebar-note: hsl(var(--fg-secondary));
+  --sidebar-hover: hsl(var(--elevated));
+  --sidebar-accent: hsl(var(--accent));
+  --sidebar-select: hsl(var(--accent) / 0.1);
+  --sidebar-rise: hsl(var(--bull));
+  --sidebar-fall: hsl(var(--bear));
+  --sidebar-warning: hsl(var(--warning));
   --sidebar-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 html.dark :is(.tsp-sidebar, .tsp-nav-flyout, .tsp-sidebar-trigger) {
-  --sidebar-surface: #17191d;
-  --sidebar-panel: #202229;
-  --sidebar-line: #30333b;
-  --sidebar-note: #a3a9b4;
-  --sidebar-hover: #22252b;
-  --sidebar-accent: #ac97f8;
-  --sidebar-select: #2a2d34;
-  --sidebar-rise: #ff8176;
-  --sidebar-fall: #5cd7a3;
-  --sidebar-warning: #f5bc73;
+  --sidebar-surface: hsl(var(--surface));
+  --sidebar-panel: hsl(var(--elevated));
+  --sidebar-line: hsl(var(--border));
+  --sidebar-note: hsl(var(--fg-muted));
+  --sidebar-hover: hsl(var(--elevated));
+  --sidebar-accent: hsl(var(--accent));
+  --sidebar-select: hsl(var(--accent) / 0.14);
+  --sidebar-rise: hsl(var(--bull));
+  --sidebar-fall: hsl(var(--bear));
+  --sidebar-warning: hsl(var(--warning));
 }
 
 .tsp-sidebar {
@@ -181,7 +181,8 @@ html.dark :is(.tsp-sidebar, .tsp-nav-flyout, .tsp-sidebar-trigger) {
   align-items: center;
   gap: 8px;
   padding: 3px 8px;
-  border-inline-start: 1px solid transparent;
+  border-radius: 6px;
+  border-inline-start: 2px solid transparent;
   color: hsl(var(--fg-secondary));
   font-size: 0.8125rem;
   transition: background-color 140ms var(--sidebar-ease), color 140ms var(--sidebar-ease), border-color 140ms var(--sidebar-ease);

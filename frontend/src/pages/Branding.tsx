@@ -44,9 +44,9 @@ const VARIANTS: Variant[] = [
     tagline: 'MARKET · INTELLIGENCE',
     hint: 'Vantablack — 纯白单色,字重最重,字距最宽,monochrome 高级感',
     icon: Square,
-    iconAccent: 'text-[#FAFAFA]',
+    iconAccent: 'text-foreground',
     nameClass: 'font-sans font-black text-[16px] leading-6 tracking-[0.18em]',
-    glow: '#FAFAFA',
+    glow: '#71717A',
   },
   {
     id: 'helix',

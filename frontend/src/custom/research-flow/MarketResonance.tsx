@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { api } from '@/lib/api'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
 import { QK } from '@/lib/queryKeys'
+import { useChartTheme } from '@/lib/theme'
 import { minuteOf, resonance } from './marketMetrics'
 import { actionClass, inputClass, ResearchChart, SessionTools, tableClass } from './SessionTools'
 
@@ -16,6 +17,7 @@ const benchmarks = [
 ]
 
 export default function MarketResonance() {
+  const ct = useChartTheme()
   const queryClient = useQueryClient()
   const [date, setDate] = useState('')
   const [symbol, setSymbol] = useState('000300.SH')
@@ -122,14 +124,31 @@ export default function MarketResonance() {
     return value == null || baseline == null ? null : (value / baseline - 1) * 100
   })
   const option: EChartsOption = {
-    tooltip: { trigger: 'axis', renderMode: 'richText', valueFormatter: value => typeof value === 'number' ? `${value.toFixed(2)}%` : '—' },
-    legend: { textStyle: { color: '#8895aa' } },
+    tooltip: {
+      trigger: 'axis',
+      renderMode: 'richText',
+      backgroundColor: ct.tooltipBg,
+      borderColor: ct.tooltipBorder,
+      textStyle: { color: ct.tooltipText, fontSize: 12 },
+      valueFormatter: value => typeof value === 'number' ? `${value.toFixed(2)}%` : '—',
+    },
+    legend: { textStyle: { color: ct.text, fontSize: 11 } },
     grid: { left: 55, right: 22, top: 42, bottom: 30 },
-    xAxis: { type: 'category', data: both.map(at => `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`) },
-    yAxis: { type: 'value', axisLabel: { formatter: '{value}%' } },
+    xAxis: {
+      type: 'category',
+      data: both.map(at => `${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}`),
+      axisLine: { lineStyle: { color: ct.border } },
+      axisLabel: { color: ct.text, fontSize: 11 },
+    },
+    yAxis: {
+      type: 'value',
+      axisLine: { lineStyle: { color: ct.border } },
+      axisLabel: { color: ct.text, fontSize: 11, formatter: '{value}%' },
+      splitLine: { lineStyle: { color: ct.grid } },
+    },
     series: selected ? [
-      { name: selected.name, type: 'line', data: compare(selected.prices), showSymbol: false, color: '#60a5fa' },
-      { name: indexName, type: 'line', data: compare(base), showSymbol: false, color: '#f59e0b' },
+      { name: selected.name, type: 'line', data: compare(selected.prices), showSymbol: false, color: ct.accent },
+      { name: indexName, type: 'line', data: compare(base), showSymbol: false, color: ct.warning },
     ] : [],
   }
   const lagLabel = (lag: number | null) => lag == null ? '—' : lag === 0 ? '同步' : lag < 0 ? `行业领先 ${-lag} 分钟` : `行业滞后 ${lag} 分钟`
@@ -171,7 +190,7 @@ export default function MarketResonance() {
         <option value="">全部行业</option>{branches.map(name => <option key={name}>{name}</option>)}
       </select>}
     </SessionTools>
-    <div className="min-h-0 flex-1 overflow-auto p-5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
       {activeQuery.isPending && <p role="status" className="text-sm text-secondary">正在读取行业分钟曲线…</p>}
       {activeQuery.isError && <p role="alert" className="text-sm text-danger">行业行情读取失败，可刷新重试。</p>}
       {activeQuery.data && <>
@@ -227,7 +246,7 @@ export default function MarketResonance() {
             ? '已读到同日 5 分钟线。可点击「获取数据」补取用于共振计算的 1 分钟线。'
             : '基准缺少同日 1 分钟线，可点击「获取数据」。'}
         </p>}
-        {selected && <div className="mb-4 rounded-card border border-border bg-surface p-3">
+        {selected && <div className="mb-4 shrink-0 rounded-card border border-border bg-surface p-3">
           <h2 className="mb-1 text-sm font-semibold text-foreground">{selected.name} · {indexName}</h2>
           <p className="text-sm text-secondary">{selected.sample} 个连续、同分钟收益样本 · {selected.sample < 30 ? '覆盖不足' : lagLabel(selected.lag)}
             {useIndices ? ` · ${selected.code} · ${selected.prices.size} 根行业指数分钟线` : ` · 行业分钟覆盖 ${selected.minute_members}/${selected.members} 只`}
@@ -235,21 +254,23 @@ export default function MarketResonance() {
           </p>
           {both.length > 1 && <ResearchChart option={option} label="从首个共同分钟起算的行业与基准涨跌幅" />}
         </div>}
-        {visible.length ? <div className="rounded-card border border-border bg-surface table-scroll">
+        {visible.length ? <div className="flex min-h-[22rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+          <div className="table-scroll min-h-0 flex-1 !max-h-none">
           <table className={`${tableClass} min-w-[840px]`}>
             <thead><tr>{['行业', '共同样本', '相关系数', '同向率', '分钟超额', '近 30 分钟相关', '领先 / 滞后', '日线涨幅',
-              '上涨 / 日线覆盖', '行业分钟证据'].map(title => <th key={title}>{title}</th>)}</tr></thead>
-            <tbody>{visible.map(row => <tr key={row.name} className={selected?.name === row.name ? 'bg-elevated/60' : ''}>
-              <td><button type="button" className="text-accent hover:underline" aria-pressed={selected?.name === row.name}
+              '上涨 / 日线覆盖', '行业分钟证据'].map((title, idx) => <th key={title} className={idx >= 1 && idx <= 5 || idx === 7 ? 'text-right' : undefined}>{title}</th>)}</tr></thead>
+            <tbody>{visible.map(row => <tr key={row.name} className={selected?.name === row.name ? 'bg-accent/10' : ''}>
+              <td><button type="button" className="font-medium text-accent hover:underline" aria-pressed={selected?.name === row.name}
                 onClick={() => setIndustry(row.name)}>{row.name}</button></td>
-              <td>{row.sample}</td><td>{fmtPrice(row.correlation)}</td><td>{row.direction == null ? '—' : `${(100 * row.direction).toFixed(0)}%`}</td>
-              <td className={priceColorClass(row.excess)}>{fmtPct(row.excess)}</td><td>{fmtPrice(row.recent)}</td><td>{lagLabel(row.lag)}</td>
-              <td className={priceColorClass(row.dailyChange)}>{fmtPct(row.dailyChange)}</td>
-              <td>{row.daily ? `${row.daily.up}/${row.daily.covered}` : '—'}</td>
-              <td>{useIndices ? (row.prices.size ? `${row.prices.size} 根` : '待补采') :
+              <td className="text-right font-mono tabular-nums">{row.sample}</td><td className="text-right font-mono tabular-nums">{fmtPrice(row.correlation)}</td><td className="text-right font-mono tabular-nums">{row.direction == null ? '—' : `${(100 * row.direction).toFixed(0)}%`}</td>
+              <td className={`text-right font-mono tabular-nums ${priceColorClass(row.excess)}`}>{fmtPct(row.excess)}</td><td className="text-right font-mono tabular-nums">{fmtPrice(row.recent)}</td><td>{lagLabel(row.lag)}</td>
+              <td className={`text-right font-mono tabular-nums ${priceColorClass(row.dailyChange)}`}>{fmtPct(row.dailyChange)}</td>
+              <td className="font-mono tabular-nums text-secondary">{row.daily ? `${row.daily.up}/${row.daily.covered}` : '—'}</td>
+              <td className="text-secondary">{useIndices ? (row.prices.size ? `${row.prices.size} 根` : '待补采') :
                 row.minute_members ? `${row.sampled ? '样本 ' : ''}${row.minute_members}/${row.members} 只` : '待补采'}</td>
             </tr>)}</tbody>
           </table>
+          </div>
         </div> : (
           <DataRecoveryHint
             compact

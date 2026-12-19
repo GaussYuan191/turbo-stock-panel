@@ -33,9 +33,9 @@ import type { KnowledgeArticle, KnowledgeCategory, KnowledgeDifficulty } from '.
 type DifficultyFilter = 'all' | KnowledgeDifficulty
 
 const DIFFICULTY_STYLES: Record<KnowledgeDifficulty, string> = {
-  入门: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400',
+  入门: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   进阶: 'border-accent/30 bg-accent/10 text-accent',
-  深度: 'border-amber-500/30 bg-amber-500/10 text-amber-400',
+  深度: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400',
 }
 
 export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
@@ -233,7 +233,7 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
               className={cn(
                 'ml-auto inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-[11px] transition-colors',
                 onlyBookmarked
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-400 font-medium'
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400 font-medium'
                   : 'border-border bg-elevated/50 text-secondary hover:text-foreground',
               )}
             >
@@ -277,8 +277,8 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
                         <span className={cn('rounded-btn border px-1.5 py-0.5 text-[10px]', DIFFICULTY_STYLES[item.difficulty])}>
                           {item.difficulty}
                         </span>
-                        {isBookmarked && <Bookmark className="h-3 w-3 fill-amber-400 text-amber-400" />}
-                        {isRead && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
+                        {isBookmarked && <Bookmark className="h-3 w-3 fill-amber-500 text-amber-600 dark:fill-amber-400 dark:text-amber-400" />}
+                        {isRead && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />}
                       </div>
                     </div>
                     <div className={cn('mt-1 text-xs font-semibold leading-snug', active ? 'text-foreground' : 'text-secondary')}>
@@ -322,11 +322,11 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
                     className={cn(
                       'inline-flex items-center gap-1 rounded-btn border px-2.5 py-1 text-xs font-medium transition-colors',
                       bookmarkSet.has(selectedArticle.id)
-                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
                         : 'border-border bg-surface text-secondary hover:text-foreground',
                     )}
                   >
-                    <Bookmark className={cn('h-3.5 w-3.5', bookmarkSet.has(selectedArticle.id) && 'fill-amber-400')} />
+                    <Bookmark className={cn('h-3.5 w-3.5', bookmarkSet.has(selectedArticle.id) && 'fill-amber-500 dark:fill-amber-400')} />
                     {bookmarkSet.has(selectedArticle.id) ? '已收藏' : '收藏'}
                   </button>
                   <button
@@ -336,7 +336,7 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
                     className={cn(
                       'inline-flex items-center gap-1 rounded-btn border px-2.5 py-1 text-xs font-medium transition-colors',
                       readSet.has(selectedArticle.id)
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                         : 'border-border bg-surface text-secondary hover:text-foreground',
                     )}
                   >
@@ -441,14 +441,14 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
             {/* Actionable Checklist & A-Share Pitfalls */}
             <div className="grid gap-4 md:grid-cols-2">
               <section className="rounded-card border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                   <CheckCircle2 className="h-4 w-4" />
                   <span>实战检查清单</span>
                 </div>
                 <ul className="space-y-1.5 text-xs leading-relaxed text-secondary">
                   {selectedArticle.checklist.map((item, idx) => (
                     <li key={idx} className="flex gap-2">
-                      <span className="font-mono text-emerald-400">{idx + 1}.</span>
+                      <span className="font-mono text-emerald-700 dark:text-emerald-400">{idx + 1}.</span>
                       <span><RichInline text={item} /></span>
                     </li>
                   ))}

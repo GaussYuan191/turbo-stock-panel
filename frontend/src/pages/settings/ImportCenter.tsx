@@ -19,7 +19,7 @@ import { PluginKeyConfig } from './DataSources'
 import { INVALIDATE_KEYS, SettingsBackupPanel } from './Backup'
 
 const BUTTON = 'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-btn border border-border bg-surface px-3 py-2 text-xs font-medium text-secondary transition-colors hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-9'
-const PRIMARY = cn(BUTTON, 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700 hover:text-white')
+const PRIMARY = cn(BUTTON, 'border-accent bg-accent text-white hover:bg-accent/90 hover:text-white')
 const DANGER = cn(BUTTON, 'border-danger/40 text-danger hover:bg-danger/10 hover:text-danger')
 const PRO_DYNAMIC_EXTENSION_ID = 'tivelo.pro.dynamic-adjustment'
 // 16px 用 text-[16px]: 主题色有 base, text-base 会生成 color 规则让文字变成背景色 (见 tailwind.config.ts)
@@ -628,7 +628,7 @@ function InstalledView({ candidates, packages, sources, pages, selected, select,
     {proUninstall && (
       <Modal labelledBy="uninstall-pro-title" onClose={() => { if (!busy) setProUninstall(null) }}>
         <div className="space-y-4 p-5 sm:p-6">
-          <h3 id="uninstall-pro-title" className="text-base font-semibold text-foreground">彻底卸载 Tivelo Pro？</h3>
+          <h3 id="uninstall-pro-title" className="text-[15px] font-semibold text-foreground">彻底卸载 Tivelo Pro？</h3>
           <p className="text-sm leading-6 text-secondary">
             将移除此扩展的所有版本和本地程序缓存。已有回测报告仍可查看。重跑相关任务需要重新导入并启用对应版本的 ZIP，安装身份和授权可用于重装。
           </p>

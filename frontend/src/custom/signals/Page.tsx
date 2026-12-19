@@ -141,7 +141,7 @@ function SignalsBody({ highlight }: { highlight: string }) {
           <span className="text-[11px] text-muted">信号保存为 <span className="font-mono text-secondary">csg_*</span> 列，条件字段可用行情指标、涨跌停判定价与全部注册因子</span>
           <button
             onClick={openNew}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-btn border border-amber-400/30 bg-amber-400/5 px-3 text-xs font-medium text-amber-400 transition-colors hover:bg-amber-400/10"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-btn border border-amber-500/35 bg-amber-500/10 px-3 text-xs font-medium text-amber-700 dark:text-amber-400 transition-colors hover:bg-amber-500/15"
           >
             <Plus className="h-3.5 w-3.5" />
             新建信号
@@ -189,7 +189,7 @@ function SignalsBody({ highlight }: { highlight: string }) {
                         <Archive className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    <button onClick={() => toggleEnabled(sig)} title={sig.enabled ? '停用' : '启用'} className={`cursor-pointer rounded p-1 ${sig.enabled ? 'text-emerald-400 hover:bg-emerald-400/10' : 'text-muted hover:bg-elevated'}`}>
+                    <button onClick={() => toggleEnabled(sig)} title={sig.enabled ? '停用' : '启用'} className={`cursor-pointer rounded p-1 ${sig.enabled ? 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10' : 'text-muted hover:bg-elevated'}`}>
                       <Zap className="h-3.5 w-3.5" />
                     </button>
                     <button onClick={() => openEdit(sig)} className="cursor-pointer rounded p-1 text-muted hover:bg-accent/10 hover:text-accent" title="编辑">

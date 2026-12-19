@@ -140,7 +140,7 @@ export function JournalCalendarView({
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="text-muted">情绪 {rec.emotion_score != null ? Math.round(rec.emotion_score) : '—'}</span>
                       {rec.mistake_count > 0 && (
-                        <span className="text-rose-400">-{rec.mistake_count}错</span>
+                        <span className="text-rose-700 dark:text-rose-400">-{rec.mistake_count}错</span>
                       )}
                     </div>
                   </div>
@@ -154,9 +154,9 @@ export function JournalCalendarView({
 
         <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-secondary">
           <span>图例：</span>
-          <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-400">4-5★ 知行合一</span>
-          <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-amber-400">3★ 纪律一般</span>
-          <span className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-rose-400">1-2★ 情绪失控</span>
+          <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-400">4-5★ 知行合一</span>
+          <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">3★ 纪律一般</span>
+          <span className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-rose-700 dark:text-rose-400">1-2★ 情绪失控</span>
           <span className="text-muted">（双击日期格可直接打开编辑）</span>
         </div>
       </div>
@@ -336,7 +336,7 @@ export function JournalAnalyticsView({
             <button
               type="button"
               onClick={stopAiSummary}
-              className="inline-flex items-center gap-1 rounded-btn border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-400"
+              className="inline-flex items-center gap-1 rounded-btn border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-400"
             >
               <Square className="h-3.5 w-3.5" />停止体检
             </button>
@@ -369,14 +369,14 @@ export function JournalAnalyticsView({
         </div>
         <div className="rounded-card border border-border bg-surface/90 p-3.5">
           <div className="text-xs text-secondary">昨日预案兑现率</div>
-          <div className="mt-1 font-mono text-xl font-bold text-emerald-400">
+          <div className="mt-1 font-mono text-xl font-bold text-emerald-700 dark:text-emerald-400">
             {hitRate != null ? `${hitRate}%` : '—'}
           </div>
           <div className="text-[11px] text-muted">已核验 {stats?.plan_verdict_summary?.total ?? 0} 条预案</div>
         </div>
         <div className="rounded-card border border-border bg-surface/90 p-3.5">
           <div className="text-xs text-secondary">窗口错题触发次数</div>
-          <div className="mt-1 font-mono text-xl font-bold text-rose-400">{totalMistakes}</div>
+          <div className="mt-1 font-mono text-xl font-bold text-rose-700 dark:text-rose-400">{totalMistakes}</div>
         </div>
       </div>
 
@@ -421,7 +421,7 @@ export function JournalAnalyticsView({
         <div className="rounded-card border border-border bg-surface/90 p-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
-              <AlertTriangle className="h-4 w-4 text-rose-400" />
+              <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
               高频失误榜 × 市场情绪交叉关联
             </span>
           </div>
@@ -455,7 +455,7 @@ export function JournalAnalyticsView({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div className="rounded-card border border-border bg-surface/90 p-4 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-            <Award className="h-4 w-4 text-emerald-400" />
+            <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             正向纪律打卡排行
           </div>
           {(stats?.good_tag_counts ?? []).length === 0 ? (
@@ -463,7 +463,7 @@ export function JournalAnalyticsView({
           ) : (
             <div className="flex flex-wrap gap-2">
               {stats!.good_tag_counts.map(g => (
-                <span key={g.tag} className="rounded-btn border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-400">
+                <span key={g.tag} className="rounded-btn border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-700 dark:text-emerald-400">
                   {g.tag} · {g.count}次 ({g.pct}%)
                 </span>
               ))}
@@ -498,7 +498,7 @@ export function JournalAnalyticsView({
             AI 周期交易行为体检报告
           </div>
           {aiError ? (
-            <div className="text-xs text-amber-400">{aiError}</div>
+            <div className="text-xs text-amber-700 dark:text-amber-400">{aiError}</div>
           ) : (
             <div className="text-xs">
               <MarkdownRenderer content={aiReport || '…'} />

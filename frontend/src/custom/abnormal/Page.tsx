@@ -67,12 +67,12 @@ const SIGNAL_KEYS: IntradaySignalKey[] = ['limit_up', 'broken', 'recovery', 'lim
 
 const SIGNAL_META: Record<IntradaySignalKey, { label: string; cls: string }> = {
   limit_up: { label: '涨停', cls: 'text-bull bg-bull/10 border-bull/25' },
-  broken: { label: '炸板', cls: 'text-orange-400 bg-orange-400/10 border-orange-400/25' },
-  recovery: { label: '翘板', cls: 'text-cyan-400 bg-cyan-400/10 border-cyan-400/25' },
+  broken: { label: '炸板', cls: 'text-orange-700 dark:text-orange-400 bg-orange-500/10 border-orange-500/25' },
+  recovery: { label: '翘板', cls: 'text-cyan-700 dark:text-cyan-400 bg-cyan-500/10 border-cyan-500/25' },
   limit_down: { label: '跌停', cls: 'text-bear bg-bear/10 border-bear/25' },
-  new_high: { label: '60日新高', cls: 'text-amber-400 bg-amber-400/10 border-amber-400/25' },
-  new_low: { label: '60日新低', cls: 'text-sky-400 bg-sky-400/10 border-sky-400/25' },
-  volume_surge: { label: '放量', cls: 'text-violet-400 bg-violet-400/10 border-violet-400/25' },
+  new_high: { label: '60日新高', cls: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25' },
+  new_low: { label: '60日新低', cls: 'text-sky-700 dark:text-sky-400 bg-sky-500/10 border-sky-500/25' },
+  volume_surge: { label: '放量', cls: 'text-violet-700 dark:text-violet-400 bg-violet-500/10 border-violet-500/25' },
 }
 
 export function AbnormalMoves() {
@@ -222,7 +222,7 @@ function BenchmarkCard({ q, onOpenStock }: {
   if (d?.state === 'source_unavailable') {
     return (
       <div className="flex items-center gap-3 rounded-card border border-border bg-surface/60 px-4 py-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-cyan-500/10 text-cyan-500 ring-1 ring-cyan-500/20">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 ring-1 ring-cyan-500/20">
           <Compass className="h-4 w-4" />
         </span>
         <div className="min-w-0 flex-1">
@@ -263,7 +263,7 @@ function BenchmarkCard({ q, onOpenStock }: {
     <div className="rounded-card border border-border bg-surface/80">
       {/* 头部 */}
       <div className="flex items-center gap-3 px-4 py-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-cyan-500/15 text-cyan-500 ring-1 ring-cyan-500/20">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 ring-1 ring-cyan-500/20">
           <Compass className="h-4 w-4" />
         </span>
         <span className="leading-tight">
@@ -581,7 +581,7 @@ const IntradayRowView = memo(function IntradayRowView({ row, rank, onPreview }: 
             </span>
           )}
           {clu > 1 && (
-            <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1 text-[9px] font-bold leading-tight text-amber-500" title={`连续 ${clu} 日涨停`}>
+            <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1 text-[9px] font-bold leading-tight text-amber-700 dark:text-amber-400" title={`连续 ${clu} 日涨停`}>
               {clu}连板
             </span>
           )}

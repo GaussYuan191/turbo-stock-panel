@@ -87,12 +87,12 @@ function getBoardType(symbol: string): BoardType | null {
 // ===== 换手率分档色（卡片/表格用） =====
 
 function turnoverColor(rate: number | null | undefined): string {
-  if (rate == null || Number.isNaN(rate)) return 'text-[#888]'
-  if (rate < 5)   return 'text-[#888]'
-  if (rate < 10)  return 'text-[#d4a800]'
-  if (rate < 20)  return 'text-[#f97316]'
-  if (rate < 35)  return 'text-[#d94a3d]'
-  return 'text-[#b84a8a]'
+  if (rate == null || Number.isNaN(rate)) return 'text-muted'
+  if (rate < 5)   return 'text-muted'
+  if (rate < 10)  return 'text-amber-700 dark:text-amber-400'
+  if (rate < 20)  return 'text-orange-600 dark:text-orange-400'
+  if (rate < 35)  return 'text-rose-600 dark:text-rose-400'
+  return 'text-fuchsia-700 dark:text-fuchsia-400'
 }
 
 // ===== 动态列渲染 =====
@@ -159,12 +159,12 @@ function renderExtValue(
           key={i}
           type="button"
           onClick={event => { event.stopPropagation(); onTagClick(tag) }}
-          className="inline-block px-1.5 py-px rounded text-[10px] font-medium leading-tight text-yellow-500 bg-yellow-500/10 hover:brightness-95"
+          className="inline-block px-1.5 py-px rounded text-[10px] font-medium leading-tight text-amber-700 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20"
         >
           {tag}
         </button>
       ) : (
-        <span key={i} className="inline-block px-1.5 py-px rounded text-[10px] font-medium leading-tight text-yellow-500 bg-yellow-500/10">
+        <span key={i} className="inline-block px-1.5 py-px rounded text-[10px] font-medium leading-tight text-amber-700 dark:text-amber-400 bg-amber-500/10">
           {tag}
         </span>
       ))}
@@ -377,7 +377,7 @@ function StockSearchBox({
                         <span className="shrink-0 px-1 py-0.5 rounded text-[10px] leading-none bg-accent/10 text-accent">ETF</span>
                       )}
                       {r.asset_type === 'index' && (
-                        <span className="shrink-0 px-1 py-0.5 rounded text-[10px] leading-none bg-sky-500/10 text-sky-400">指数</span>
+                        <span className="shrink-0 px-1 py-0.5 rounded text-[10px] leading-none bg-sky-500/10 text-sky-700 dark:text-sky-400">指数</span>
                       )}
                       {(() => {
                         const b = boardTag(r.symbol)
@@ -461,7 +461,7 @@ function RealtimeDot({ title = '实时监控中' }: { title?: string }) {
       {/* 外圈: 扩散晕 (ping 动画) */}
       <span className="absolute inline-flex h-full w-full rounded-full bg-accent/60 animate-ping motion-reduce:hidden" />
       {/* 内圈: 实心点 + 微辉光 */}
-      <span className="relative inline-flex rounded-full h-2 w-2 bg-accent shadow-[0_0_5px_rgba(61,214,140,0.6)]" />
+      <span className="relative inline-flex rounded-full h-2 w-2 bg-accent shadow-[0_0_5px_hsl(var(--accent)/0.6)]" />
     </span>
   )
 }

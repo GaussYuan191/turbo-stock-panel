@@ -25,6 +25,7 @@ export default {
         bear:       'hsl(var(--bear) / <alpha-value>)',
         warning:    'hsl(var(--warning) / <alpha-value>)',
         danger:     'hsl(var(--danger) / <alpha-value>)',
+        success:    'hsl(var(--success) / <alpha-value>)',
       },
       fontFamily: {
         sans: ['Inter', '"HarmonyOS Sans SC"', '"PingFang SC"', 'system-ui', 'sans-serif'],

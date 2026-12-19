@@ -264,7 +264,7 @@ export default function TrendEvents() {
         <span className="text-secondary">{visible.length} 条事件</span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
         {save.isSuccess && <p role="status" className="mb-3 text-sm text-secondary">新增归档 {save.data.added} 条。</p>}
         {save.isError && <p role="alert" className="mb-3 text-sm text-danger">趋势事件归档失败，可重试。</p>}
         {source.isError && <p role="alert" className="mb-3 text-sm text-danger">趋势事件读取失败，可刷新重试。</p>}
@@ -339,9 +339,10 @@ export default function TrendEvents() {
 
         {visible.length > 0 && viewMode === 'stream' && (
           <>
-            <div className="rounded-card border border-border bg-surface table-scroll">
-              <table className="w-full min-w-[880px] text-left text-sm">
-                <thead className="bg-elevated/40 text-secondary">
+            <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+              <div className="table-scroll min-h-0 flex-1 !max-h-none">
+              <table className="w-full min-w-[880px] text-left text-xs">
+                <thead className="bg-elevated text-secondary">
                   <tr>
                     <SortableHeader label="触发日" sortKey="date" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                     <th scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">证券</th>
@@ -393,12 +394,13 @@ export default function TrendEvents() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
             {visible.length > page * PAGE_SIZE && (
               <button
                 type="button"
                 onClick={() => setPage(current => current + 1)}
-                className="mt-3 rounded-btn border border-border px-3 py-2 text-sm"
+                className="mt-3 self-start rounded-btn border border-border px-3 py-2 text-sm"
               >
                 显示更多
               </button>

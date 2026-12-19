@@ -13,19 +13,19 @@ export function PageHeader({ title, subtitle, titleExtra, right, className }: Pr
   return (
     <header
       className={cn(
-        'px-5 pt-3 pb-2 border-b border-border flex items-center justify-between gap-4',
+        'px-5 py-3 border-b border-border bg-surface/80 backdrop-blur-sm flex items-center justify-between gap-4 max-md:pl-16',
         className,
       )}
     >
       <div className="flex min-w-0 flex-col justify-center gap-0.5">
         <div className="flex items-center gap-2">
-          <h1 className="shrink-0 whitespace-nowrap bg-gradient-to-b from-foreground via-foreground to-accent/80 bg-clip-text text-xl font-semibold tracking-normal text-transparent">
+          <h1 className="shrink-0 whitespace-nowrap text-[18px] sm:text-xl font-semibold tracking-tight text-foreground">
             {title}
           </h1>
           {titleExtra}
         </div>
         {subtitle && (
-          <span className="truncate whitespace-nowrap text-[10px] leading-tight text-muted">{subtitle}</span>
+          <span className="truncate whitespace-nowrap text-xs leading-tight text-secondary">{subtitle}</span>
         )}
       </div>
       {right}

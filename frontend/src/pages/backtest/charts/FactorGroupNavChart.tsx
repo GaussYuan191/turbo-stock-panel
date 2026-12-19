@@ -55,8 +55,8 @@ export function FactorGroupNavChart({ result }: Props) {
         type: 'line',
         data: lsNav.map(r => r.value),
         symbol: 'none',
-        lineStyle: { color: '#fbbf24', width: 2, type: 'dashed' },
-        itemStyle: { color: '#fbbf24' },
+        lineStyle: { color: ct.warning, width: 2, type: 'dashed' },
+        itemStyle: { color: ct.warning },
       })
     }
 
@@ -123,7 +123,7 @@ export function FactorGroupNavChart({ result }: Props) {
         ))}
         {result.long_short_nav?.length > 0 && (
           <span className="flex items-center gap-1 text-[10px] text-secondary">
-            <span className="w-2 h-0.5 rounded bg-yellow-400" style={{ borderTop: '2px dashed #fbbf24' }} />
+            <span className="w-2.5 h-0.5 rounded" style={{ borderTop: '2px dashed hsl(var(--warning))' }} />
             多空
           </span>
         )}

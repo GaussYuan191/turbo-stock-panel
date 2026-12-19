@@ -26,7 +26,7 @@ export default function PhaseWidget({ asOf }: { asOf?: string }) {
     {latest && row && <>
       <div className="my-3 flex flex-wrap items-center gap-x-5 gap-y-2">
         <span>环境 <b>{REGIME_STATE_LABELS[row.state]}</b></span>
-        <span>阶段 {row.phase ? <b style={{ color: MARKET_PHASE_COLORS[row.phase] }}>
+        <span>阶段 {row.phase ? <b className="regime-tone" style={{ '--metric-color': MARKET_PHASE_COLORS[row.phase] } as React.CSSProperties}>
           {MARKET_PHASE_LABELS[row.phase]} · {latest.lowerBound ? '至少 ' : ''}{latest.streak} 天
         </b> : '—'}</span>
         <span>晋级率<b className="ml-1">{pct(row.promo_rate)}</b></span>
@@ -38,7 +38,7 @@ export default function PhaseWidget({ asOf }: { asOf?: string }) {
           const title = `${d.date} · ${REGIME_STATE_LABELS[d.state]} · ${label}${d.phase ? (lowerBound ? ' 至少 ' : ' ') + streak + ' 天' : ''} · 晋级率 ${pct(d.promo_rate)} · 梯队完整度 ${pct(d.ladder_completeness)}`
           return <Link key={d.date} to={`/regime?phaseDate=${d.date}`} title={title} aria-label={title}
             className="flex h-10 min-w-0 flex-1 items-end rounded bg-elevated hover:ring-1 hover:ring-accent focus-visible:ring-1">
-            <span className="w-full rounded" style={{ background: d.phase ? MARKET_PHASE_COLORS[d.phase] : 'var(--border)', height: d.promo_rate == null ? 3 : 4 + d.promo_rate * 34 }} />
+            <span className="w-full rounded" style={{ background: d.phase ? MARKET_PHASE_COLORS[d.phase] : 'hsl(var(--border))', height: d.promo_rate == null ? 3 : 4 + d.promo_rate * 34 }} />
           </Link>
         })}
       </div>

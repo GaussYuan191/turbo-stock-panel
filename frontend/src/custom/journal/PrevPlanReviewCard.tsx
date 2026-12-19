@@ -35,7 +35,7 @@ export function PrevPlanReviewCard({
         </div>
         {verdicts.length > 0 && (
           <span className="inline-flex items-center gap-1 text-[11px] text-secondary">
-            <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+            <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
             已核验 {verdicts.filter(v => v.verdict !== 'pending').length} / {verdicts.length}
           </span>
         )}

@@ -3,15 +3,16 @@ import * as echarts from 'echarts'
 import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import type { PortfolioPnlHistory, PortfolioPnlPoint } from '@/lib/api'
 import { fmtPct, priceColorClass } from '@/lib/format'
+import { useChartTheme } from '@/lib/theme'
 import { portfolioAmount } from './portfolioValuation'
 
 export const ACCOUNT_COLOR_MAP: Record<string, { hex: string; dot: string; badge: string }> = {
-  blue: { hex: '#3b82f6', dot: 'bg-blue-500', badge: 'border-blue-500/40 bg-blue-500/10 text-blue-400' },
-  emerald: { hex: '#10b981', dot: 'bg-emerald-500', badge: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' },
-  amber: { hex: '#f59e0b', dot: 'bg-amber-500', badge: 'border-amber-500/40 bg-amber-500/10 text-amber-400' },
-  violet: { hex: '#8b5cf6', dot: 'bg-violet-500', badge: 'border-violet-500/40 bg-violet-500/10 text-violet-400' },
-  rose: { hex: '#f43f5e', dot: 'bg-rose-500', badge: 'border-rose-500/40 bg-rose-500/10 text-rose-400' },
-  cyan: { hex: '#06b6d4', dot: 'bg-cyan-500', badge: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-400' },
+  blue: { hex: '#3b82f6', dot: 'bg-blue-500', badge: 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400' },
+  emerald: { hex: '#10b981', dot: 'bg-emerald-500', badge: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' },
+  amber: { hex: '#f59e0b', dot: 'bg-amber-500', badge: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400' },
+  violet: { hex: '#8b5cf6', dot: 'bg-violet-500', badge: 'border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-400' },
+  rose: { hex: '#f43f5e', dot: 'bg-rose-500', badge: 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400' },
+  cyan: { hex: '#06b6d4', dot: 'bg-cyan-500', badge: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-400' },
 }
 
 export function resolveAccountColor(color?: string | null) {
@@ -33,6 +34,7 @@ export function PortfolioPnlChart({
   onDaysChange: (days: number) => void
   isFetching: boolean
 }) {
+  const ct = useChartTheme()
   const [metric, setMetric] = useState<'cumulative' | 'daily'>('cumulative')
   const [view, setView] = useState<'chart' | 'table'>('chart')
   const hostRef = useRef<HTMLDivElement>(null)
@@ -61,8 +63,8 @@ export function PortfolioPnlChart({
           smooth: false,
           symbol: 'circle',
           symbolSize: 5,
-          lineStyle: { width: 2.5, type: 'dashed', color: '#e2e8f0' },
-          itemStyle: { color: '#e2e8f0' },
+          lineStyle: { width: 2.5, type: 'dashed', color: ct.textStrong },
+          itemStyle: { color: ct.textStrong },
           data: history.total.map(pt => pt.floating_pnl),
         })
       }
@@ -98,8 +100,8 @@ export function PortfolioPnlChart({
         smooth: false,
         symbol: 'circle',
         symbolSize: 4,
-        lineStyle: { width: 1.5, type: 'dashed', color: '#e2e8f0' },
-        itemStyle: { color: '#e2e8f0' },
+        lineStyle: { width: 1.5, type: 'dashed', color: ct.textStrong },
+        itemStyle: { color: ct.textStrong },
         data: history.total.map(pt => pt.daily_pnl_change),
       })
     } else {
@@ -115,7 +117,7 @@ export function PortfolioPnlChart({
           return {
             value: val,
             itemStyle: {
-              color: val == null ? '#64748b' : val >= 0 ? '#ef4444' : '#22c55e',
+              color: val == null ? ct.text : val >= 0 ? ct.bull : ct.bear,
             },
           }
         }),
@@ -128,13 +130,13 @@ export function PortfolioPnlChart({
       legend: {
         top: 0,
         right: 8,
-        textStyle: { color: '#94a3b8', fontSize: 11 },
+        textStyle: { color: ct.text, fontSize: 11 },
       },
       tooltip: {
         trigger: 'axis',
-        backgroundColor: 'rgba(15, 23, 42, 0.96)',
-        borderColor: '#334155',
-        textStyle: { color: '#e2e8f0', fontSize: 12 },
+        backgroundColor: ct.tooltipBg,
+        borderColor: ct.tooltipBorder,
+        textStyle: { color: ct.tooltipText, fontSize: 12 },
         formatter: (raw: unknown) => {
           const list = Array.isArray(raw) ? raw : [raw]
           const first = list[0] as { axisValue?: string } | undefined
@@ -149,7 +151,7 @@ export function PortfolioPnlChart({
                   ? history.total[dayIdx]
                   : history.accounts.find(a => a.account === sName)?.series[dayIdx]
               if (!pt || pt.floating_pnl == null) {
-                return `<div>${item.marker ?? ''}${sName}: <span style="color:#94a3b8">—</span></div>`
+                return `<div>${item.marker ?? ''}${sName}: <span style="color:${ct.text}">—</span></div>`
               }
               const ret = pt.return_pct != null ? ` (${fmtPct(pt.return_pct)})` : ''
               const dChange = pt.daily_pnl_change != null ? `${portfolioAmount(pt.daily_pnl_change)} 元` : '—'
@@ -162,21 +164,21 @@ export function PortfolioPnlChart({
       xAxis: {
         type: 'category',
         data: dates,
-        axisLine: { lineStyle: { color: '#334155' } },
-        axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: string) => v.slice(5) },
+        axisLine: { lineStyle: { color: ct.border } },
+        axisLabel: { color: ct.text, fontSize: 11, formatter: (v: string) => v.slice(5) },
       },
       yAxis: {
         type: 'value',
-        splitLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.14)' } },
+        splitLine: { lineStyle: { color: ct.grid } },
         axisLabel: {
-          color: '#94a3b8',
+          color: ct.text,
           fontSize: 11,
           formatter: (v: number) => (Math.abs(v) >= 10_000 ? `${(v / 10_000).toFixed(1)}万` : String(Math.round(v))),
         },
       },
       series,
     }
-  }, [history, dates, selectedAccount, activeAccounts, metric])
+  }, [history, dates, selectedAccount, activeAccounts, metric, ct])
 
   useEffect(() => {
     if (view !== 'chart' || !hostRef.current) return

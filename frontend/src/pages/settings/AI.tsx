@@ -426,7 +426,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
             <h2 className="text-sm font-medium text-foreground">AI 服务</h2>
           </div>
           <div className="mt-2 flex items-center gap-2">
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${configured ? 'bg-bear' : 'bg-warning'}`} />
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${configured ? 'bg-success' : 'bg-warning'}`} />
             <span className="min-w-0 truncate text-xs text-secondary">
               <span className="font-medium text-foreground">{configured ? '已配置' : '未配置'}</span>
               {' · '}
@@ -443,8 +443,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
         <div className="flex shrink-0 items-center gap-2 pt-0.5">
           {testResult && (
             <span role="status" title="测试只验证当前表单, 不会保存配置; 通过后请点「保存配置」生效"
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] ${testResult.ok ? 'border-bear/25 bg-bear/[0.06] text-bear' : 'border-danger/25 bg-danger/[0.06] text-danger'}`}>
-              <span className={`h-1 w-1 rounded-full ${testResult.ok ? 'bg-bear' : 'bg-danger'}`} />
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] ${testResult.ok ? 'border-success/25 bg-success/[0.06] text-success' : 'border-danger/25 bg-danger/[0.06] text-danger'}`}>
+              <span className={`h-1 w-1 rounded-full ${testResult.ok ? 'bg-success' : 'bg-danger'}`} />
               {testResult.ok ? testResult.msg : '测试失败'}
             </span>
           )}
@@ -647,8 +647,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
             {testResult?.ok && (
               <span title="测试只验证当前表单, 不会保存配置; 通过后请点「保存配置」生效"
-                className="inline-flex max-w-[280px] items-center gap-1.5 rounded-full border border-bear/25 bg-bear/[0.06] px-2 py-0.5 text-[10px] text-bear">
-                <span className="h-1 w-1 shrink-0 rounded-full bg-bear" />
+                className="inline-flex max-w-[280px] items-center gap-1.5 rounded-full border border-success/25 bg-success/[0.06] px-2 py-0.5 text-[10px] text-success">
+                <span className="h-1 w-1 shrink-0 rounded-full bg-success" />
                 <span className="min-w-0 truncate">{testResult.msg}</span>
               </span>
             )}
@@ -687,12 +687,12 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
               <span className="ml-auto flex shrink-0 items-center gap-1">
                 <button type="button" onClick={copySecretsPath}
                   className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-muted transition-colors hover:bg-elevated hover:text-secondary">
-                  {pathCopied ? <Check className="h-3 w-3 text-bear" /> : null}
+                  {pathCopied ? <Check className="h-3 w-3 text-success" /> : null}
                   {pathCopied ? '已复制' : '复制路径'}
                 </button>
                 <button type="button" onClick={reloadFromFile} disabled={settings.isFetching}
                   className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-muted transition-colors hover:bg-elevated hover:text-secondary disabled:opacity-50">
-                  {reloaded ? <Check className="h-3 w-3 text-bear" /> : <RefreshCw className={`h-3 w-3 ${settings.isFetching ? 'animate-spin' : ''}`} />}
+                  {reloaded ? <Check className="h-3 w-3 text-success" /> : <RefreshCw className={`h-3 w-3 ${settings.isFetching ? 'animate-spin' : ''}`} />}
                   {reloaded ? '已同步' : '重新加载'}
                 </button>
               </span>
@@ -774,7 +774,7 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: () => void 
     <button
       type="button"
       onClick={onChange}
-      className={`relative inline-flex h-5 w-9 items-center rounded-full shrink-0 transition-colors duration-200 ${checked ? 'bg-accent' : 'bg-elevated'}`}
+      className={`relative inline-flex h-5 w-9 items-center rounded-full border shrink-0 transition-colors duration-200 ${checked ? 'border-transparent bg-accent' : 'border-border bg-elevated'}`}
       aria-pressed={checked}
     >
       <span className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${checked ? 'translate-x-[18px]' : 'translate-x-[3px]'}`} />

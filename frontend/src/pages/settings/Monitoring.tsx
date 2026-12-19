@@ -587,7 +587,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                 {webhookDefaultChannels.includes('feishu') && (
                   <span className="rounded bg-accent/15 px-1 py-px text-[9px] text-accent">默认</span>
                 )}
-                <span className={`ml-auto text-[9px] ${feishuWebhookUrl ? 'text-emerald-500' : 'text-warning'}`}>
+                <span className={`ml-auto text-[9px] ${feishuWebhookUrl ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning'}`}>
                   {feishuWebhookUrl ? '已配置' : '未配置'}
                 </span>
                 <ChevronDown className={`h-3 w-3 text-muted transition-transform ${channelOpen ? 'rotate-180' : ''}`} />
@@ -631,7 +631,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                     </button>
                     <TestSendButton test={testFeishu} configured={!!feishuWebhookUrl} />
                     {feishuWebhookUrl && (
-                      <span className="text-[10px] text-emerald-500">● 已配置</span>
+                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400">● 已配置</span>
                     )}
                     <TestResult test={testFeishu} />
                   </div>
@@ -675,7 +675,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                 {webhookDefaultChannels.includes('wecom') && (
                   <span className="rounded bg-accent/15 px-1 py-px text-[9px] text-accent">默认</span>
                 )}
-                <span className={`ml-auto text-[9px] ${wecomWebhookUrl ? 'text-emerald-500' : 'text-warning'}`}>
+                <span className={`ml-auto text-[9px] ${wecomWebhookUrl ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning'}`}>
                   {wecomWebhookUrl ? '已配置' : '未配置'}
                 </span>
                 <ChevronDown className={`h-3 w-3 text-muted transition-transform ${wecomOpen ? 'rotate-180' : ''}`} />
@@ -707,7 +707,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                     </button>
                     <TestSendButton test={testWecom} configured={!!wecomWebhookUrl} />
                     {wecomWebhookUrl && (
-                      <span className="text-[10px] text-emerald-500">● 已配置</span>
+                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400">● 已配置</span>
                     )}
                     <TestResult test={testWecom} />
                   </div>
@@ -751,7 +751,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                 {webhookDefaultChannels.includes('custom') && (
                   <span className="rounded bg-accent/15 px-1 py-px text-[9px] text-accent">默认</span>
                 )}
-                <span className={`ml-auto text-[9px] ${customWebhookUrl ? 'text-emerald-500' : 'text-warning'}`}>
+                <span className={`ml-auto text-[9px] ${customWebhookUrl ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning'}`}>
                   {customWebhookUrl ? '已配置' : '未配置'}
                 </span>
                 <ChevronDown className={`h-3 w-3 text-muted transition-transform ${customOpen ? 'rotate-180' : ''}`} />
@@ -820,7 +820,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                 {webhookDefaultChannels.includes('email') && (
                   <span className="rounded bg-accent/15 px-1 py-px text-[9px] text-accent">默认</span>
                 )}
-                <span className={`ml-auto text-[9px] ${emailConfigured ? 'text-emerald-500' : 'text-warning'}`}>
+                <span className={`ml-auto text-[9px] ${emailConfigured ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning'}`}>
                   {emailConfigured ? '已配置' : '未配置'}
                 </span>
                 <ChevronDown className={`h-3 w-3 text-muted transition-transform ${emailOpen ? 'rotate-180' : ''}`} />
@@ -893,7 +893,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                 />
                 <span className="text-[11px] font-medium text-foreground">企业微信</span>
                 <span className="text-[9px] text-muted">智能机器人</span>
-                <span className={`ml-auto text-[9px] ${wecomBotId ? (botStatus?.connected ? 'text-emerald-500' : 'text-warning') : 'text-muted'}`}>
+                <span className={`ml-auto text-[9px] ${wecomBotId ? (botStatus?.connected ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning') : 'text-muted'}`}>
                   {wecomBotId ? (botStatus?.connected ? '已连接' : (wecomBotEnabled ? '连接中' : '已配置')) : '未配置'}
                 </span>
                 <ChevronDown className={`h-3 w-3 text-muted transition-transform ${botOpen ? 'rotate-180' : ''}`} />
@@ -943,7 +943,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
                       {saveWecomBot.isPending ? '保存中…' : '保存并连接'}
                     </button>
                     {wecomBotId && (
-                      <span className="text-[10px] text-emerald-500">● 已配置</span>
+                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400">● 已配置</span>
                     )}
                   </div>
 
@@ -1015,7 +1015,7 @@ function TestResult({ test }: {
     tone = 'text-danger'
   } else if (test.data) {
     text = (test.data.ok ? '✓ ' : '✗ ') + test.data.detail
-    tone = test.data.ok ? 'text-emerald-500' : 'text-danger'
+    tone = test.data.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-danger'
   }
   if (!text) return null
   return <span className={`min-w-0 text-[11px] leading-snug ${tone}`}>{text}</span>
@@ -1050,8 +1050,8 @@ function ToggleRow({
       <button
         onClick={() => !disabled && onChange(!checked)}
         disabled={disabled}
-        className={`relative inline-flex h-5 w-9 items-center rounded-full shrink-0 transition-colors duration-200 ${
-          checked ? 'bg-accent' : 'bg-elevated'
+        className={`relative inline-flex h-5 w-9 items-center rounded-full border shrink-0 transition-colors duration-200 ${
+          checked ? 'border-transparent bg-accent' : 'border-border bg-elevated'
         } ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
       >
         <span

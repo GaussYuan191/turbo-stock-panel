@@ -372,20 +372,20 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
               </span>
             </div>
 
-            <div className="table-scroll">
+            <div className="table-scroll rounded-btn border border-border/60">
               <table className="w-full text-[11px]">
-                <thead>
+                <thead className="bg-elevated">
                   <tr className="text-muted">
-                    <th className="w-8 py-1 font-normal" />
-                    <th className="py-1 text-left font-normal">导入类别</th>
-                    <th className="py-1 text-right font-normal">条目</th>
-                    <th className="py-1 text-right font-normal">冲突</th>
+                    <th className="w-8 px-2 py-1.5 font-normal" />
+                    <th className="px-2 py-1.5 text-left font-normal">导入类别</th>
+                    <th className="px-2 py-1.5 text-right font-normal">条目</th>
+                    <th className="px-2 py-1.5 text-right font-normal">冲突</th>
                   </tr>
                 </thead>
                 <tbody>
                   {inspect.categories.map((c) => (
-                    <tr key={c.key} className="border-t border-border/60">
-                      <td className="py-1.5">
+                    <tr key={c.key} className="border-t border-border/60 hover:bg-elevated/40">
+                      <td className="px-2 py-1.5">
                         <input
                           type="checkbox"
                           checked={importSel.has(c.key)}
@@ -394,12 +394,12 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
                           aria-label={`导入 ${c.label}`}
                         />
                       </td>
-                      <td className="py-1.5 text-foreground">
+                      <td className="px-2 py-1.5 text-foreground">
                         {c.key === 'secrets' && <ShieldAlert className="mr-1 inline h-3 w-3 text-warning" />}
                         {c.label}
                       </td>
-                      <td className="py-1.5 text-right text-secondary">{c.count}</td>
-                      <td className="py-1.5 text-right">
+                      <td className="px-2 py-1.5 text-right font-mono tabular-nums text-secondary">{c.count}</td>
+                      <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                         {c.conflicts > 0
                           ? <span className="rounded-full bg-warning/10 px-1.5 py-px text-warning">{c.conflicts}</span>
                           : <span className="text-muted">—</span>}
@@ -424,8 +424,8 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
                 <button
                   onClick={() => setAllowOverwrite((v) => !v)}
                   aria-pressed={allowOverwrite}
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 ${
-                    allowOverwrite ? 'bg-warning' : 'bg-elevated'
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 ${
+                    allowOverwrite ? 'border-transparent bg-warning' : 'border-border bg-elevated'
                   }`}
                 >
                   <span
@@ -460,23 +460,23 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
               <CheckCircle2 className={`h-4 w-4 ${applyResult.categories.some((c) => c.failed.length > 0) ? 'text-warning' : 'text-accent'}`} />
               导入结果
             </div>
-            <div className="table-scroll">
+            <div className="table-scroll rounded-btn border border-border/60">
               <table className="w-full text-[11px]">
-                <thead>
+                <thead className="bg-elevated">
                   <tr className="text-muted">
-                    <th className="py-1 text-left font-normal">类别</th>
-                    <th className="py-1 text-right font-normal">成功</th>
-                    <th className="py-1 text-right font-normal">跳过冲突</th>
-                    <th className="py-1 text-right font-normal">失败</th>
+                    <th className="px-2 py-1.5 text-left font-normal">类别</th>
+                    <th className="px-2 py-1.5 text-right font-normal">成功</th>
+                    <th className="px-2 py-1.5 text-right font-normal">跳过冲突</th>
+                    <th className="px-2 py-1.5 text-right font-normal">失败</th>
                   </tr>
                 </thead>
                 <tbody>
                   {applyResult.categories.map((c) => (
-                    <tr key={c.key} className="border-t border-border/60">
-                      <td className="py-1.5 text-foreground">{c.label}</td>
-                      <td className="py-1.5 text-right text-secondary">{c.imported}</td>
-                      <td className="py-1.5 text-right text-muted">{c.skipped_conflict || '—'}</td>
-                      <td className="py-1.5 text-right">
+                    <tr key={c.key} className="border-t border-border/60 hover:bg-elevated/40">
+                      <td className="px-2 py-1.5 text-foreground">{c.label}</td>
+                      <td className="px-2 py-1.5 text-right font-mono tabular-nums text-secondary">{c.imported}</td>
+                      <td className="px-2 py-1.5 text-right font-mono tabular-nums text-muted">{c.skipped_conflict || '—'}</td>
+                      <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                         {c.failed.length > 0
                           ? <span className="rounded-full bg-danger/10 px-1.5 py-px text-danger">{c.failed.length}</span>
                           : <span className="text-muted">—</span>}

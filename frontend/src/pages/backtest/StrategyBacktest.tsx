@@ -176,9 +176,9 @@ function FillRuleHint() {
 const SRC_MAP: Record<string, string> = { custom: '自定义', ai: 'AI', composite: '叠加' }
 const TRADE_PAGE_SIZE_OPTIONS = [10, 20, 30, 50, 100]
 const BADGE_CLS_MAP: Record<string, string> = {
-  ai: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
-  custom: 'bg-amber-400/10 text-amber-400 border-amber-400/30',
-  composite: 'bg-teal-500/10 text-teal-400 border-teal-500/30',
+  ai: 'bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/30',
+  custom: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30',
+  composite: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/30',
 }
 const FIELD_LABEL: Record<string, string> = {}
 for (const c of BUILTIN_COLUMNS) {
@@ -394,7 +394,7 @@ const fmtLots = (v: number | null | undefined) => {
 const statValueColor = (v: number | null | undefined) => {
   // 中性值继承页面前景色 (亮暗主题都可读), 不再写死近白色
   if (v == null || Number.isNaN(v) || v === 0) return 'inherit'
-  return v > 0 ? '#f87171' : '#34d399'
+  return v > 0 ? 'hsl(var(--bull))' : 'hsl(var(--bear))'
 }
 
 /** 信号 ID → 可读名称映射 (内置 + 自定义), 供交易记录显示具体触发信号。 */
@@ -403,12 +403,12 @@ const useSignalNames = useCustomSignalNames
 function ExitReasonBadge({ reason, signalId, signalNames }: { reason: string; signalId?: string | null; signalNames?: Record<string, string> }) {
   const config: Record<string, { label: string; cls: string }> = {
     signal: { label: '信号', cls: 'bg-accent/10 text-accent border-accent/30' },
-    stop_loss: { label: '止损', cls: 'bg-red-500/10 text-red-400 border-red-500/30' },
-    take_profit: { label: '止盈', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' },
-    trailing_stop: { label: '移损', cls: 'bg-orange-500/10 text-orange-400 border-orange-500/30' },
-    trailing_take_profit: { label: '回撤止盈', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' },
-    max_hold: { label: '超期', cls: 'bg-amber-400/10 text-amber-400 border-amber-400/30' },
-    pending_exit: { label: '待卖', cls: 'bg-orange-400/10 text-orange-400 border-orange-400/30' },
+    stop_loss: { label: '止损', cls: 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30' },
+    take_profit: { label: '止盈', cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30' },
+    trailing_stop: { label: '移损', cls: 'bg-orange-500/10 text-orange-700 dark:text-orange-400 border-orange-500/30' },
+    trailing_take_profit: { label: '回撤止盈', cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30' },
+    max_hold: { label: '超期', cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30' },
+    pending_exit: { label: '待卖', cls: 'bg-orange-500/10 text-orange-700 dark:text-orange-400 border-orange-500/30' },
     end: { label: '期末', cls: 'bg-secondary/10 text-secondary border-border' },
   }
   const c = config[reason] ?? { label: reason, cls: 'bg-elevated text-muted border-border' }
@@ -532,7 +532,7 @@ function TradeLegCell({ trade, side, signalNames }: { trade: StrategyBacktestTra
         <span className="font-mono text-secondary">
           成交 {date}
           {minuteTime && (
-            <span className="ml-1 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px text-[9px] font-medium text-sky-400">{minuteTime}</span>
+            <span className="ml-1 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-px text-[9px] font-medium text-sky-700 dark:text-sky-400">{minuteTime}</span>
           )}
         </span>
         <span className={`rounded px-1.5 py-px text-[10px] font-medium ${
@@ -928,7 +928,7 @@ function StockPoolPicker({ value, onChange, assetType = 'stock' }: { value: stri
         {/* 操作按钮 — 紧贴输入框右侧 */}
         <div className="flex shrink-0 items-center gap-1.5">
           {/* 当前范围 — 有范围显示个数, 无范围显示全市场 */}
-          <span className={`whitespace-nowrap text-[11px] font-medium ${symbols.length === 0 ? 'text-amber-400' : 'text-accent'}`}>
+          <span className={`whitespace-nowrap text-[11px] font-medium ${symbols.length === 0 ? 'text-amber-700 dark:text-amber-400' : 'text-accent'}`}>
             {symbols.length === 0 ? '全市场' : `共 ${symbols.length} 只`}
           </span>
           <WatchlistGroupMenu
@@ -1880,7 +1880,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
             {/* 分钟K成交 — 日线策略专属 (分钟策略入场天然按触发分钟成交) */}
             {!snapshotInput && !dynamicMode && !isMinuteStrategy && (
             <div className="flex items-center gap-1">
-              <Gauge className={`h-3 w-3 ${highGranularity ? 'text-amber-400' : 'text-muted/50'}`} />
+              <Gauge className={`h-3 w-3 ${highGranularity ? 'text-amber-600 dark:text-amber-400' : 'text-muted/50'}`} />
               <button
                 onClick={toggleMinuteFill}
                 disabled={!hasMinuteBatch}
@@ -1898,7 +1898,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   highGranularity ? 'translate-x-[13px]' : 'translate-x-0.5'
                 }`} />
               </button>
-              <span className={`text-[9px] font-medium ${highGranularity ? 'text-amber-400' : 'text-muted/50'}`}>分钟成交</span>
+              <span className={`text-[9px] font-medium ${highGranularity ? 'text-amber-600 dark:text-amber-400' : 'text-muted/50'}`}>分钟成交</span>
               {!hasMinuteBatch && (
                 <span className="text-[8px] text-accent/70 font-medium bg-accent/10 px-1 py-px rounded">分钟K</span>
               )}
@@ -1908,8 +1908,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
           {/* 分钟策略提示条: 数据窗口 + 成交语义 */}
           {!snapshotInput && isMinuteStrategy && (
             <div className="mb-2 flex items-start gap-1.5 rounded-btn border border-sky-500/30 bg-sky-500/5 px-2 py-1.5">
-              <Clock className="h-3 w-3 text-sky-400 shrink-0 mt-px" />
-              <div className="text-[10px] leading-snug text-sky-400/90">
+              <Clock className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0 mt-px" />
+              <div className="text-[10px] leading-snug text-sky-700 dark:text-sky-400/90">
                 <span className="font-medium">分钟策略回测</span>
                 ：逐日回放分钟K，信号分钟收盘价买入；日线条件按 T-1 完成态评估。
                 {minuteDataStatus?.minute?.earliest_date
@@ -1921,7 +1921,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                     </>
                   )}
                 {minuteStartMismatch && (
-                  <span className="mt-0.5 block text-amber-400">
+                  <span className="mt-0.5 block text-amber-700 dark:text-amber-400">
                     当前开始日期 {start} 早于分钟数据起点 {minuteEarliest}，运行会被拒绝 — 请把开始日期调整到 {minuteEarliest} 之后，或先用「扩展分钟K历史」拉取。
                     <button
                       type="button"
@@ -1940,9 +1940,9 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
           )}
           {/* 分钟K开启时的提示条 */}
           {!snapshotInput && !dynamicMode && highGranularity && hasMinuteBatch && !isMinuteStrategy && (
-            <div className="mb-2 flex items-start gap-1.5 rounded-btn border border-amber-400/30 bg-amber-400/5 px-2 py-1.5">
-              <Zap className="h-3 w-3 text-amber-400 shrink-0 mt-px" />
-              <div className="text-[10px] leading-snug text-amber-400/90">
+            <div className="mb-2 flex items-start gap-1.5 rounded-btn border border-amber-500/30 bg-amber-500/5 px-2 py-1.5">
+              <Zap className="h-3 w-3 text-amber-600 dark:text-amber-400 shrink-0 mt-px" />
+              <div className="text-[10px] leading-snug text-amber-700 dark:text-amber-400/90">
                 <span className="font-medium">分钟K成交价</span>
                 ：默认在成交日细化穿越价/VWAP；选择“信号触发卖出”时，会对兼容的卖出信号做分钟回放。需本地有足够的分钟K历史。
               </div>
@@ -1995,7 +1995,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               >
                 <span className="font-medium">{strategyOptionLabel(st)}</span>
                 {st.timeframes?.includes('1m') && (
-                  <span className="ml-1 text-[8px] px-1 py-px rounded border border-sky-500/30 bg-sky-500/10 text-sky-400">分钟</span>
+                  <span className="ml-1 text-[8px] px-1 py-px rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400">分钟</span>
                 )}
                 {st.source && (
 
@@ -2182,9 +2182,9 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
             </div>
             {isMinuteStrategy ? (
               <div className={`${INPUT_CLS} flex items-center gap-1.5`} title="信号在盘中触发分钟成交，无次日开盘口径">
-                <Clock className="h-3 w-3 text-sky-400 shrink-0" />
+                <Clock className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span className="text-secondary">信号分钟收盘</span>
-                <span className="text-[8px] px-1 py-px rounded border border-sky-500/30 bg-sky-500/10 text-sky-400">分钟</span>
+                <span className="text-[8px] px-1 py-px rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400">分钟</span>
               </div>
             ) : (
               <select value={entryFill} onChange={e => setEntryFill(e.target.value as 'close_t' | 'open_t+1')} className={INPUT_CLS}>
@@ -2727,11 +2727,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 {/* 叠加策略: 子策略构成归因 */}
                 {result.strategy_info.composite_children && result.strategy_info.composite_children.length > 0 && (
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <Layers className="h-3 w-3 text-teal-400 shrink-0" />
+                    <Layers className="h-3 w-3 text-teal-600 dark:text-teal-400 shrink-0" />
                     <span className="text-[10px] text-muted">叠加 {result.strategy_info.composite_children.length} 策略</span>
                     {result.strategy_info.composite_children.map(c => (
-                      <span key={c.id} className="text-[9px] px-1.5 py-px rounded border border-teal-500/25 bg-teal-500/10 text-teal-400">
-                        {c.id}<span className="text-teal-400/60 ml-0.5">{(c.weight * 100).toFixed(0)}%</span>
+                      <span key={c.id} className="text-[9px] px-1.5 py-px rounded border border-teal-500/25 bg-teal-500/10 text-teal-700 dark:text-teal-400">
+                        {c.id}<span className="text-teal-700/70 dark:text-teal-400/60 ml-0.5">{(c.weight * 100).toFixed(0)}%</span>
                       </span>
                     ))}
                   </div>
@@ -2790,11 +2790,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 <Stat label={<MetricLabel label="夏普" metric="sharpe" />} value={pick('sharpe') != null ? Number(pick('sharpe')).toFixed(2) : '—'} />
                 <Stat label={<MetricLabel label="索提诺" metric="sortino" />} value={pick('sortino') != null ? Number(pick('sortino')).toFixed(2) : '—'} />
                 <Stat label={<MetricLabel label="最大回撤" metric="maxDrawdown" />} value={pick('max_drawdown') != null ? fmtPct(pick('max_drawdown') as number) : '—'}
-                  color="#34d399" />
+                  color="hsl(var(--bear))" />
                 <Stat
                   label={<MetricLabel label="蒙卡回撤 中位/95%" metric="mcDrawdown" />}
                   value={`${pick('mc_maxdd_p50') != null ? fmtPct(pick('mc_maxdd_p50') as number) : '—'}/${pick('mc_maxdd_p95') != null ? fmtPct(pick('mc_maxdd_p95') as number) : '—'}`}
-                  color="#34d399"
+                  color="hsl(var(--bear))"
                 />
                 <Stat label={<MetricLabel label="胜率" metric="winRate" />} value={pick('win_rate') != null ? fmtPct(pick('win_rate') as number) : '—'} />
                 <Stat
@@ -2821,14 +2821,14 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   </div>
                 ))}
                 {Number(selectionStats?.entry_trigger_filtered ?? 0) > 0 && (
-                  <span className="ml-auto text-amber-400">入场触发器过滤 {Number(selectionStats?.entry_trigger_filtered)} 个</span>
+                  <span className="ml-auto text-amber-700 dark:text-amber-400">入场触发器过滤 {Number(selectionStats?.entry_trigger_filtered)} 个</span>
                 )}
               </div>
             )}
 
             {executionSummary.length > 0 && (
-              <div className="rounded-card border border-amber-400/25 bg-amber-400/5 px-3 py-2 text-[11px] leading-5 text-secondary">
-                <span className="font-medium text-amber-300">成交约束：</span>
+              <div className="rounded-card border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-5 text-secondary">
+                <span className="font-medium text-amber-700 dark:text-amber-300">成交约束：</span>
                 {executionSummary.map((item, index) => (
                   <span key={item.key} className="ml-2">
                     {index > 0 ? '· ' : ''}{item.label} <span className="font-mono text-foreground">{item.value}</span> 次
@@ -3026,7 +3026,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                             </td>
                             <td className="px-4 py-2.5 text-right num text-secondary">
                               <div>{t.duration} 天</div>
-                              {!!t.blocked_exit_days && <div className="mt-0.5 text-[11px] text-amber-400">阻塞 {t.blocked_exit_days} 天</div>}
+                              {!!t.blocked_exit_days && <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400">阻塞 {t.blocked_exit_days} 天</div>}
                             </td>
                             <td className="px-4 py-2.5"><ExitReasonBadge reason={t.exit_reason} signalId={t.exit_signal_id} signalNames={signalNames} /></td>
                           </tr>
@@ -3571,7 +3571,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   type="button"
                   onClick={handleApplyToStrategy}
                   disabled={applying}
-                  className="ml-auto rounded-btn border border-emerald-500/30 bg-emerald-500/8 px-3 py-1.5 text-xs font-medium text-emerald-500 transition-colors hover:bg-emerald-500/15 disabled:opacity-50"
+                  className="ml-auto rounded-btn border border-emerald-500/30 bg-emerald-500/8 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 transition-colors hover:bg-emerald-500/15 disabled:opacity-50"
                 >
                   {applying ? '应用中…' : '应用到策略'}
                 </button>

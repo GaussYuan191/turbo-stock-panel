@@ -799,7 +799,7 @@ export function MiningWorkbench() {
             </div>
           </section>
 
-          <div className="sticky bottom-0 flex gap-2 bg-base/95 py-2">
+          <div className="sticky bottom-0 flex gap-2 border-t border-border/60 bg-surface/95 py-2">
             <button type="button" disabled={task.isPending || !draft.factorNames.length || (draft.strategyIds.length > 0 && strategyQuery.isLoading) || !validDateRange || availabilityQuery.isPending || availabilityQuery.isFetching || availabilityQuery.isError || !availabilityQuery.data?.eligible} onClick={runMining} className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-50"><Play className="h-3.5 w-3.5" />开始挖掘</button>
             {task.isPending && <button type="button" title={task.runId ? '取消任务' : '因子筛选阶段不可取消，run 创建后可取消'} disabled={task.cancelling || !task.runId} onClick={() => void cancelMining()} className="inline-flex h-8 w-9 items-center justify-center rounded-btn border border-danger/40 text-danger hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-50"><Square className="h-3.5 w-3.5" /></button>}
           </div>

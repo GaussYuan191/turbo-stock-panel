@@ -199,8 +199,8 @@ export function ResearchCandidatesDialog({ onClose, onLoadStrategy }: {
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-medium ${item.kind === 'factor'
-                    ? 'border-cyan-400/30 bg-cyan-400/10 text-cyan-400'
-                    : 'border-amber-400/30 bg-amber-400/10 text-amber-400'
+                    ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-400'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
                   }`}>
                     {item.kind === 'factor' ? '因子' : '策略'}
                   </span>
@@ -286,7 +286,7 @@ export function ResearchCandidatesDialog({ onClose, onLoadStrategy }: {
                         type="button"
                         onClick={() => setLinkDraft(current => current ? { ...current, direction: value } : current)}
                         className={`flex items-center justify-center gap-1 text-[11px] transition-colors ${linkDraft.direction === value
-                          ? value === 'high' ? 'bg-emerald-400/15 text-emerald-400' : 'bg-cyan-400/15 text-cyan-400'
+                          ? value === 'high' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-400'
                           : 'text-muted hover:bg-elevated'
                         }`}
                         title={`偏好${label}`}

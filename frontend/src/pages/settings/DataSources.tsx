@@ -449,7 +449,7 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
           <div className="mt-1 flex items-center gap-2 min-w-0">
             {plugin.available ? (
               <>
-                <CheckCircle2 className="h-4 w-4 text-bear shrink-0" />
+                <CheckCircle2 className="h-4 w-4 text-success shrink-0" />
                 <span className="text-sm font-medium shrink-0">已配置</span>
                 {/* 生效 Key 脱敏串 (secrets.json 优先, .env 兜底) — 常驻显示, 与 TickFlow Key 一致 */}
                 {plugin.api_key_masked && (
@@ -1085,7 +1085,7 @@ function PluginDetail({ plugin, isActive, matrixCaps, servingSet, refresh }: {
                     <span className="ml-1.5 text-[10px] text-muted/60">{cap.desc}</span>
                   </div>
                   {serving ? (
-                    <span className="w-[56px] text-right text-[10px] text-bear inline-flex items-center justify-end gap-0.5 shrink-0">
+                    <span className="w-[56px] text-right text-[10px] text-success inline-flex items-center justify-end gap-0.5 shrink-0">
                       <Check className="h-2.5 w-2.5" />服务中
                     </span>
                   ) : declaredCap ? (
@@ -1217,7 +1217,7 @@ function TickFlowDetail({ active, matrix }: { active: boolean; matrix?: Capabili
                     </div>
                     <TierReqChip tier={cap.tf_tier} currentLabel={tier} />
                     {cap.tf_available ? (
-                      <span className="w-[52px] text-right text-[10px] text-bear inline-flex items-center justify-end gap-0.5 shrink-0">
+                      <span className="w-[52px] text-right text-[10px] text-success inline-flex items-center justify-end gap-0.5 shrink-0">
                         <Check className="h-2.5 w-2.5" />可用
                       </span>
                     ) : (

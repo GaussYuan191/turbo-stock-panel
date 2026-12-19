@@ -31,13 +31,13 @@ export default function SectorDirection() {
         <option value="industry">行业</option><option value="concept">概念</option>
       </select>
     </SessionTools>
-    <div className="min-h-0 flex-1 overflow-auto p-5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
       {result.isPending && <p role="status" className="text-sm text-secondary">正在读取板块收盘数据…</p>}
       {result.isError && <p role="alert" className="text-sm text-danger">板块数据读取失败，可刷新重试。</p>}
       {data && <>
         <p className="mb-3 text-sm text-secondary">{data.date} · 本地收盘日线和当前板块成分。成交方向强度为上涨成分成交额减下跌成分成交额。主力净流入待补数据。</p>
         <div className="mb-3 flex flex-wrap gap-2">
-          {filters.map(filter => <button type="button" className={`${actionClass} ${direction === filter.key ? 'text-accent' : ''}`}
+          {filters.map(filter => <button type="button" className={`${actionClass} ${direction === filter.key ? 'border-accent/60 bg-accent/12 text-accent' : ''}`}
             key={filter.key} aria-pressed={direction === filter.key} onClick={() => setDirection(filter.key)}>{filter.label}</button>)}
         </div>
         {!rows.length ? (
@@ -56,16 +56,25 @@ export default function SectorDirection() {
             />
           )
         ) :
-          <div className="rounded-card border border-border bg-surface table-scroll">
+          <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+            <div className="table-scroll min-h-0 flex-1 !max-h-none">
             <table className={`${tableClass} min-w-[680px]`}>
-              <thead><tr>{['板块', '等权涨跌幅', '上涨 / 日线覆盖', '成交方向强度（元）', '成交额（元）', '成交额覆盖', '领涨股'].map(title => <th key={title}>{title}</th>)}</tr></thead>
+              <thead><tr>
+                <th>板块</th><th className="text-right">等权涨跌幅</th><th className="text-right">上涨 / 日线覆盖</th>
+                <th className="text-right">成交方向强度（元）</th><th className="text-right">成交额（元）</th>
+                <th className="text-right">成交额覆盖</th><th>领涨股</th>
+              </tr></thead>
               <tbody>{rows.map(item => <tr key={item.name}>
-                <td>{item.name}</td><td className={priceColorClass(item.change)}>{fmtPct(item.change)}</td>
-                <td>{item.up}/{item.covered}</td><td className={priceColorClass(item.direction)}>{fmtVolume(item.direction)}</td>
-                <td>{fmtVolume(item.turnover)}</td><td>{item.amount_covered}/{item.covered}</td>
+                <td className="font-medium text-foreground">{item.name}</td>
+                <td className={`text-right font-mono tabular-nums ${priceColorClass(item.change)}`}>{fmtPct(item.change)}</td>
+                <td className="text-right font-mono tabular-nums text-secondary">{item.up}/{item.covered}</td>
+                <td className={`text-right font-mono tabular-nums ${priceColorClass(item.direction)}`}>{fmtVolume(item.direction)}</td>
+                <td className="text-right font-mono tabular-nums text-foreground">{fmtVolume(item.turnover)}</td>
+                <td className="text-right font-mono tabular-nums text-secondary">{item.amount_covered}/{item.covered}</td>
                 <td><button type="button" className="text-accent hover:underline" onClick={() => openStockPreview({ symbol: item.leader })}>{item.leader}</button></td>
               </tr>)}</tbody>
             </table>
+            </div>
           </div>}
       </>}
     </div>

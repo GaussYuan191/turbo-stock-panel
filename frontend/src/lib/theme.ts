@@ -94,6 +94,13 @@ export interface ChartTheme {
   zoomFill: string
   /** 分时图均价线以外的弱填充 */
   fillSubtle: string
+  /** 卡片表面色 (供 treemap 分隔线等使用) */
+  surface: string
+  /** 语义色 (亮/暗双模式自适应) */
+  accent: string
+  bull: string
+  bear: string
+  warning: string
 }
 
 const DARK: ChartTheme = {
@@ -109,21 +116,31 @@ const DARK: ChartTheme = {
   infoBarBg: 'rgba(39,39,42,0.6)',
   zoomFill: 'rgba(255,255,255,0.06)',
   fillSubtle: 'rgba(255,255,255,0.04)',
+  surface: '#17171A',
+  accent: '#3B82F6',
+  bull: '#F04438',
+  bear: '#12B76A',
+  warning: '#FA940A',
 }
 
 const LIGHT: ChartTheme = {
-  text: '#71717A',
-  textStrong: '#27272A',
-  grid: 'rgba(0,0,0,0.06)',
-  border: '#E4E4E7',
-  crosshair: 'rgba(0,0,0,0.3)',
-  crosshairLabelBg: '#52525B',
-  tooltipBg: 'rgba(255,255,255,0.97)',
-  tooltipBorder: 'rgba(0,0,0,0.1)',
-  tooltipText: '#27272A',
-  infoBarBg: 'rgba(244,244,245,0.85)',
-  zoomFill: 'rgba(0,0,0,0.06)',
-  fillSubtle: 'rgba(0,0,0,0.04)',
+  text: '#585F6B',
+  textStrong: '#191C24',
+  grid: 'rgba(15,23,42,0.06)',
+  border: '#D9DEE6',
+  crosshair: 'rgba(15,23,42,0.28)',
+  crosshairLabelBg: '#475569',
+  tooltipBg: 'rgba(255,255,255,0.98)',
+  tooltipBorder: '#D9DEE6',
+  tooltipText: '#191C24',
+  infoBarBg: 'rgba(245,246,248,0.92)',
+  zoomFill: 'rgba(15,23,42,0.06)',
+  fillSubtle: 'rgba(15,23,42,0.04)',
+  surface: '#FFFFFF',
+  accent: '#2563EB',
+  bull: '#EF3B2D',
+  bear: '#109E5B',
+  warning: '#CF7705',
 }
 
 export function chartTheme(theme: Theme): ChartTheme {

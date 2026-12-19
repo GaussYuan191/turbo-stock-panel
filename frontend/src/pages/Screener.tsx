@@ -1139,7 +1139,7 @@ export function Screener() {
             <button
               onClick={() => setShowComposite(true)}
               className="inline-flex items-center gap-1.5 h-7 px-3 rounded-btn
-                text-xs font-medium text-teal-400 border border-teal-500/20 bg-teal-500/5
+                text-xs font-medium text-teal-700 dark:text-teal-400 border border-teal-500/25 bg-teal-500/10
                 hover:bg-teal-500/15 transition-colors cursor-pointer"
             >
               <Layers className="h-3.5 w-3.5" />
@@ -1149,8 +1149,8 @@ export function Screener() {
             <button
               onClick={() => { setBuilderMode('create'); setShowBuilder(true) }}
               className="inline-flex items-center gap-1.5 h-7 px-3 rounded-btn
-                text-xs font-medium text-amber-400 border border-amber-400/20 bg-amber-400/5
-                hover:bg-amber-400/15 transition-colors cursor-pointer"
+                text-xs font-medium text-amber-700 dark:text-amber-400 border border-amber-500/25 bg-amber-500/10
+                hover:bg-amber-500/15 transition-colors cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5" />
               创建策略 · AI

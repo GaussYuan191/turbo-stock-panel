@@ -8,9 +8,9 @@ import { INPUT_CLS, PRIMARY_OBJECTIVES, StrategySelect } from './components/para
 
 const STATUS_META: Record<GuardianProfile['status'], { label: string; cls: string }> = {
   pending: { label: '未复验', cls: 'bg-elevated text-secondary' },
-  healthy: { label: '健康', cls: 'bg-emerald-500/15 text-emerald-400' },
-  watch: { label: '观察', cls: 'bg-amber-500/15 text-amber-400' },
-  retired: { label: '已退役', cls: 'bg-red-500/15 text-red-400' },
+  healthy: { label: '健康', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' },
+  watch: { label: '观察', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-400' },
+  retired: { label: '已退役', cls: 'bg-red-500/15 text-red-700 dark:text-red-400' },
 }
 
 const BASELINE_KIND_LABEL: Record<string, string> = {
@@ -58,7 +58,7 @@ function ConfigCard({ config }: { config: GuardianConfig }) {
             type="checkbox"
             checked={config.guardian_schedule_enabled}
             onChange={e => update({ guardian_schedule_enabled: e.target.checked })}
-            className="h-3.5 w-3.5 accent-[var(--color-accent)]"
+            className="h-3.5 w-3.5 accent-accent"
           />
           每日自动复验 (收盘数据更新后)
         </label>
@@ -106,7 +106,7 @@ function ConfigCard({ config }: { config: GuardianConfig }) {
         </label>
         <div className="text-[10px] text-secondary">基线后退化为百分比; 段回测失败只降级到观察, 不会直接退役</div>
       </div>
-      {error && <div className="mt-2 text-[11px] text-red-400">{error}</div>}
+      {error && <div className="mt-2 text-[11px] text-danger">{error}</div>}
     </div>
   )
 }
@@ -144,7 +144,7 @@ function AdoptCard({ onChanged }: { onChanged: () => void }) {
       <div className="mt-1.5 text-[10px] text-secondary">
         手动入护用入护日前 252 个交易日的尾随表现作参考基线 (非样本外), 判定只针对此后新数据; 挖掘发布的策略自动入护 (门槛基线, 天然 OOS)。
       </div>
-      {error && <div className="mt-2 text-[11px] text-red-400">{error}</div>}
+      {error && <div className="mt-2 text-[11px] text-danger">{error}</div>}
     </div>
   )
 }
@@ -165,11 +165,11 @@ function LabReportCard({ report }: { report: LabReport | undefined }) {
             {report.guardian.by_status.retired ? ` · 退役 ${report.guardian.by_status.retired}` : ''}
           </span>
           {report.guardian.alerts > 0 && (
-            <span className="inline-flex items-center gap-0.5 text-amber-400">
+            <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400">
               <BellRing className="h-3 w-3" /> {report.guardian.alerts} 个连续观察告警
             </span>
           )}
-          <span className={report.slots.full ? 'text-red-400' : ''}>
+          <span className={report.slots.full ? 'text-danger' : ''}>
             挖掘名额 {report.slots.active_mined}/{report.slots.limit === 0 ? '∞' : report.slots.limit}
             {report.slots.full ? ' (已满, 新候选等位)' : ''}
           </span>
@@ -180,7 +180,7 @@ function LabReportCard({ report }: { report: LabReport | undefined }) {
           ? `最近挖掘 ${mining.status} · ${mining.algorithm_version ?? '—'} · 候选 ${mining.candidate_count ?? '—'} 个 · 有效折 ${mining.valid_fold_count ?? '—'}`
           : '还没有挖掘运行'}
         {refinement?.applied === true && (
-          <span className="text-emerald-400"> · 冠军权重已精调 {JSON.stringify(refinement.original_weights)} → {JSON.stringify(refinement.refined_weights)}</span>
+          <span className="text-emerald-700 dark:text-emerald-400"> · 冠军权重已精调 {JSON.stringify(refinement.original_weights)} → {JSON.stringify(refinement.refined_weights)}</span>
         )}
       </div>
     </div>
@@ -304,7 +304,7 @@ export function StrategyGuardian() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-1">
       {(error || queryError) && (
-        <div className="rounded-input border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+        <div className="rounded-input border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
           {error ?? (queryError instanceof Error ? queryError.message : '加载失败')}
         </div>
       )}
@@ -389,7 +389,7 @@ export function StrategyGuardian() {
                       <div className="flex flex-col items-start gap-1">
                         <StatusBadge status={p.status} />
                         {p.alert && (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-400">
+                          <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 dark:text-amber-400">
                             <BellRing className="h-3 w-3" /> 连续 {p.consecutive_watch} 次观察
                           </span>
                         )}
@@ -405,7 +405,7 @@ export function StrategyGuardian() {
                       <div>{last?.checked_at ? new Date(last.checked_at).toLocaleString('zh-CN', { hour12: false }) : '—'}</div>
                       <div className="max-w-56 truncate text-[10px]" title={lastText}>{lastText}</div>
                     </td>
-                    <td className="px-2 py-2 text-right font-medium" style={{ color: last?.degradation_pct != null && last.degradation_pct > 0 ? '#f87171' : undefined }}>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums font-medium" style={{ color: last?.degradation_pct != null && last.degradation_pct > 0 ? 'hsl(var(--danger))' : undefined }}>
                       {fmtDegradation(last?.degradation_pct)}
                     </td>
                     <td className="max-w-64 px-2 py-2 text-[10px] text-secondary">
@@ -428,7 +428,7 @@ export function StrategyGuardian() {
                           }}
                           disabled={drop.isPending}
                           title="移除守护"
-                          className="rounded-btn border border-border p-1.5 text-secondary hover:bg-red-500/10 hover:text-red-400 disabled:opacity-40"
+                          className="rounded-btn border border-border p-1.5 text-secondary hover:bg-danger/10 hover:text-danger disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

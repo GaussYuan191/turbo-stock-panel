@@ -16,9 +16,9 @@ export function EventTrend({ trend }: { trend: NonNullable<EventStudy['trend']> 
       animation: false,
       grid: { left: 65, right: 20, top: 34, bottom: 30 },
       legend: { textStyle: { color: theme.text } },
-      tooltip: { trigger: 'axis', confine: true, backgroundColor: theme.tooltipBg,
+      tooltip: { trigger: 'axis', confine: true, backgroundColor: theme.tooltipBg, borderColor: theme.tooltipBorder,
         textStyle: { color: theme.tooltipText }, valueFormatter: (value: unknown) => `${Number(value).toFixed(2)}%` },
-      xAxis: { type: 'category', data: trend.offsets.map(String), axisLabel: { color: theme.text } },
+      xAxis: { type: 'category', data: trend.offsets.map(String), axisLine: { lineStyle: { color: theme.border } }, axisLabel: { color: theme.text } },
       yAxis: { type: 'value', axisLabel: { color: theme.text, formatter: '{value}%' },
         splitLine: { lineStyle: { color: theme.grid } } },
       series: [

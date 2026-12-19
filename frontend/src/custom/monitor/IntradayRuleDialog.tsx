@@ -22,8 +22,8 @@ const SCOPE_LABELS: Record<IntradayMonitorConfig['scope'], string> = {
   personal: '整个个人盯盘', holdings: '仅持仓', focused: '仅主动关注', selected: '从个人名单选标的',
 }
 const CHANNELS = { feishu: '飞书', wecom: '企业微信', custom: '自定义 Webhook', email: '邮件' }
-const inputClass = 'block w-full rounded-btn border border-border bg-background px-2.5 py-1.5 text-sm text-foreground'
-const buttonClass = 'rounded-btn border border-border px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-40'
+const inputClass = 'block w-full rounded-btn border border-border bg-base px-2.5 py-1.5 text-sm text-foreground focus:border-accent focus:outline-none'
+const buttonClass = 'rounded-btn border border-border bg-surface px-3 py-1.5 text-xs hover:bg-elevated disabled:opacity-40'
 
 export function matchesIntradayScope(rule: MonitorRule, target: PersonalWatchTarget) {
   const scope = rule.intraday?.scope
@@ -115,7 +115,7 @@ export function IntradayRuleDialog({ existing, targets, onClose }: {
     <Modal onClose={save.isPending ? () => {} : onClose} labelledBy="intraday-rule-title"
       panelClassName="max-h-[92vh] w-[94vw] max-w-2xl overflow-auto rounded-card border border-border bg-surface shadow-xl">
       <form className="space-y-4 p-5" onSubmit={event => { event.preventDefault(); save.mutate() }}>
-        <h2 id="intraday-rule-title" className="text-base font-semibold text-foreground">{existing ? '编辑分时预警' : '新建分时预警'}</h2>
+        <h2 id="intraday-rule-title" className="text-[15px] font-semibold text-foreground">{existing ? '编辑分时预警' : '新建分时预警'}</h2>
         <fieldset disabled={save.isPending || preview.isPending} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs">监控指标

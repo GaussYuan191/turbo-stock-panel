@@ -406,7 +406,7 @@ export default function ObservationPool() {
         <Link to="/watchlist" className="px-2 text-accent hover:underline">管理自选和分组</Link>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-5 py-4">
         {(watchlist.isError || groups.isError || quotes.isError || trends.isError || labels.isError) && (
           <p role="alert" className="mb-3 text-sm text-danger">部分数据读取失败，可点击刷新重试。</p>
         )}
@@ -528,9 +528,10 @@ export default function ObservationPool() {
             {watchlist.data && rows.length === 0 ? (
               <p className="text-sm text-secondary">{members.length ? '当前分组或搜索条件下暂无标的。' : '观察池为空，可导入自选开始观察。'}</p>
             ) : rows.length > 0 && (
-              <div className="rounded-card border border-border bg-surface table-scroll">
-                <table className="w-full min-w-[880px] text-sm">
-                  <thead className="border-b border-border bg-elevated/40 text-secondary">
+              <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+                <div className="table-scroll min-h-0 flex-1 !max-h-none">
+                <table className="w-full min-w-[880px] text-xs">
+                  <thead className="border-b border-border bg-elevated text-secondary">
                     <tr>
                       <th scope="col" className="px-4 py-2.5 text-left font-medium">证券</th>
                       <th scope="col" className="px-4 py-2.5 text-left font-medium">分类与赛道</th>
@@ -592,6 +593,7 @@ export default function ObservationPool() {
                     })}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
           </>

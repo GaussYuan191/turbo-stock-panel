@@ -22,8 +22,8 @@ const meta: Record<EventKind, [Category, string]> = {
   macro: ['macro', '宏观'],
 }
 const tone: Record<Category, string> = {
-  company: 'border-sky-400/25 bg-sky-400/10 text-sky-300',
-  ledger: 'border-violet-400/25 bg-violet-400/10 text-violet-300',
+  company: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  ledger: 'border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300',
   macro: 'border-border bg-elevated text-secondary',
 }
 const sectionClass = 'rounded-card border border-border bg-surface p-4'

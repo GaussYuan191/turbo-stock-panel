@@ -13,14 +13,14 @@ const INPUT_CLS = 'rounded-input border border-border bg-surface px-2.5 py-1.5 t
 const KIND_META: Record<FactorLibraryItem['kind'], { label: string; cls: string }> = {
   base: { label: '基础', cls: 'bg-elevated text-secondary' },
   virtual: { label: '虚拟', cls: 'bg-accent/10 text-accent' },
-  composite: { label: '复合', cls: 'bg-bull/10 text-bull' },
-  custom: { label: '自定义', cls: 'bg-amber-400/10 text-amber-500' },
+  composite: { label: '复合', cls: 'bg-purple-500/10 text-purple-700 dark:text-purple-400' },
+  custom: { label: '自定义', cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-400' },
 }
 
 /** 生命周期状态 (仅自定义/复合因子有): 表格状态列、筛选与详情弹窗共用。 */
 const STATUS_META: Record<string, { label: string; cls: string }> = {
-  active: { label: '激活', cls: 'bg-bull/10 text-bull' },
-  watch: { label: '观察', cls: 'bg-amber-400/10 text-amber-500' },
+  active: { label: '激活', cls: 'bg-success/10 text-success' },
+  watch: { label: '观察', cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-400' },
   draft: { label: '草稿', cls: 'bg-base text-muted' },
   retired: { label: '退役', cls: 'bg-danger/10 text-danger/80' },
 }
@@ -224,7 +224,7 @@ function FactorCard({
           </span>
         )}
         {item.pit && (
-          <span className="shrink-0 text-[10px] text-amber-500" title="点时数据: 仅使用公告日不晚于当日的财务数据">点时</span>
+          <span className="shrink-0 text-[10px] text-amber-700 dark:text-amber-400" title="点时数据: 仅使用公告日不晚于当日的财务数据">点时</span>
         )}
       </div>
       <div className="font-mono text-[10px] text-muted">{item.id}</div>

@@ -171,7 +171,7 @@ export function SettingsAboutPanel() {
               {updateState === 'checking' ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin" />
               ) : updateState === 'latest' ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               ) : (
                 <RefreshCw className="h-3.5 w-3.5" />
               )}

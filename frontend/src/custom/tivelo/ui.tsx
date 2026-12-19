@@ -11,7 +11,7 @@ export const workspaceSidebarClass = 'min-w-0 border-b border-border bg-base/35 
 export const workspaceRowClass = 'w-full rounded-btn border border-transparent px-2 py-1.5 text-left transition-colors hover:bg-elevated/70 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent aria-[current=true]:border-border aria-[current=true]:bg-elevated/80'
 
 const buttonVariants = {
-  primary: 'border-transparent bg-blue-600 text-white hover:bg-blue-700 active:bg-blue-800 disabled:hover:bg-blue-600 disabled:active:bg-blue-600',
+  primary: 'border-transparent bg-accent text-white hover:bg-accent/90 active:bg-accent/80 disabled:hover:bg-accent disabled:active:bg-accent',
   secondary: 'border-border bg-surface text-foreground enabled:hover:border-accent/40 enabled:hover:bg-elevated',
   quiet: 'border-transparent text-secondary enabled:hover:bg-elevated enabled:hover:text-foreground',
   danger: 'border-danger/30 bg-danger/5 text-red-700 enabled:hover:bg-danger/10 dark:text-red-300',

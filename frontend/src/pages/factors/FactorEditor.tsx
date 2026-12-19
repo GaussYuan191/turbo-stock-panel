@@ -417,7 +417,7 @@ export function FactorEditor({ editId = '' }: { editId?: string }) {
         {validation && (
           <div className="space-y-2">
             {validation.ok ? (
-              <div className="flex items-center gap-2 rounded-btn border border-bull/30 bg-bull/10 px-3 py-2 text-xs text-bull">
+              <div className="flex items-center gap-2 rounded-btn border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
                 <CircleCheck className="h-4 w-4 shrink-0" />
                 公式有效。预热 {validation.warmup_bars} 个交易日
                 {validation.cross_sectional && '，含截面算子。'}
@@ -574,7 +574,7 @@ export function FactorEditor({ editId = '' }: { editId?: string }) {
                         : '保存后状态为 draft；到「发现」页跑完整检验确认有效后，在因子库中激活。'}
                     </div>
                     {savedId && savedVersion != null && (
-                      <div className="mt-1 text-[10px] text-bull">已保存: {savedId} v{savedVersion}</div>
+                      <div className="mt-1 text-[10px] text-success">已保存: {savedId} v{savedVersion}</div>
                     )}
                   </div>
                 )}

@@ -650,7 +650,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
             type="button"
             disabled={!blindBox || loadingBox}
             onClick={() => finishRound()}
-            className="rounded-btn bg-foreground px-3 py-1 text-xs font-medium text-base transition-opacity hover:opacity-90 disabled:opacity-40"
+            className="rounded-btn bg-foreground px-3 py-1 text-xs font-medium text-[hsl(var(--base))] transition-opacity hover:opacity-90 disabled:opacity-40"
           >
             结束本轮复盘
           </button>
@@ -748,12 +748,12 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
                   {indicators.ma && (
                     <>
                       {activeRange.series.ma5[readoutIdx] != null && (
-                        <span className="text-amber-500">
+                        <span className="text-amber-600 dark:text-amber-500">
                           MA5:{activeRange.series.ma5[readoutIdx]!.toFixed(2)}
                         </span>
                       )}
                       {activeRange.series.ma10[readoutIdx] != null && (
-                        <span className="text-violet-400">
+                        <span className="text-violet-600 dark:text-violet-400">
                           MA10:{activeRange.series.ma10[readoutIdx]!.toFixed(2)}
                         </span>
                       )}
@@ -763,7 +763,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
                         </span>
                       )}
                       {activeRange.series.ma60[readoutIdx] != null && (
-                        <span className="text-teal-400">
+                        <span className="text-teal-600 dark:text-teal-400">
                           MA60:{activeRange.series.ma60[readoutIdx]!.toFixed(2)}
                         </span>
                       )}
@@ -812,7 +812,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
                         <span className="text-accent">
                           DIF: {(activeRange.series.macd.dif[readoutIdx] ?? 0).toFixed(2)}
                         </span>
-                        <span className="text-amber-500">
+                        <span className="text-amber-600 dark:text-amber-500">
                           DEA: {(activeRange.series.macd.dea[readoutIdx] ?? 0).toFixed(2)}
                         </span>
                         <span>

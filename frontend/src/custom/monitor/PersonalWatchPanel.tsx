@@ -45,7 +45,7 @@ export function PersonalWatchPanel({ rules, rulesReady, snapshot }: {
     },
   })
   return (
-    <section aria-label="个人盯盘" className="mx-5 mb-2 rounded-lg border border-border bg-surface px-3 py-2">
+    <section aria-label="个人盯盘" className="mx-5 mb-2 rounded-card border border-border bg-surface px-3.5 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <h2 className="text-sm font-semibold text-foreground">个人盯盘</h2>

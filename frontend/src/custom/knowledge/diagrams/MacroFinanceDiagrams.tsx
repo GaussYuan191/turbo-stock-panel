@@ -180,7 +180,7 @@ export function LiquidityTransmissionDiagram() {
     ? [
         { title: '1. 美联储利率', val: '开启降息通道 ↓', cls: 'border-accent/40 bg-accent/10 text-accent' },
         { title: '2. 10Y 美债利率', val: '无风险锚回落 ↓', cls: 'border-accent/40 bg-accent/10 text-accent' },
-        { title: '3. 美元指数', val: 'DXY 趋弱回落 ↓', cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' },
+        { title: '3. 美元指数', val: 'DXY 趋弱回落 ↓', cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' },
         { title: '4. 人民币/外部空间', val: '汇率掣肘减轻 · 央行宽松空间打开', cls: 'border-bull/40 bg-bull/10 text-bull' },
         { title: '5. A 股风格映射', val: '分母端提振 · 成长/港股/核心资产弹性', cls: 'border-bull/40 bg-bull/10 text-bull' },
       ]

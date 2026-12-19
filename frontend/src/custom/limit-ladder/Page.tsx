@@ -143,9 +143,9 @@ function fmtSealAmount(v: number): string {
 // ===== 板块标识 =====
 
 function boardTag(symbol: string): { label: string; cls: string } | null {
-  if (/^(300|301)/.test(symbol)) return { label: '创', cls: 'text-[#f97316] bg-[#f97316]/12 border-[#f97316]/25' }
-  if (/^688/.test(symbol))       return { label: '科', cls: 'text-cyan-400 bg-cyan-400/12 border-cyan-400/25' }
-  if (/\.BJ$/.test(symbol))      return { label: '北', cls: 'text-purple-400 bg-purple-400/12 border-purple-400/25' }
+  if (/^(300|301)/.test(symbol)) return { label: '创', cls: 'text-orange-700 dark:text-orange-400 bg-orange-500/12 border-orange-500/25' }
+  if (/^688/.test(symbol))       return { label: '科', cls: 'text-cyan-700 dark:text-cyan-400 bg-cyan-500/12 border-cyan-500/25' }
+  if (/\.BJ$/.test(symbol))      return { label: '北', cls: 'text-purple-700 dark:text-purple-400 bg-purple-500/12 border-purple-500/25' }
   return null
 }
 
@@ -161,10 +161,10 @@ const STATUS_STYLE: Record<string, { bg: string; bar: string; nameCls: string; c
     badge: '',
     badgeText: '',
     cardStyle: {
-      background: 'linear-gradient(105deg, hsl(4 60% 45% / 0.14) 0%, hsl(6 50% 30% / 0.09) 40%, hsl(220 15% 12% / 0.0) 100%)',
-      boxShadow: 'inset 1px 0 0 hsl(4 80% 55% / 0.12), 0 0 10px -4px hsl(4 80% 50% / 0.10)',
+      background: 'linear-gradient(105deg, hsl(var(--bull) / 0.13) 0%, hsl(var(--bull) / 0.05) 45%, transparent 100%)',
+      boxShadow: 'inset 1px 0 0 hsl(var(--bull) / 0.16), 0 0 10px -4px hsl(var(--bull) / 0.10)',
     },
-    hoverShadow: 'inset 1px 0 0 hsl(4 80% 55% / 0.30), 0 0 18px -4px hsl(4 80% 50% / 0.28)',
+    hoverShadow: 'inset 1px 0 0 hsl(var(--bull) / 0.35), 0 0 18px -4px hsl(var(--bull) / 0.24)',
   },
   limit_down: {
     bg: '',
@@ -174,17 +174,17 @@ const STATUS_STYLE: Record<string, { bg: string; bar: string; nameCls: string; c
     badge: '',
     badgeText: '',
     cardStyle: {
-      background: 'linear-gradient(105deg, hsl(152 60% 45% / 0.14) 0%, hsl(150 50% 30% / 0.09) 40%, hsl(220 15% 12% / 0.0) 100%)',
-      boxShadow: 'inset 1px 0 0 hsl(152 80% 45% / 0.12), 0 0 10px -4px hsl(152 80% 45% / 0.10)',
+      background: 'linear-gradient(105deg, hsl(var(--bear) / 0.13) 0%, hsl(var(--bear) / 0.05) 45%, transparent 100%)',
+      boxShadow: 'inset 1px 0 0 hsl(var(--bear) / 0.16), 0 0 10px -4px hsl(var(--bear) / 0.10)',
     },
-    hoverShadow: 'inset 1px 0 0 hsl(152 80% 45% / 0.30), 0 0 18px -4px hsl(152 80% 45% / 0.28)',
+    hoverShadow: 'inset 1px 0 0 hsl(var(--bear) / 0.35), 0 0 18px -4px hsl(var(--bear) / 0.24)',
   },
   broken: {
     bg: 'opacity-75',
     bar: 'border-l border-purple-400/30',
     nameCls: 'text-foreground/70 text-xs',
     codeCls: 'text-muted/60',
-    badge: 'text-purple-400',
+    badge: 'text-purple-700 dark:text-purple-400',
     badgeText: d => d === 'down' ? '撬' : '炸',
   },
   recovery: {
@@ -192,7 +192,7 @@ const STATUS_STYLE: Record<string, { bg: string; bar: string; nameCls: string; c
     bar: 'border-l border-purple-400/30',
     nameCls: 'text-foreground/70 text-xs',
     codeCls: 'text-muted/60',
-    badge: 'text-purple-400',
+    badge: 'text-purple-700 dark:text-purple-400',
     badgeText: '撬',
   },
   failed: {
@@ -277,7 +277,7 @@ const StockCard = React.memo(function StockCard({ stock, extFields, direction, s
         }}
         title={monitored ? '封单监控已开启' : '开启封单监控'}
         className={`absolute top-1 right-1 z-20 p-0.5 rounded transition-opacity cursor-pointer ${
-          monitored ? 'opacity-100 text-amber-400' : 'opacity-0 group-hover:opacity-70 text-muted hover:!opacity-100'
+          monitored ? 'opacity-100 text-amber-700 dark:text-amber-400' : 'opacity-0 group-hover:opacity-70 text-muted hover:!opacity-100'
         }`}
       >
         {monitored ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
@@ -349,7 +349,7 @@ const StockCard = React.memo(function StockCard({ stock, extFields, direction, s
                 : fmtSealVol(stock.sealed_vol)}
             </span>
           ) : stock.sealed_status === 'pending' ? (
-            <span className="text-[9px] text-yellow-500/60 leading-none">待确认</span>
+            <span className="text-[9px] text-amber-700/80 dark:text-yellow-400/70 leading-none">待确认</span>
           ) : (
             /* 未修正: 显示连板数 */
             <span className="text-[10px] font-semibold tabular-nums text-accent/80">
@@ -528,7 +528,7 @@ function MonitorMenu({ stock, direction, sealMode, monitorRule, anchorRect, hasD
         {/* 标题栏: 股票名 + 预警类型 */}
         <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-elevated/40">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Bell className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <Bell className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
             <span className="font-medium text-foreground truncate">{stock.name ?? stock.symbol}</span>
           </div>
           <button onClick={onClose} className="text-muted hover:text-foreground shrink-0"><X className="h-3.5 w-3.5" /></button>
@@ -611,7 +611,7 @@ function MonitorMenu({ stock, direction, sealMode, monitorRule, anchorRect, hasD
 
           {/* 能力提示 */}
           {!hasDepth && (
-            <div className="flex items-start gap-1.5 rounded border border-amber-400/30 bg-amber-400/5 px-2 py-1.5 text-[10px] leading-relaxed text-amber-400/90">
+            <div className="flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1.5 text-[10px] leading-relaxed text-amber-700 dark:text-amber-400/90">
               <AlertCircle className="h-3 w-3 shrink-0 mt-px" />
               <span>
                 当前数据源暂未提供五档盘口。
@@ -758,8 +758,8 @@ const TIER_COLORS: Record<number, string> = {
 
 const TIER_TEXT: Record<number, string> = {
   1: 'text-muted',
-  2: 'text-yellow-500',
-  3: 'text-orange-400',
+  2: 'text-amber-700 dark:text-yellow-500',
+  3: 'text-orange-700 dark:text-orange-400',
 }
 
 function tierBorder(n: number): string {
@@ -826,10 +826,10 @@ function OverviewBar({ tiers, dateValue, onDateChange, filterKeys, bf, direction
           )
         })}
         {showBroken && totalBroken > 0 && (
-          <span className="text-purple-400 font-medium">{brokenLabel} {totalBroken}</span>
+          <span className="text-purple-700 dark:text-purple-400 font-medium">{brokenLabel} {totalBroken}</span>
         )}
         {showFailed && totalFailed > 0 && (
-          <span className="text-yellow-500 font-medium">{failedLabel} {totalFailed}</span>
+          <span className="text-amber-700 dark:text-yellow-500 font-medium">{failedLabel} {totalFailed}</span>
         )}
       </div>
       <div className="ml-auto">
@@ -1061,11 +1061,11 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
         onClick={() => setOpen(v => !v)}
         className="w-full flex items-center gap-2 px-3 py-2 hover:bg-surface/80 transition-colors"
       >
-        <Flame className={`h-3.5 w-3.5 ${tier.boards >= 5 ? 'text-orange-500' : tier.boards >= 3 ? 'text-yellow-500' : 'text-muted'}`} />
+        <Flame className={`h-3.5 w-3.5 ${tier.boards >= 5 ? 'text-orange-600 dark:text-orange-500' : tier.boards >= 3 ? 'text-amber-600 dark:text-yellow-500' : 'text-muted'}`} />
         <span className={`text-sm font-bold tabular-nums ${tierTextCls(tier.boards)}`}>{tierLabel(tier.boards, direction)}<span className="text-muted/40 mx-1">·</span>{luCount}</span>
         {(showBroken && brCount > 0) || (showFailed && faCount > 0) ? (
           <span className="text-[11px] text-muted/60">
-            {showBroken && brCount > 0 && <span className="text-purple-400">{brCount}{brokenBadge}</span>}
+            {showBroken && brCount > 0 && <span className="text-purple-700 dark:text-purple-400">{brCount}{brokenBadge}</span>}
             {showBroken && brCount > 0 && showFailed && faCount > 0 && <span className="text-muted/40"> · </span>}
             {showFailed && faCount > 0 && <span className="text-muted/80">{faCount}{failedBadge}</span>}
           </span>
@@ -1366,7 +1366,7 @@ function BrokenFailedSection({ bf, onChange }: {
     <div className="space-y-3">
       {/* 炸板 */}
       <div className="space-y-2">
-        <span className="text-[10px] font-semibold text-purple-400 uppercase tracking-wider">炸板</span>
+        <span className="text-[10px] font-semibold text-purple-700 dark:text-purple-400 uppercase tracking-wider">炸板</span>
         <Toggle label="显示炸板股票" checked={bf.brokenShow ?? true} onChange={v => update({ brokenShow: v })} />
         <Toggle label="计入炸板数量" checked={bf.brokenCount ?? true} onChange={v => update({ brokenCount: v })} />
         <NumInput label="最低板数（含）" value={bf.brokenMinBoards ?? 0} onChange={v => update({ brokenMinBoards: v ?? 0 })} min={0} max={50} placeholder="0=不限" />
@@ -1377,7 +1377,7 @@ function BrokenFailedSection({ bf, onChange }: {
       <div className="h-px bg-border" />
       {/* 断板 */}
       <div className="space-y-2">
-        <span className="text-[10px] font-semibold text-yellow-500 uppercase tracking-wider">断板</span>
+        <span className="text-[10px] font-semibold text-amber-700 dark:text-yellow-500 uppercase tracking-wider">断板</span>
         <Toggle label="显示断板股票" checked={bf.failedShow ?? true} onChange={v => update({ failedShow: v })} />
         <Toggle label="计入断板数量" checked={bf.failedCount ?? true} onChange={v => update({ failedCount: v })} />
         <NumInput label="最低板数（含）" value={bf.failedMinBoards ?? 0} onChange={v => update({ failedMinBoards: v ?? 0 })} min={0} max={50} placeholder="0=不限" />
@@ -1432,7 +1432,7 @@ function ExtConfigDialog({ fields, onSave, onClose }: {
         {/* 三列平铺 */}
         <div className="flex gap-0 border-b border-border px-2 overflow-hidden">
           <div className="flex-1 min-w-0 p-3 border-r border-border" style={{ minWidth: 180 }}>
-            <span className="text-[10px] font-semibold text-sky-400 uppercase tracking-wider mb-2 block">概念</span>
+            <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 uppercase tracking-wider mb-2 block">概念</span>
             <ExtFieldSection item={draft.concept} onChange={v => setDraft(d => ({ ...d, concept: v }))} options={options} />
             <div className="h-px bg-border my-3" />
             <Toggle label="显示概念分布统计" checked={draft.showConceptStats ?? true} onChange={v => setDraft(d => ({ ...d, showConceptStats: v }))} />
@@ -1440,7 +1440,7 @@ function ExtConfigDialog({ fields, onSave, onClose }: {
             <Toggle label="显示分组概念统计" checked={draft.showConceptGroupStats ?? false} onChange={v => setDraft(d => ({ ...d, showConceptGroupStats: v }))} />
           </div>
           <div className="flex-1 min-w-0 p-3 border-r border-border" style={{ minWidth: 180 }}>
-            <span className="text-[10px] font-semibold text-blue-400 uppercase tracking-wider mb-2 block">行业</span>
+            <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-400 uppercase tracking-wider mb-2 block">行业</span>
             <ExtFieldSection item={draft.industry} onChange={v => setDraft(d => ({ ...d, industry: v }))} options={options} />
             <div className="h-px bg-border my-3" />
             <Toggle label="显示行业分布统计" checked={draft.showIndustryStats ?? true} onChange={v => setDraft(d => ({ ...d, showIndustryStats: v }))} />
@@ -1792,7 +1792,7 @@ function LimitLadderView({ search }: { search: string }) {
               onClick={toggleConcept}
               className={`px-2 py-1 text-xs transition-colors ${
                 showConcept
-                  ? 'bg-yellow-500/15 text-yellow-400 font-medium'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-yellow-400 font-medium'
                   : 'text-secondary hover:text-foreground hover:bg-surface'
               }`}
             >
@@ -1802,7 +1802,7 @@ function LimitLadderView({ search }: { search: string }) {
               onClick={toggleIndustry}
               className={`px-2 py-1 text-xs transition-colors ${
                 showIndustry
-                  ? 'bg-blue-500/15 text-blue-400 font-medium'
+                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-400 font-medium'
                   : 'text-secondary hover:text-foreground hover:bg-surface'
               }`}
             >

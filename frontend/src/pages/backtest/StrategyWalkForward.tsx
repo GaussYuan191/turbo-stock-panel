@@ -64,7 +64,7 @@ function OosEquityChart({ curve }: { curve: { fold: number; date: string; value:
       <div className="mb-1 text-xs font-medium text-secondary">OOS 拼接净值 (逐折复利)</div>
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" preserveAspectRatio="none" style={{ height: 120 }}>
         <line x1={pad} y1={y(1)} x2={W - pad} y2={y(1)} stroke="currentColor" strokeWidth="0.5" className="text-border" strokeDasharray="3 3" />
-        <path d={d} fill="none" stroke={up ? '#34d399' : '#f87171'} strokeWidth="1.5" />
+        <path d={d} fill="none" stroke={up ? 'hsl(var(--success))' : 'hsl(var(--danger))'} strokeWidth="1.5" />
       </svg>
       <div className="mt-0.5 text-[10px] text-secondary">终值 {last.toFixed(4)} · {curve.length} 折</div>
     </div>
@@ -209,12 +209,12 @@ export function StrategyWalkForward() {
               ))}
             </div>
             {(foldPreview.data.warnings ?? []).map(w => (
-              <div key={w} className="mt-1 text-[10px] text-amber-400">{w}</div>
+              <div key={w} className="mt-1 text-[10px] text-amber-700 dark:text-amber-400">{w}</div>
             ))}
           </div>
         )}
         {foldPreview.error && (
-          <div className="text-[11px] text-red-400">折切分无效: {(foldPreview.error as Error)?.message ?? '请检查区间与窗口参数'}</div>
+          <div className="text-[11px] text-danger">折切分无效: {(foldPreview.error as Error)?.message ?? '请检查区间与窗口参数'}</div>
         )}
 
         <div>
@@ -243,7 +243,7 @@ export function StrategyWalkForward() {
       {/* ── 结果面板 ── */}
       <div className="min-h-[300px] rounded-card border border-border bg-surface p-4">
         {task?.error && (
-          <div className="mb-3 rounded-input border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">{task.error}</div>
+          <div className="mb-3 rounded-input border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{task.error}</div>
         )}
 
         {task?.isPending && progress && (
@@ -275,11 +275,11 @@ export function StrategyWalkForward() {
             {/* 汇总卡 — 可空数值已在上游用 fin() 归一, NaN/Infinity 走 '—' 而非渲染 "NaN" */}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Stat label="OOS 复利收益" value={fmtPct(compounded)}
-                color={compounded != null && compounded >= 0 ? '#34d399' : '#f87171'} />
+                color={compounded != null && compounded >= 0 ? 'hsl(var(--success))' : 'hsl(var(--danger))'} />
               <Stat label="IS→OOS 退化"
                 value={degradation != null ? degradation.toFixed(3) : '—'}
                 hint={degradation != null && degradation > 0 ? '样本外退化=过拟合' : '样本外未退化'}
-                color={degradation != null && degradation > 0 ? '#f87171' : '#34d399'} />
+                color={degradation != null && degradation > 0 ? 'hsl(var(--danger))' : 'hsl(var(--success))'} />
               <Stat label="一致性" value={fmtPct(summary.consistency)} hint="OOS 盈利折占比" />
               <Stat label="有效折" value={result.n_skipped > 0 ? `${result.n_folds} (跳过${result.n_skipped})` : String(result.n_folds)} />
             </div>
@@ -322,7 +322,7 @@ export function StrategyWalkForward() {
                   {result.skipped.map((s, i) => (
                     <div key={i} className="flex justify-between gap-2 text-[10px] text-muted">
                       <span>#{s.index + 1} 测试 {s.test_start}~{s.test_end}</span>
-                      <span className="text-amber-400/80">{s.reason}</span>
+                      <span className="text-amber-700 dark:text-amber-400/80">{s.reason}</span>
                     </div>
                   ))}
                 </div>
@@ -355,11 +355,11 @@ export function StrategyWalkForward() {
                         <td className="px-2 py-1.5 text-foreground">
                           {f.best_params ? Object.entries(f.best_params).map(([k, v]) => `${k}=${v}`).join(', ') : '—'}
                         </td>
-                        <td className="px-2 py-1.5 text-right">{is != null ? is.toFixed(3) : '—'}</td>
-                        <td className="px-2 py-1.5 text-right" style={degraded ? { color: '#f87171' } : undefined}>
+                        <td className="px-2 py-1.5 text-right font-mono tabular-nums">{is != null ? is.toFixed(3) : '—'}</td>
+                        <td className="px-2 py-1.5 text-right font-mono tabular-nums" style={degraded ? { color: 'hsl(var(--danger))' } : undefined}>
                           {oos != null ? oos.toFixed(3) : '—'}
                         </td>
-                        <td className="px-2 py-1.5 text-right">
+                        <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                           {f.oos_stats?.total_return != null ? fmtPct(f.oos_stats.total_return) : '—'}
                         </td>
                       </tr>
@@ -370,7 +370,7 @@ export function StrategyWalkForward() {
             </div>
 
             {degradation != null && degradation > 0 && (
-              <div className="flex items-center gap-1.5 rounded-input border border-red-500/30 bg-red-500/5 px-3 py-2 text-[11px] text-red-400">
+              <div className="flex items-center gap-1.5 rounded-input border border-danger/30 bg-danger/5 px-3 py-2 text-[11px] text-danger">
                 <TrendingDown className="h-3.5 w-3.5" />
                 样本外目标较样本内退化 {degradation.toFixed(3)}，提示参数可能过拟合训练区间。
               </div>
@@ -404,7 +404,7 @@ function ParamDrift({ folds }: { folds: { index: number; best_params: Record<str
             <div key={k} className="flex items-center gap-2 text-[11px]">
               <span className="w-32 shrink-0 truncate text-muted" title={k}>{k}</span>
               <span className="min-w-0 flex-1 truncate text-foreground">{seq.join(' → ')}</span>
-              <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${stable ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400' : 'border-amber-500/40 bg-amber-500/10 text-amber-400'}`}>
+              <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${stable ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400'}`}>
                 {stable ? '稳定' : '漂移'}
               </span>
             </div>

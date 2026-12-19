@@ -83,11 +83,11 @@ function fmtArchivedAt(iso: string): string {
 
 // 时段徽章配色(区分盘中4段与盘后总复盘)
 const SLOT_BADGE_CLS: Record<ReviewSlot, string> = {
-  pre_open: 'border-sky-500/35 bg-sky-500/10 text-sky-400',
-  morning: 'border-amber-500/35 bg-amber-500/10 text-amber-400',
-  midday: 'border-violet-500/35 bg-violet-500/10 text-violet-400',
-  late_session: 'border-rose-500/35 bg-rose-500/10 text-rose-400',
-  post_close: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400',
+  pre_open: 'border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-400',
+  morning: 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-400',
+  midday: 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-400',
+  late_session: 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-400',
+  post_close: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
 }
 
 function defaultSlotSchedules(): ReviewSlotScheduleItem[] {
@@ -466,7 +466,7 @@ export function ReviewPage() {
         }
       />
 
-      <div className="min-h-full bg-[radial-gradient(circle_at_15%_-5%,rgba(59,130,246,0.10),transparent_30%),radial-gradient(circle_at_85%_5%,rgba(139,92,246,0.08),transparent_30%)] px-4 py-4 sm:px-6">
+      <div className="min-h-full dark:bg-[radial-gradient(circle_at_15%_-5%,rgba(59,130,246,0.10),transparent_30%),radial-gradient(circle_at_85%_5%,rgba(139,92,246,0.08),transparent_30%)] px-4 py-4 sm:px-6">
         <div className="mx-auto max-w-[1280px] space-y-3">
           {/* ===== 日内五时段导航条 ===== */}
           <SlotTimelineBar
@@ -730,7 +730,7 @@ export function ReviewPage() {
                     </span>
                     <span className="text-[11px] text-foreground">飞书</span>
                     <span className="text-[9px] text-muted">群推送 Webhook</span>
-                    <span className={cn('ml-auto text-[9px]', feishuConfigured ? 'text-emerald-500' : 'text-warning')}>
+                    <span className={cn('ml-auto text-[9px]', feishuConfigured ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning')}>
                       {feishuConfigured ? '已配置' : '未配置'}
                     </span>
                   </button>
@@ -751,7 +751,7 @@ export function ReviewPage() {
                     </span>
                     <span className="text-[11px] text-foreground">企业微信</span>
                     <span className="text-[9px] text-muted">群推送 Webhook</span>
-                    <span className={cn('ml-auto text-[9px]', wecomConfigured ? 'text-emerald-500' : 'text-warning')}>
+                    <span className={cn('ml-auto text-[9px]', wecomConfigured ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning')}>
                       {wecomConfigured ? '已配置' : '未配置'}
                     </span>
                   </button>
@@ -771,7 +771,7 @@ export function ReviewPage() {
                     </span>
                     <span className="text-[11px] text-foreground">第三方系统</span>
                     <span className="text-[9px] text-muted">JSON Webhook</span>
-                    <span className={cn('ml-auto text-[9px]', customConfigured ? 'text-emerald-500' : 'text-warning')}>
+                    <span className={cn('ml-auto text-[9px]', customConfigured ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning')}>
                       {customConfigured ? '已配置' : '未配置'}
                     </span>
                   </button>
@@ -791,7 +791,7 @@ export function ReviewPage() {
                     </span>
                     <span className="text-[11px] text-foreground">邮件</span>
                     <span className="text-[9px] text-muted">SMTP</span>
-                    <span className={cn('ml-auto text-[9px]', emailConfigured ? 'text-emerald-500' : 'text-warning')}>
+                    <span className={cn('ml-auto text-[9px]', emailConfigured ? 'text-emerald-700 dark:text-emerald-400' : 'text-warning')}>
                       {emailConfigured ? '已配置' : '未配置'}
                     </span>
                   </button>
@@ -1368,9 +1368,9 @@ function _dtLabel(i: DragonTigerStockItem): string {
 
 /** 排名序号色: 前三用暖色系奖牌感, 其余弱化 */
 function _rankCls(idx: number): string {
-  if (idx === 0) return 'bg-amber-500/20 text-amber-400'
-  if (idx === 1) return 'bg-zinc-400/15 text-zinc-300'
-  if (idx === 2) return 'bg-orange-700/20 text-orange-400/90'
+  if (idx === 0) return 'bg-amber-500/20 text-amber-700 dark:text-amber-400'
+  if (idx === 1) return 'bg-zinc-400/20 text-zinc-700 dark:text-zinc-300'
+  if (idx === 2) return 'bg-orange-700/15 text-orange-700 dark:text-orange-400/90'
   return 'bg-elevated text-muted/70'
 }
 
@@ -1510,7 +1510,7 @@ function _DtStockTable({ items, tab, onOpenStock }: {
             className={cn('flex w-full items-center gap-2 border-t border-border/30 px-2.5 py-2 text-left text-[11px] transition-colors hover:bg-accent/[0.05]', minWidth)}
             title={`查看 ${label} 详情`}
           >
-            <span className={cn('w-5 shrink-0 text-center font-mono text-[9px] tabular-nums', idx < 3 ? 'text-amber-400/90' : 'text-muted/50')}>
+            <span className={cn('w-5 shrink-0 text-center font-mono text-[9px] tabular-nums', idx < 3 ? 'text-amber-700 dark:text-amber-400/90' : 'text-muted/50')}>
               {idx + 1}
             </span>
             <span className={cn('w-14 shrink-0 font-mono tabular-nums', priceColorClass(i.change ?? null))}>
@@ -1529,7 +1529,7 @@ function _DtStockTable({ items, tab, onOpenStock }: {
                   className={cn(
                     'ml-1.5 inline-flex items-center rounded px-1 text-[8px] font-medium leading-tight',
                     i.hot_rank <= 10
-                      ? 'border border-amber-500/30 bg-amber-500/10 text-amber-500'
+                      ? 'border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
                       : 'border border-border bg-elevated/50 text-muted/80',
                   )}
                   title={`同花顺人气第 ${i.hot_rank} 名`}
@@ -1566,7 +1566,7 @@ function _DtStockTable({ items, tab, onOpenStock }: {
               <span className={cn(
                 'inline-flex rounded px-1 text-[8px] leading-tight',
                 i.range_days === 3
-                  ? 'border border-sky-500/25 bg-sky-500/10 text-sky-400/90'
+                  ? 'border border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-400/90'
                   : 'border border-border/60 bg-elevated/50 text-muted/80',
               )}>
                 {i.range_days === 3 ? '3日' : '当日'}
@@ -1799,7 +1799,7 @@ function _DtSeatList({ seats, onOpenStock }: {
                         </span>
                       ) })()}
                       {r.range_days === 3 && (
-                        <span className="rounded bg-sky-500/15 px-1 text-[8px] text-sky-400">3日</span>
+                        <span className="rounded bg-sky-500/15 px-1 text-[8px] text-sky-700 dark:text-sky-400">3日</span>
                       )}
                       <span className={cn('font-mono text-[9px] tabular-nums', priceColorClass(r.hot_money_item_net_value ?? r.net_value ?? null))}>
                         {fmtVolume(r.hot_money_item_net_value ?? r.net_value ?? null)}
@@ -1893,7 +1893,7 @@ export function DragonTigerCard({ date, onOpenStock }: {
         onClick={() => setExpanded(v => !v)}
         className="group flex w-full items-center gap-3 px-4 py-3 text-left"
       >
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-amber-500/15 text-amber-500 ring-1 ring-amber-500/20">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 ring-1 ring-amber-500/20">
           <Trophy className={cn('h-4 w-4 transition-transform group-hover:scale-110', expanded && 'scale-110')} />
         </span>
         <span className="leading-tight">

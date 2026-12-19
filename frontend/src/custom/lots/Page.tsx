@@ -143,8 +143,8 @@ export function Lots() {
   return (
     <div className="flex flex-col h-full">
       <PageHeader title="持仓提醒" subtitle="登记股票和 ETF 的买入批次，持仓自动同步到自选" />
-      <div className="flex-1 min-h-0 px-5 py-4">
-        <div className="mx-auto max-w-5xl space-y-4">
+      <div className="flex flex-1 min-h-0 flex-col overflow-auto px-5 py-4">
+        <div className="flex min-h-0 flex-1 flex-col space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <div className="text-xs text-secondary">{sortedLots.length} 个批次</div>
@@ -186,7 +186,7 @@ export function Lots() {
               <div className="mt-1 text-[11px] text-muted/70">登记正数数量即可同步持仓，可按需设置止盈、止损或到期提醒。</div>
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="flex min-h-0 flex-1 flex-col space-y-3">
               {!dailyQuery.isLoading && lots.some(lot => lastPrices[lot.symbol] == null) && (
                 <DataRecoveryHint
                   compact
@@ -195,11 +195,11 @@ export function Lots() {
                   actions={[{ label: '前往同步日 K', to: '/data?open=daily' }]}
                 />
               )}
-              <div className="overflow-hidden rounded-xl border border-border bg-surface/40 shadow-sm">
-              <div className="table-scroll">
+              <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm">
+              <div className="table-scroll min-h-0 flex-1 !max-h-none">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border/60 bg-surface/60 text-[10px] uppercase tracking-wide text-muted">
+                    <tr className="sticky top-0 border-b border-border bg-elevated text-[10px] uppercase tracking-wide text-muted">
                       <th className="px-4 py-2 font-medium">标的</th>
                       <th className="px-2 py-2 font-medium">所属账户</th>
                       <th className="px-2 py-2 font-medium text-right">数量(参考)</th>
@@ -233,17 +233,17 @@ export function Lots() {
                             {normalizeAcc(lot.account)}
                           </span>
                         </td>
-                        <td className="px-2 py-2.5 text-right font-mono text-secondary">{lot.qty}</td>
-                        <td className="px-2 py-2.5 text-right font-mono text-foreground">{lot.cost_price}</td>
-                        <td className="px-2 py-2.5 text-right font-mono text-secondary">{lastPrices[lot.symbol] != null ? fmtPrice(lastPrices[lot.symbol]) : '—'}</td>
-                        <td className="px-2 py-2.5 text-right"><CostPnL close={lastPrices[lot.symbol]} cost={lot.cost_price} /></td>
-                        <td className="px-2 py-2.5 text-right font-mono text-bull">{lot.target_pct > 0 ? `${lot.target_pct}%` : '—'}</td>
-                        <td className="px-2 py-2.5 text-right font-mono text-bear">{lot.stop_pct > 0 ? `${lot.stop_pct}%` : '—'}</td>
-                        <td className="px-2 py-2.5 text-muted">{lot.buy_date || '—'}</td>
-                        <td className="px-2 py-2.5 text-right"><RemainingDays remind={lot.remind_date} /></td>
+                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-secondary">{lot.qty}</td>
+                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-foreground">{lot.cost_price}</td>
+                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-secondary">{lastPrices[lot.symbol] != null ? fmtPrice(lastPrices[lot.symbol]) : '—'}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums"><CostPnL close={lastPrices[lot.symbol]} cost={lot.cost_price} /></td>
+                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-bull">{lot.target_pct > 0 ? `${lot.target_pct}%` : '—'}</td>
+                        <td className="px-2 py-2.5 text-right font-mono tabular-nums text-bear">{lot.stop_pct > 0 ? `${lot.stop_pct}%` : '—'}</td>
+                        <td className="px-2 py-2.5 tabular-nums text-muted">{lot.buy_date || '—'}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums"><RemainingDays remind={lot.remind_date} /></td>
                         <td className="px-2 py-2.5">
                           {lot.remind_date ? (
-                            <span className="inline-flex items-center gap-1 text-rose-400">
+                            <span className="inline-flex items-center gap-1 tabular-nums text-rose-700 dark:text-rose-400">
                               <CalendarClock className="h-3 w-3" />
                               {lot.remind_date}
                               {lot.lead_days > 0 && <span className="text-muted">· 提前{lot.lead_days}天</span>}

@@ -60,29 +60,29 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
   return <section className="flex h-full min-h-0 flex-col bg-base">
     <PageHeader title={monitor ? '涨停板监控' : '连板龙头'} subtitle={monitor ? '查看首板、连板、炸板和封单证据' : '二板及以上梯队 · 比较换手与题材竞争'}
       right={<Link to="/limit-ladder" className="shrink-0 rounded-btn border border-border px-3 py-2 text-sm text-accent">查看完整涨停梯队</Link>} />
-    <div className="flex flex-wrap items-center gap-3 border-b border-border px-5 py-3 text-sm">
+    <div className="flex flex-wrap items-center gap-2 border-b border-border bg-surface/50 px-5 py-2.5 text-xs">
       <div className="inline-flex items-center gap-2">
-        <span>交易日</span>
+        <span className="text-secondary">交易日</span>
         <DatePicker
           value={date || actual}
           onChange={v => { setDate(v); setHeight(null); setTheme('') }}
           max={cnToday()}
           ariaLabel="连板交易日"
           align="left"
-          buttonClassName="h-9 text-sm"
+          buttonClassName="h-8 text-xs"
         />
       </div>
       <button type="button" onClick={() => { setDate(''); setHeight(null); setTheme('') }}
-        className="rounded-btn border border-border px-2.5 py-1.5">最新</button>
+        className="inline-flex h-8 items-center rounded-btn border border-border bg-surface px-2.5 text-xs font-medium text-secondary transition-colors hover:border-accent/50 hover:bg-elevated hover:text-foreground">最新</button>
       <select aria-label="板态" value={status} onChange={event => { setStatus(event.target.value); setHeight(null) }}
-        className="h-9 rounded-input border border-border bg-surface px-2">
+        className="h-8 rounded-btn border border-border bg-surface px-2.5 text-xs text-foreground transition-colors hover:border-accent/40 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20">
         <option value="">全部板态</option>
         {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
       <button type="button" onClick={() => { void ladder.refetch(); if (actual) void context.refetch() }} disabled={ladder.isFetching}
-        className="rounded-btn border border-border px-2.5 py-1.5 disabled:opacity-50">刷新梯队</button>
+        className="inline-flex h-8 items-center rounded-btn border border-border bg-surface px-2.5 text-xs font-medium text-secondary transition-colors hover:border-accent/50 hover:bg-elevated hover:text-foreground disabled:opacity-50">刷新梯队</button>
     </div>
-    <div className="min-h-0 flex-1 overflow-auto p-5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
       {ladder.isPending && <p role="status" className="text-sm text-secondary">正在加载连板梯队…</p>}
       {ladder.isError && <p role="alert" className="mb-3 text-sm text-danger">梯队读取失败，可刷新重试。</p>}
       {data && <>
@@ -127,9 +127,10 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
             />
           )
         )}
-        {filtered.length > 0 && <div className="rounded-card border border-border bg-surface table-scroll">
-          <table className="w-full min-w-[570px] text-left text-sm">
-            <thead className="bg-elevated/40 text-secondary"><tr>
+        {filtered.length > 0 && <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+          <div className="table-scroll min-h-0 flex-1 !max-h-none">
+          <table className="w-full min-w-[570px] text-left text-xs">
+            <thead className="bg-elevated text-secondary"><tr>
               {['证券', '梯队高度', '板态', '涨跌幅', '封单量（手）', '当日 / 前日换手', '当前题材'].map(title =>
                 <th key={title} scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">{title}</th>,
               )}
@@ -153,6 +154,7 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
               </tr>)}
             </tbody>
           </table>
+          </div>
         </div>}
       </>}
     </div>
