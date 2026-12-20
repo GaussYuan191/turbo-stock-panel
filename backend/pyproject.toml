@@ -3,7 +3,7 @@ name = "turbo-stock-panel-backend"
 version = "0.7.0"
 description = "A 股策略 + 监控 + 回测面板 — TickFlow 适配"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = { text = "MIT-NC" }
 dependencies = [
     "tivelo-extensions>=0.1.0a1,<0.2",
     "tivelo-contracts[signatures]>=0.1.0a1,<0.2",
