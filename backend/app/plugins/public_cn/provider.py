@@ -42,6 +42,8 @@ _FRAME_BATCH = 20
 _STOCK_FACTOR_WORKERS = 6
 _STOCK_FACTOR_RETRY_SECONDS = 30 * 60
 _TENCENT_DAILY_LIMIT = 640
+# 腾讯单次最多 640 根交易日K线; 分片按 600 自然日 (~420 交易日) 拉取以留出安全余量。
+_TENCENT_CHUNK_CALENDAR_DAYS = 600
 # 免费公开源没有全市场分时批量端点: full_minute 一轮 = 标的数 个单只请求。
 # 8 并发下全市场一轮约 1.5~2 分钟, 由服务层按「仅修复轮」把节奏降到 60s+。
 _FULL_MINUTE_WORKERS = 8
@@ -815,9 +817,44 @@ class PublicChinaProvider:
                     logger.warning("%s K线不可用 (%s), 尝试下一个源: %s", name, symbol, exc)
         if empty:
             return []
+        if (
+            period == 101
+            and not beijing_50_daily
+            and start is not None
+            and not self._tencent_covers(101, start)
+            and errors
+        ):
+            # 长历史日K在东财不可用时，按 600 自然日分片走腾讯 newfqkline 拉取并去重合并。
+            try:
+                rows = self._tencent_daily_chunked(symbol, start, end)
+            except ProviderRequestError as exc:
+                errors.append(exc)
+            else:
+                if rows:
+                    return rows
         if errors:
             raise errors[-1]
         raise ProviderRequestError(f"{symbol} 无覆盖该窗口的免费 K 线源")
+
+    def _tencent_daily_chunked(
+        self, symbol: str, start: datetime, end: datetime | None
+    ) -> list[dict]:
+        """将长区间日K拆为 ≤600 自然日的子窗口，经腾讯接口分段补齐并按日期升序去重。"""
+        eff_end = end or datetime.now(_SHANGHAI).replace(tzinfo=None)
+        if start > eff_end:
+            return []
+        by_date: dict[date, dict] = {}
+        cur = start
+        while cur <= eff_end:
+            chunk_end = min(
+                cur + timedelta(days=_TENCENT_CHUNK_CALENDAR_DAYS - 1, hours=23, minutes=59, seconds=59),
+                eff_end,
+            )
+            chunk_rows = self._tencent_bars(symbol, 101, cur, chunk_end)
+            for row in chunk_rows:
+                by_date[row["date"]] = row
+            cur = datetime.combine(chunk_end.date() + timedelta(days=1), datetime.min.time())
+        return [by_date[d] for d in sorted(by_date)]
 
     @staticmethod
     def _sina_covers(period: int, start: datetime | None) -> bool:

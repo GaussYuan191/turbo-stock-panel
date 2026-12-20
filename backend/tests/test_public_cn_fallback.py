@@ -168,17 +168,54 @@ def test_long_history_does_not_silently_use_tencent(monkeypatch):
         provider, "_eastmoney_bars",
         lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
     )
-    called = []
+    monkeypatch.setattr(
+        provider, "_sina_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("sina down")),
+    )
     monkeypatch.setattr(
         provider, "_get",
-        lambda *a, **k: called.append(1) or _Resp({"data": {}}),
+        lambda *a, **k: _Resp({"data": {}}),
     )
 
     with pytest.raises(ProviderRequestError):
         provider._bars(
             "600519.SH", 101, datetime(2018, 1, 1), datetime(2026, 11, 30),
         )
-    assert called == []
+
+
+def test_long_history_chunks_tencent_daily_when_eastmoney_fails(monkeypatch):
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(
+        provider, "_eastmoney_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("blocked")),
+    )
+    monkeypatch.setattr(
+        provider, "_sina_bars",
+        lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("sina down")),
+    )
+    windows: list[tuple[date, date]] = []
+
+    def fake_tencent(symbol, period, start, end):
+        assert symbol == "000001.SH" and period == 101
+        assert start is not None and end is not None
+        span = (end.date() - start.date()).days + 1
+        assert span <= 600
+        windows.append((start.date(), end.date()))
+        return [
+            {"symbol": symbol, "date": start.date(), "close": 3000.0 + len(windows)},
+            {"symbol": symbol, "date": end.date(), "close": 3100.0 + len(windows)},
+        ]
+
+    monkeypatch.setattr(provider, "_tencent_bars", fake_tencent)
+    rows = provider._bars(
+        "000001.SH", 101, datetime(2021, 1, 1), datetime(2026, 11, 30),
+    )
+
+    assert len(windows) >= 4
+    dates = [r["date"] for r in rows]
+    assert dates == sorted(set(dates))
+    assert dates[0] == date(2021, 1, 1)
+    assert dates[-1] == date(2026, 11, 30)
 
 
 def test_minute_fallback_returns_beijing_wallclock_rows(monkeypatch):

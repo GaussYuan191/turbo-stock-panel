@@ -153,6 +153,7 @@ def sync_index_instruments(request: Request):
 def sync_index_daily(
     request: Request,
     days: int = Query(365, ge=30, le=5000),
+    symbols: str | None = Query(None, description="可选逗号分隔指数代码，默认同步核心指数"),
 ):
     """同步指数日K到独立 parquet。"""
     repo = request.app.state.repo
@@ -162,10 +163,15 @@ def sync_index_daily(
         raise HTTPException(status_code=403, detail="当前数据源不支持指数日K同步")
     end = cn_now()
     start = end - timedelta(days=days)
-    symbols = list(INDEX_PAGE_NAMES)
+    if symbols is not None:
+        target_symbols = [s.strip() for s in symbols.split(",") if s.strip()]
+        if not target_symbols:
+            raise HTTPException(status_code=400, detail="未提供有效指数代码")
+    else:
+        target_symbols = list(INDEX_PAGE_NAMES)
     rows = index_sync.sync_and_persist_index_daily(
-        repo, capset, start_date=start, end_date=end, symbols_override=symbols,
+        repo, capset, start_date=start, end_date=end, symbols_override=target_symbols,
     )
     if not rows:
         raise HTTPException(status_code=502, detail="当前数据源未返回主要指数日K")
-    return {"status": "ok", "index_count": len(symbols), "rows_written": rows}
+    return {"status": "ok", "index_count": len(target_symbols), "rows_written": rows}
