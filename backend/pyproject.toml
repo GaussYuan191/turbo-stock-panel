@@ -1,6 +1,6 @@
 [project]
 name = "turbo-stock-panel-backend"
-version = "0.7.0"
+version = "0.7.1"
 description = "A 股策略 + 监控 + 回测面板 — TickFlow 适配"
 requires-python = ">=3.11"
 license = { text = "LicenseRef-MITNC-1.0" }
