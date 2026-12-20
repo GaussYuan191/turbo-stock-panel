@@ -372,6 +372,7 @@ const buildDefaultOverrides = (detail: StrategyDetail) => normalizeStrategyOverr
 
 const strategyBacktestConfigSignature = (detail: StrategyDetail) => JSON.stringify({
   execution_backend: detail.execution_backend,
+  backtest_regime_states: detail.backtest_regime_states ?? undefined,
   basic_filter: detail.basic_filter,
   params: detail.params,
   params_defaults: detail.params_defaults,
@@ -1361,7 +1362,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       setRegimeStates([])
       setRegimeMinScore('')
     }
-    setMarketFilterSource(filters.market.length ? 'extension' : rf ? 'builtin' : 'off')
+    setMarketFilterSource(filters.market.length ? 'extension' : rf?.states?.length || rf?.min_score != null ? 'builtin' : 'off')
     toast(`已载入「${loadCandidate.name}」配置，可直接复测`, 'success')
     onLoadConsumed?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在切换候选时执行一次性回填
@@ -1481,6 +1482,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const resetConfigFromDetail = (detail: StrategyDetail) => {
     setStrategyParams(strategyDefaultParams(detail))
     setOverrides(buildDefaultOverrides(detail))
+    const states = assetType === 'stock' && !snapshotInput ? detail.backtest_regime_states ?? [] : []
+    setRegimeStates(states)
+    setRegimeMinScore('')
+    setMarketFilterSource(states.length ? 'builtin' : 'off')
   }
 
   // 「应用到策略」: 把弹窗里当前编辑的 overrides + params 持久化为策略定义,
@@ -1529,6 +1534,9 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     ) {
       setStrategyParams(mergeStrategyParams(detail, saved.params))
       setOverrides(normalizeStrategyOverrides(detail, saved.overrides ?? buildDefaultOverrides(detail)))
+      setRegimeStates(saved.regimeStates ?? [])
+      setRegimeMinScore(saved.regimeMinScore ?? '')
+      setMarketFilterSource(saved.marketFilterSource ?? (saved.regimeStates?.length || saved.regimeMinScore ? 'builtin' : 'off'))
       return
     }
     resetConfigFromDetail(detail)
@@ -1644,7 +1652,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
             ...(regimeStates.length > 0 ? { states: regimeStates } : {}),
             ...(regimeMinScore !== '' ? { min_score: Number(regimeMinScore) } : {}),
           }
-        : null,
+        : detail?.backtest_regime_states?.length && assetType === 'stock' && !snapshotInput ? {} : null,
       entry_filters: hasExtensionFilters ? activeEntryFilters : undefined,
       filter_data_version: useLatest ? undefined
         : candidateFilterVersion ?? (force ? previousFilterVersion : undefined),
@@ -2085,6 +2093,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const overlayConditions = (overrides.overlay_filter ?? []) as CustomSignalCondition[]
   const entryFilterSummary = [
     useBuiltinMarketFilter && '内置市场环境',
+    useBuiltinMarketFilter && regimeStates.map(state => REGIME_STATE_LABELS[state as keyof typeof REGIME_STATE_LABELS] ?? state).join('/'),
     activeEntryFilters.market.length > 0 && `市场 ${activeEntryFilters.market.length} 项`,
     activeEntryFilters.stocks.length > 0 && `个股 ${activeEntryFilters.stocks.length} 项`,
     overlaySupported && overlayConditions.length > 0 && `叠加 ${overlayConditions.length} 项`,

@@ -23,6 +23,28 @@ def _build_engine() -> StrategyEngine:
     return StrategyEngine(strategy_dirs=[BUILTIN_DIR, RESEARCH_DIR])
 
 
+def test_builtin_backtest_defaults_are_on_original_strategies():
+    engine = _build_engine()
+    groups = {
+        ("strong", "lean_strong"): {
+            "volume_price_surge", "composite_trend_pullback", "bullish_alignment",
+            "long_lower_shadow_reversal", "ma_convergence_breakout", "platform_consolidation_breakout",
+            "vq_four_factor_quality_value", "vq_low_ps_value",
+        },
+        ("lean_weak", "range", "lean_strong"): {
+            "active_limit_gene", "pullback_to_support", "vq_low_vol_high_activity", "vq_quarterly_dual_growth",
+        },
+        ("weak", "lean_weak"): {"vq_low_vol_60d"},
+    }
+    expected = {sid: list(states) for states, ids in groups.items() for sid in ids}
+    for meta in engine.list_strategies():
+        sid = meta["id"]
+        detail = strategy_api._strategy_detail(engine.get(sid), engine=engine)
+        assert detail.get("backtest_regime_states") == expected.get(sid)
+    for sid in ("breakout_new_high_60d", "composite_breakout_resonance", "n_day_low_reversal"):
+        assert engine.get(sid).take_profit == 0.15
+
+
 def test_builtin_strategies_load_cleanly_and_skip_compat_shim():
     engine = _build_engine()
 

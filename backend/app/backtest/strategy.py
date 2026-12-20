@@ -681,7 +681,7 @@ class StrategyBacktestConfig:
     # 分钟K精确成交: 开启后用当日分钟K确定穿越价/VWAP (需 Pro+ 分钟K能力)
     minute_fill: bool = False
     # 市场环境过滤: {"states": ["strong",...], "min_score": 60}。
-    # 强制 T-1: regime[T-1] 决定 entry[T](防未来函数)。None=不过滤。
+    # 强制 T-1: regime[T-1] 决定 entry[T]。None 继承策略默认值，{} 显式关闭。
     regime_filter: dict | None = None
     entry_filters: EntryFilters | None = None
     filter_data_version: str | None = None
@@ -903,6 +903,15 @@ class StrategyBacktestService:
         self.strategy_engine = strategy_engine
 
     @staticmethod
+    def _with_default_regime(config: StrategyBacktestConfig, strategy: StrategyDef) -> StrategyBacktestConfig:
+        states = strategy.meta.get("backtest_regime_states")
+        if not states or config.asset_type != "stock" or config.snapshot is not None:
+            return config
+        if config.regime_filter is not None or (config.entry_filters and config.entry_filters.market):
+            return config
+        return replace(config, regime_filter={"states": list(states)})
+
+    @staticmethod
     def _matrix_prepare_signature(config: StrategyBacktestConfig) -> tuple:
         return (
             config.strategy_id,
@@ -915,7 +924,7 @@ class StrategyBacktestService:
             config.minute_fill,
             config.price_basis,
             json.dumps(config.overrides or {}, sort_keys=True, ensure_ascii=False, default=str),
-            json.dumps(config.regime_filter or {}, sort_keys=True, ensure_ascii=False, default=str),
+            json.dumps(config.regime_filter, sort_keys=True, ensure_ascii=False, default=str),
         )
 
     def _resolve_composite_feature_plan(
@@ -1061,12 +1070,12 @@ class StrategyBacktestService:
         if not configs:
             raise ValueError("optimizer preparation requires at least one backtest config")
 
-        signature = self._matrix_prepare_signature(configs[0])
-        if any(self._matrix_prepare_signature(config) != signature for config in configs[1:]):
+        strategy = self.strategy_engine.get(configs[0].strategy_id)
+        first = self._with_default_regime(configs[0], strategy)
+        signature = self._matrix_prepare_signature(first)
+        if any(self._matrix_prepare_signature(self._with_default_regime(c, strategy)) != signature for c in configs[1:]):
             raise ValueError("optimizer trials must share strategy, universe, range and overrides")
 
-        first = configs[0]
-        strategy = self.strategy_engine.get(first.strategy_id)
         if strategy.execution_backend != "matrix_native":
             raise ValueError("shared MarketDataMatrix preparation requires matrix_native strategy")
         StrategyEngine.validate_context(
@@ -1434,6 +1443,7 @@ class StrategyBacktestService:
         except ValueError as e:
             return _err(str(e))
 
+        config = self._with_default_regime(config, s)
         dynamic = config.price_basis == "dynamic"
         if dynamic:
             from app.backtest import dynamic_daily

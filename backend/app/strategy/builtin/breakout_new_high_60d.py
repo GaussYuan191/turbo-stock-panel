@@ -58,14 +58,14 @@ META = {
     "regime_label": "牛市进攻",
     "validation_summary": {
         "period": "2021-01-04~2026-12-18",
-        "total_return_pct": 64.49,
-        "annual_return_pct": 9.07,
-        "max_drawdown_pct": -37.99,
-        "sharpe": 0.55,
-        "win_rate_pct": 40.09,
-        "n_trades": 656,
+        "total_return_pct": 230.48,
+        "annual_return_pct": 23.18,
+        "max_drawdown_pct": -27.3,
+        "sharpe": 1.24,
+        "win_rate_pct": 46.93,
+        "n_trades": 750,
         "active_years": 6,
-        "regime_rank": 6,
+        "regime_rank": 3,
     },
 }
 
@@ -73,7 +73,7 @@ EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_breakout_high_60d"]
 EXIT_SIGNALS = ["signal_break_ma20_lose"]
 STOP_LOSS = -0.10
-TAKE_PROFIT = 0.25
+TAKE_PROFIT = 0.15
 MAX_HOLD_DAYS = 25
 
 

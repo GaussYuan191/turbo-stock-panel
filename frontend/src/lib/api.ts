@@ -1386,6 +1386,7 @@ export interface StrategyDetail {
   description: string
   tags: string[]
   regime_label?: string | null
+  backtest_regime_states?: RegimeState[] | null
   validation_summary?: StrategyValidationSummary | null
   source: 'builtin' | 'custom' | 'ai' | 'composite'
   research_only?: boolean

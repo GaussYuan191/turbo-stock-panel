@@ -36,17 +36,17 @@ META = {
     "regime_label": "稳健策略",
     "validation_summary": {
         "period": "2021-01-04~2026-12-18",
-        "total_return_pct": 69.88,
-        "annual_return_pct": 9.68,
-        "max_drawdown_pct": -27.55,
-        "sharpe": 0.67,
-        "win_rate_pct": 44.65,
-        "n_trades": 636,
+        "total_return_pct": 96.24,
+        "annual_return_pct": 12.48,
+        "max_drawdown_pct": -22.45,
+        "sharpe": 0.87,
+        "win_rate_pct": 45.63,
+        "n_trades": 675,
         "active_years": 6,
         "regime_rank": 21,
     },
 }
 EXECUTION_BACKEND = "composite"
 STOP_LOSS = -0.10
-TAKE_PROFIT = 0.25
+TAKE_PROFIT = 0.15
 MAX_HOLD_DAYS = 20

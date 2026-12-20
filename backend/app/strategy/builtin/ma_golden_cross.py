@@ -63,7 +63,7 @@ META = {
         "win_rate_pct": 38.57,
         "n_trades": 783,
         "active_years": 6,
-        "regime_rank": 13,
+        "regime_rank": 14,
     },
 }
 

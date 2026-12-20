@@ -256,11 +256,13 @@ def test_regime_filter_matches_raw_five_level_states(tmp_path):
         "score": [10, 60, 85, 85],
     }))
 
-    def run_with(states: list[str]):
+    def run_with(states: list[str] | None):
         engine = _EngineStub(panel, data_dir=tmp_path)
+        strategy = _strategy()
+        strategy.meta["backtest_regime_states"] = ["strong", "lean_strong"]
         service = StrategyBacktestService(
             engine=engine,
-            strategy_engine=_StrategyEngineStub(_strategy()),
+            strategy_engine=_StrategyEngineStub(strategy),
         )
         result = service.run(StrategyBacktestConfig(
             strategy_id="test",
@@ -269,7 +271,7 @@ def test_regime_filter_matches_raw_five_level_states(tmp_path):
             end=start + timedelta(days=2),
             matching="close_t",
             mode="position",
-            regime_filter={"states": states},
+            regime_filter={"states": states} if states is not None else None,
         ))
         assert result.error is None
         assert engine.sim_matrix is not None
@@ -279,6 +281,8 @@ def test_regime_filter_matches_raw_five_level_states(tmp_path):
     assert run_with(["strong"]) == [0, 0, 1]
     assert run_with(["strong", "lean_strong"]) == [0, 1, 1]
     assert run_with(["lean_strong"]) == [0, 1, 0]
+    assert run_with(None) == [0, 1, 1]
+    assert run_with([]) == [1, 1, 1]
 
 
 def test_selection_stats_explain_entry_trigger_filtering():

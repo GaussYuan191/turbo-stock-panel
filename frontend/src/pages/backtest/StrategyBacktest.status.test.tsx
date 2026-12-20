@@ -151,6 +151,28 @@ const libraryStrategies = [
   { id: 'archived', name: '归档策略', source: 'ai', library: { group: 'g', group_name: '观察组', archived: true } },
 ] as unknown as StrategyDetail[]
 
+it('选择原策略时使用其市场默认值，切换到无过滤策略时清除默认值', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: libraryStrategies, load_errors: [], legacy_migration: undefined })
+  vi.mocked(api.strategyGet).mockImplementation(async id => ({
+    ...libraryStrategies.find(s => s.id === id), params: [], params_defaults: {}, basic_filter: {}, scoring: {},
+    entry_signals: [], exit_signals: [], asset_types: ['stock'], timeframes: ['1d'],
+    backtest_regime_states: id === 'grouped' ? ['strong', 'lean_strong'] : null,
+  } as StrategyDetail))
+  await renderPage()
+  for (const strategy of libraryStrategies.slice(0, 2)) {
+    const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes(strategy.name))!
+    await act(async () => button.click())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    await act(async () => runButton()!.click())
+    expect(startBacktest).toHaveBeenLastCalledWith(expect.objectContaining({
+      strategy_id: strategy.id,
+      regime_filter: strategy.id === 'grouped' ? { states: ['strong', 'lean_strong'] } : null,
+    }))
+  }
+})
+
 it('回测过滤可从模拟模式下方直接配置', async () => {
   const { api } = await import('@/lib/api')
   vi.mocked(api.dataStatus).mockResolvedValue(busy)
