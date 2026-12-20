@@ -1,6 +1,12 @@
 """均线多头 — MA5>MA10>MA20>MA60 + 短期动量为正"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_ANY,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,6 +25,7 @@ META = {
     "tags": ["均线", "多头"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
         {
             "id": "require_ma_alignment",
@@ -32,18 +39,35 @@ META = {
             "type": "bool",
             "default": True,
         },
+        {"id": "max_change_pct", "label": "当日涨幅上限%", "type": "float", "default": 5.5, "min": 2.0, "max": 10.0, "step": 0.5},
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.45, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"momentum_60d": 0.4, "momentum_20d": 0.3, "turnover_rate": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 46.47,
+        "annual_return_pct": 6.88,
+        "max_drawdown_pct": -32.17,
+        "sharpe": 0.46,
+        "win_rate_pct": 32.93,
+        "n_trades": 826,
+        "active_years": 6,
+        "regime_rank": 30,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_ma_golden_5_20", "signal_ma_golden_20_60"]
 EXIT_SIGNALS = ["signal_ma_dead_5_20", "signal_ma20_breakdown"]
-STOP_LOSS = -0.06
-MAX_HOLD_DAYS = 20
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 25
 
 
 class BullishAlignmentMatrixStrategy:
@@ -64,8 +88,11 @@ class BullishAlignmentMatrixStrategy:
             entry &= (ma5 > ma10) & (ma10 > ma20) & (ma20 > ma60)
         if params.get("require_positive_momentum", True):
             entry &= matrix_feature(market, "momentum_20d") > 0
+        entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         ma_dead = (ma5 < ma20) & (shift(ma5, 1) >= shift(ma20, 1))
-        ma20_breakdown = (market.close < ma20) & (shift(market.close, 1) >= shift(ma20, 1))
+        ma20_breakdown = market.close < ma20 * 0.97
         exit_ = ma_dead | ma20_breakdown
         return make_signal_matrix(
             market.shape,

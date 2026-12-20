@@ -442,7 +442,10 @@ class BacktestEngine:
     def _prepare_panel_features(
         df, feature_plan, instruments, historical_shares, financials, *, attach_extensions=True,
     ):
-        from app.backtest.fundamentals import attach_fundamental_factors
+        from app.backtest.fundamentals import (
+            MARKET_CAP_FUNDAMENTAL_FACTORS,
+            attach_fundamental_factors,
+        )
         from app.indicators.pipeline import (
             compute_indicators,
             compute_limit_signals,
@@ -451,6 +454,17 @@ class BacktestEngine:
 
         fundamental_names = sorted(getattr(feature_plan, "fundamental_columns", ()) or ())
         if fundamental_names:
+            if (
+                set(fundamental_names) & MARKET_CAP_FUNDAMENTAL_FACTORS
+                and "total_shares" not in df.columns
+                and not instruments.is_empty()
+                and {"symbol", "total_shares"}.issubset(instruments.columns)
+            ):
+                df = df.join(
+                    instruments.select(["symbol", "total_shares"]).unique(subset=["symbol"]),
+                    on="symbol",
+                    how="left",
+                )
             df = attach_fundamental_factors(df, financials, fundamental_names)
         matrix_native = feature_plan.execution_backend == "matrix_native"
         if not matrix_native:

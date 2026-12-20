@@ -451,6 +451,23 @@ class FactorBacktestService:
             return panel
 
         fundamental_names = sorted(required & FUNDAMENTAL_FACTOR_NAMES)
+        from app.backtest.fundamentals import MARKET_CAP_FUNDAMENTAL_FACTORS
+
+        if (
+            config.asset_type == "stock"
+            and "total_shares" not in panel.columns
+            and ("total_shares" in required or bool(required & MARKET_CAP_FUNDAMENTAL_FACTORS))
+        ):
+            repo = getattr(self.engine, "repo", None)
+            get_inst = getattr(repo, "get_instruments", None)
+            if callable(get_inst):
+                inst = get_inst()
+                if not inst.is_empty() and {"symbol", "total_shares"}.issubset(inst.columns):
+                    panel = panel.join(
+                        inst.select(["symbol", "total_shares"]).unique(subset=["symbol"]),
+                        on="symbol",
+                        how="left",
+                    )
         if fundamental_names:
             # 点时财务因子: 公告日门控, 无数据标的保持 null (不参与该日截面)。
             panel = attach_fundamental_factors(

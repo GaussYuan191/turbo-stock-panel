@@ -1,6 +1,12 @@
 """量价齐升 — 突破MA20 + 放量 + 收阳"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_ANY,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,6 +25,7 @@ META = {
     "tags": ["量价", "突破"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
         {"id": "require_ma20_breakout", "label": "要求突破MA20", "type": "bool", "default": True},
         {"id": "use_volume_filter", "label": "启用量比过滤", "type": "bool", "default": True},
@@ -32,18 +39,35 @@ META = {
             "step": 0.1,
         },
         {"id": "require_bullish_candle", "label": "要求收阳", "type": "bool", "default": True},
+        {"id": "max_change_pct", "label": "当日涨幅上限%", "type": "float", "default": 5.5, "min": 2.0, "max": 10.0, "step": 0.5},
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.45, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"vol_ratio_5d": 0.4, "change_pct": 0.3, "momentum_20d": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 94.89,
+        "annual_return_pct": 12.34,
+        "max_drawdown_pct": -22.62,
+        "sharpe": 0.79,
+        "win_rate_pct": 40.2,
+        "n_trades": 694,
+        "active_years": 6,
+        "regime_rank": 16,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_ma20_breakout"]
 EXIT_SIGNALS = ["signal_ma20_breakdown"]
-STOP_LOSS = -0.06
-MAX_HOLD_DAYS = 15
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 20
 
 
 class VolumePriceSurgeMatrixStrategy:
@@ -57,7 +81,7 @@ class VolumePriceSurgeMatrixStrategy:
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         ma20 = matrix_feature(market, "ma20")
         breakout = (market.close > ma20) & (shift(market.close, 1) <= shift(ma20, 1))
-        breakdown = (market.close < ma20) & (shift(market.close, 1) >= shift(ma20, 1))
+        breakdown = market.close < ma20 * 0.97
         entry = np.ones(market.shape, dtype=bool)
         if params.get("require_ma20_breakout", True):
             entry &= breakout
@@ -67,6 +91,9 @@ class VolumePriceSurgeMatrixStrategy:
             )
         if params.get("require_bullish_candle", True):
             entry &= market.close > market.open
+        entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

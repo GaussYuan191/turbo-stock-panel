@@ -1,6 +1,12 @@
 """放量创60日新高 — 突破前期高点平台 + 量能确认"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_ANY,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,6 +25,7 @@ META = {
     "tags": ["突破", "新高"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
         {"id": "require_volume", "label": "要求量比配合", "type": "bool", "default": True},
         {
@@ -39,18 +46,35 @@ META = {
             "max": 10.0,
             "step": 0.5,
         },
+        {"id": "max_change_pct", "label": "当日涨幅上限%", "type": "float", "default": 5.5, "min": 2.0, "max": 10.0, "step": 0.5},
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.45, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"momentum_20d": 0.4, "vol_ratio_5d": 0.3, "change_pct": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "牛市进攻",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 64.49,
+        "annual_return_pct": 9.07,
+        "max_drawdown_pct": -37.99,
+        "sharpe": 0.55,
+        "win_rate_pct": 40.09,
+        "n_trades": 656,
+        "active_years": 6,
+        "regime_rank": 6,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_breakout_high_60d"]
 EXIT_SIGNALS = ["signal_break_ma20_lose"]
-STOP_LOSS = -0.07
-MAX_HOLD_DAYS = 20
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 25
 
 
 class BreakoutNewHigh60dMatrixStrategy:
@@ -67,8 +91,11 @@ class BreakoutNewHigh60dMatrixStrategy:
         entry &= matrix_feature(market, "change_pct") >= float(params.get("min_change_pct", 2.0)) / 100.0
         if params.get("require_volume", True):
             entry &= matrix_feature(market, "vol_ratio_5d") >= float(params.get("vol_ratio_min", 1.3))
+        entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         ma20 = matrix_feature(market, "ma20")
-        exit_ = market.close < ma20
+        exit_ = market.close < ma20 * 0.97
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

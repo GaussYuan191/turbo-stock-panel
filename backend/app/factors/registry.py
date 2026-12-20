@@ -28,7 +28,11 @@ Stability = Literal["stable", "experimental", "deprecated"]
 
 _ALL_ASSETS = frozenset({"stock", "etf"})
 _STOCK_ONLY = frozenset({"stock"})
-RAW_CLOSE_FACTORS = frozenset({"pb_latest", "vwap_bias", "log_float_mv"})
+RAW_CLOSE_FACTORS = frozenset({
+    "pb_latest", "vwap_bias", "log_float_mv", "log_total_mv",
+    "pe_ttm", "ep_ttm", "ps_ttm", "pcf_ttm", "cash_yield_ttm",
+    "dividend_yield_ttm",
+})
 
 
 @dataclass(frozen=True)
@@ -85,10 +89,11 @@ def _virtual(fid: str, label: str, group: str, desc: str, deps: frozenset[str], 
     )
 
 
-def _financial(fid: str, label: str, desc: str) -> FactorSpec:
+def _financial(fid: str, label: str, desc: str, **overrides) -> FactorSpec:
     return FactorSpec(
         id=fid, label=label, group="财务", formula_text=desc,
         kind="base", pit=True, pit_source="financial_announce", asset_types=_STOCK_ONLY,
+        **overrides,
     )
 
 
@@ -316,6 +321,78 @@ _CATALOG: tuple[FactorSpec, ...] = (
         "KDJ K值 - D值, 正值代表快线在慢线上方",
         deps=frozenset({"kdj_k", "kdj_d"}),
     ),
+    # --- Vibe-Quant 迁移批次: 11 个量价/低波/换手/规模虚拟因子 + 13 个 PIT 财务估值因子 ---
+    _virtual(
+        "pv_corr_60d", "60日量价背离", "量价",
+        "过去60日 close/前收 与 ln(1 + 成交量/前日成交量) 的相关系数",
+        deps=frozenset({"close", "volume"}), warmup_bars=61,
+    ),
+    _virtual(
+        "turn_corr_20d", "20日价换相关", "流动性",
+        "近20日收盘价与日换手率的相关系数",
+        deps=frozenset({"close", "turnover_rate"}), warmup_bars=20,
+    ),
+    _virtual(
+        "turn_std_raw_20d", "20日换手标准差", "流动性",
+        "近20日换手率总体标准差 (衡量活跃度稳定性, 区别于变异系数 turnover_std_20d)",
+        deps=frozenset({"turnover_rate"}), warmup_bars=20,
+    ),
+    _virtual(
+        "turn_mean_250d", "250日均换手", "流动性",
+        "近250日平均换手率 (长周期冷门股因子)",
+        deps=frozenset({"turnover_rate"}), warmup_bars=250,
+    ),
+    _virtual(
+        "turn_lag_7d", "7日前换手率", "流动性",
+        "往前第7个交易日的换手率",
+        deps=frozenset({"turnover_rate"}), warmup_bars=8,
+    ),
+    _virtual(
+        "vol_60d", "60日波动率", "波动率",
+        "近60日复权日收益率总体标准差",
+        deps=frozenset({"close"}), warmup_bars=61,
+    ),
+    _virtual(
+        "vol_120d", "120日波动率", "波动率",
+        "近120日复权日收益率总体标准差",
+        deps=frozenset({"close"}), warmup_bars=121,
+    ),
+    _virtual(
+        "vol_240d", "240日波动率", "波动率",
+        "近240日复权日收益率总体标准差",
+        deps=frozenset({"close"}), warmup_bars=241,
+    ),
+    _virtual(
+        "range_40d", "40日价格振幅", "价格位置",
+        "近40日最高复权价 / 最低复权价",
+        deps=frozenset({"high", "low"}), warmup_bars=40,
+    ),
+    _virtual(
+        "volume_mean_15d", "15日均成交量", "量价",
+        "近15日平均成交量",
+        deps=frozenset({"volume"}), warmup_bars=15, scale_free=False,
+    ),
+    _virtual(
+        "log_total_mv", "总市值对数", "规模",
+        "ln(原始收盘价 x 总股本), 高值代表大盘股",
+        deps=frozenset({"raw_close", "total_shares"}), scale_free=False,
+        asset_types=_STOCK_ONLY,
+    ),
+    _financial("pe_ttm", "市盈率TTM", "总市值 / 最新已公告TTM归母净利润 (保留负号, >0为盈利)"),
+    _financial("ep_ttm", "盈利收益率EP", "最新已公告TTM归母净利润 / 总市值"),
+    _financial("ps_ttm", "市销率TTM", "总市值 / 最新已公告TTM营业收入 (仅营收>0)"),
+    _financial("pcf_ttm", "市现率TTM", "总市值 / 最新已公告TTM经营现金流净额"),
+    _financial("cash_yield_ttm", "现金收益率", "最新已公告TTM经营现金流净额 / 总市值"),
+    _financial("ocf_margin_ttm", "经营现金流营收比", "最新已公告TTM经营现金流净额 / TTM营业收入"),
+    _financial("roa_ttm", "总资产收益率ROA", "最新已公告TTM归母净利润 / 总资产"),
+    _financial("ocf_assets_ttm", "资产现金回报率", "最新已公告TTM经营现金流净额 / 总资产"),
+    _financial("q_sales_yoy", "单季营收同比", "最新已公告单季营业收入同比(%)"),
+    _financial("q_profit_yoy", "单季净利同比", "最新已公告单季归母净利润同比(%)"),
+    _financial("sales_growth_242d", "营收242日变化率", "(TTM营收 - 242日前TTM营收) / abs(历史值) x 100", warmup_bars=243),
+    _financial("profit_growth_242d", "净利242日变化率", "(TTM归母净利 - 242日前TTM归母净利) / abs(历史值) x 100", warmup_bars=243),
+    _financial("ocf_growth_242d", "现金流242日变化率", "(TTM经营现金流 - 242日前TTM经营现金流) / abs(历史值) x 100", warmup_bars=243),
+    _financial("dividend_yield_ttm", "股息率TTM(%)", "近4个报告期累计已实施每股现金分红 / 未复权收盘价 x 100"),
+    _financial("dividend_years_3y", "近3年分红年数", "最近3个财年中已实施现金分红的年份数 (0~3)"),
 )
 
 _REGISTRY: dict[str, FactorSpec] = {spec.id: spec for spec in _CATALOG}

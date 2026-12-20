@@ -1,6 +1,12 @@
 """连板接力 — 近2日涨停且今日涨幅 > 5%, 连板股追踪"""
 
 import numpy as np
+from _tech_helpers import (
+    ACTIVE_SCORING,
+    ACTIVE_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_STOCK,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import MarketDataMatrix, SignalMatrix, make_signal_matrix, matrix_feature
 
@@ -11,6 +17,7 @@ META = {
     "tags": ["涨停", "连板", "接力"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_STOCK,
     "params": [
         {"id": "use_change_filter", "label": "启用涨幅过滤", "type": "bool", "default": True},
         {
@@ -32,38 +39,59 @@ META = {
             "max": 10,
             "step": 1,
         },
+        {"id": "max_boards", "label": "最多连板", "type": "int", "default": 3, "min": 1, "max": 15, "step": 1},
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.75, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"consecutive_limit_ups": 0.4, "change_pct": 0.3, "amount": 0.3},
+    "scoring": ACTIVE_SCORING,
+    "scoring_directions": ACTIVE_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 50,
+    "regime_label": "熊市防守",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 2.01,
+        "annual_return_pct": 0.35,
+        "max_drawdown_pct": -30.34,
+        "sharpe": 0.09,
+        "win_rate_pct": 38.67,
+        "n_trades": 450,
+        "active_years": 6,
+        "regime_rank": 5,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_limit_up"]
 EXIT_SIGNALS = []
-STOP_LOSS = -0.05
-MAX_HOLD_DAYS = 5
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 10
 
 
 class LimitUpMomentumMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"close", "consecutive_limit_ups"})
+        return frozenset({"open", "high", "low", "close", "consecutive_limit_ups"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
         return 60
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        entry = np.ones(market.shape, dtype=bool)
+        # 排除不可买一字板
+        entry = ~((market.open == market.high) & (market.high == market.low))
         if params.get("use_change_filter", True):
             entry &= (
                 matrix_feature(market, "change_pct") > float(params.get("min_change", 5.0)) / 100.0
             )
         if params.get("use_boards_filter", True):
-            entry &= matrix_feature(market, "consecutive_limit_ups") >= int(
-                params.get("min_boards", 1)
+            boards = matrix_feature(market, "consecutive_limit_ups")
+            entry &= (boards >= int(params.get("min_boards", 1))) & (
+                boards <= int(params.get("max_boards", 3))
             )
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.75))
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

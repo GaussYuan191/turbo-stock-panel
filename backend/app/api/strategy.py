@@ -204,6 +204,8 @@ def _strategy_detail(
         "name": name or s.meta.get("name", ""),
         "description": description or s.meta.get("description", ""),
         "tags": s.meta.get("tags", []),
+        "regime_label": s.meta.get("regime_label"),
+        "validation_summary": s.meta.get("validation_summary"),
         "source": s.source,
         "research_only": s.meta.get("research_only", False),
         "execution_backend": s.execution_backend,

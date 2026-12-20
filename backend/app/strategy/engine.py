@@ -1131,6 +1131,7 @@ class StrategyEngine:
             snapshot,
             context.history,
             scoring,
+            data_dir=self._user_data_dir(),
         )
 
         signal_df = current if current is not None else history
@@ -1492,6 +1493,10 @@ class StrategyEngine:
         if not matrix_strats or history is None or history.is_empty():
             return None
 
+        from app.backtest.fundamentals import (
+            FUNDAMENTAL_FACTOR_NAMES,
+            attach_matrix_fundamental_fields,
+        )
         from app.backtest.matrix import build_market_data_matrix
 
         field_columns: set[str] = set()
@@ -1503,6 +1508,8 @@ class StrategyEngine:
                     params_map.get(sid),
                 )
             )
+        fund_fields = field_columns & FUNDAMENTAL_FACTOR_NAMES
+        matrix_field_columns = field_columns - FUNDAMENTAL_FACTOR_NAMES
 
         # 纯函数缓存: 矩阵只由 (history 窗口, 字段并集) 决定且数组只读, 同指纹
         # 直接复用。指纹含 enriched generation (数据换代自动失效) + 窗口范围
@@ -1532,7 +1539,11 @@ class StrategyEngine:
                 return cached_matrix
 
         matrix_t0 = time.perf_counter()
-        matrix = build_market_data_matrix(history, field_columns=field_columns)
+        matrix = build_market_data_matrix(history, field_columns=matrix_field_columns)
+        if fund_fields:
+            matrix = attach_matrix_fundamental_fields(
+                matrix, self._user_data_dir(), sorted(fund_fields)
+            )
         logger.info(
             "run_all: shared matrix built in %.0fms (fields=%d)",
             (time.perf_counter() - matrix_t0) * 1000,
@@ -1547,11 +1558,19 @@ class StrategyEngine:
 
     @staticmethod
     def _matrix_history_bars(strategy: StrategyDef, params: dict) -> int:
+        from app.backtest.fundamentals import GROWTH_242D_FUNDAMENTAL_FACTORS
         from app.factors.registry import factor_warmup_bars
 
         required = int(strategy.matrix_strategy.required_warmup_bars(params)) + 1
+        strategy_fields = set(strategy.matrix_strategy.required_fields())
         fields = getattr(strategy.matrix_strategy, "required_fields_for_params", None)
-        return max(required, factor_warmup_bars(fields(params))) if callable(fields) else required
+        if callable(fields):
+            param_fields = set(fields(params))
+            required = max(required, factor_warmup_bars(param_fields))
+            strategy_fields.update(param_fields)
+        if strategy_fields & GROWTH_242D_FUNDAMENTAL_FACTORS:
+            required = max(required, 243)
+        return required
 
     @staticmethod
     def _matrix_field_columns(
@@ -1593,6 +1612,13 @@ class StrategyEngine:
         order_by = strategy.meta.get("order_by")
         if order_by and order_by != "score":
             fields.add(str(order_by))
+        from app.backtest.fundamentals import MARKET_CAP_FUNDAMENTAL_FACTORS
+        from app.factors.registry import RAW_CLOSE_FACTORS
+
+        if fields & MARKET_CAP_FUNDAMENTAL_FACTORS or "log_total_mv" in fields:
+            fields.update({"total_shares", "raw_close"})
+        if fields & RAW_CLOSE_FACTORS:
+            fields.add("raw_close")
         return fields
 
     def _run_matrix_strategy(
@@ -1620,10 +1646,21 @@ class StrategyEngine:
                 raise ValueError(f"matrix strategy {strategy_id} requires history data")
             if source_panel is None or source_panel.is_empty():
                 return StrategyResult(as_of=as_of, strategy_id=strategy_id)
+            from app.backtest.fundamentals import (
+                FUNDAMENTAL_FACTOR_NAMES,
+                attach_matrix_fundamental_fields,
+            )
+
+            field_columns = self._matrix_field_columns(strategy, overrides, params)
+            fund_fields = field_columns & FUNDAMENTAL_FACTOR_NAMES
             market = build_market_data_matrix(
                 source_panel,
-                field_columns=self._matrix_field_columns(strategy, overrides, params),
+                field_columns=field_columns - FUNDAMENTAL_FACTOR_NAMES,
             )
+            if fund_fields:
+                market = attach_matrix_fundamental_fields(
+                    market, self._user_data_dir(), sorted(fund_fields)
+                )
 
         if source_panel is None or source_panel.is_empty():
             source_panel = context.current
@@ -2108,10 +2145,25 @@ class StrategyEngine:
         current: pl.DataFrame | None,
         history: pl.DataFrame | None,
         scoring: Mapping[str, Any],
+        *,
+        data_dir: Path | None = None,
     ) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
         names = [str(name) for name, weight in scoring.items() if weight]
         if not names:
             return current, history
+        from app.backtest.fundamentals import (
+            FUNDAMENTAL_FACTOR_NAMES,
+            attach_fundamental_factors,
+            load_fundamental_snapshot,
+        )
+
+        fund_names = [name for name in names if name in FUNDAMENTAL_FACTOR_NAMES]
+        snapshot = load_fundamental_snapshot(data_dir) if (fund_names and data_dir is not None) else None
+        if fund_names:
+            if history is not None and not history.is_empty():
+                history = attach_fundamental_factors(history, snapshot, fund_names)
+            if current is not None and not current.is_empty():
+                current = attach_fundamental_factors(current, snapshot, fund_names)
         if history is None or history.is_empty():
             return (
                 materialize_scoring_columns(current, names) if current is not None else None,

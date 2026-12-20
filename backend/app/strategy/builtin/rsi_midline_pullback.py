@@ -1,6 +1,12 @@
 """RSI 中轴回踩 — 强趋势中 RSI 回落至 50 中轴附近而不破, 低吸点"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_ANY,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,6 +25,7 @@ META = {
     "tags": ["RSI", "趋势", "低吸"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
         {
             "id": "rsi_period",
@@ -47,18 +54,34 @@ META = {
             "max": 70.0,
             "step": 1.0,
         },
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.40, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"momentum_20d": 0.4, "vol_ratio_5d": 0.3, "rsi_14": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 41.0,
+        "annual_return_pct": 6.18,
+        "max_drawdown_pct": -30.71,
+        "sharpe": 0.42,
+        "win_rate_pct": 38.45,
+        "n_trades": 814,
+        "active_years": 6,
+        "regime_rank": 32,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_rsi_midline_pullback"]
 EXIT_SIGNALS = ["signal_rsi_midline_fail"]
-STOP_LOSS = -0.06
-MAX_HOLD_DAYS = 15
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 20
 
 
 class RSIMidlinePullbackMatrixStrategy:
@@ -82,8 +105,10 @@ class RSIMidlinePullbackMatrixStrategy:
         for k in range(2, 6):
             was_strong |= shift(rsi, k) > hi + 5
         entry &= was_strong
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.40))
 
-        exit_ = market.close < matrix_feature(market, "ma20")
+        exit_ = (market.close < matrix_feature(market, "ma20") * 0.96) | (rsi < 35.0)
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

@@ -1,0 +1,86 @@
+"""共享技术策略因果辅助模块 (供 builtin/*.py 复用)。
+
+只依赖受控白名单模块 (__future__ / numpy / app.backtest.matrix),
+并通过 AST 安全校验。所有计算严格逐交易日因果执行, 无未来函数。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from app.backtest.matrix import MarketDataMatrix, matrix_feature
+
+TECH_BASIC_FILTER_STOCK: dict = {
+    "price_min": 2,
+    "price_max": 150,
+    "exclude_st": True,
+    "exclude_new_days": 60,
+    "boards": ["沪主板", "深主板", "创业板", "科创板"],
+}
+
+# 适用于 ["stock", "etf"] 通用技术策略: 省略 boards 过滤, 避免误伤 ETF 选股与回测
+TECH_BASIC_FILTER_ANY: dict = {
+    "price_min": 1,
+    "price_max": 200,
+    "exclude_st": True,
+    "exclude_new_days": 60,
+}
+
+SWING_SCORING: dict[str, float] = {
+    "log_float_mv": 0.40,
+    "turnover_rate": 0.25,
+    "annual_vol_20d": 0.20,
+    "distance_from_low_60d": 0.15,
+}
+SWING_SCORING_DIRECTIONS: dict[str, str] = {
+    "log_float_mv": "low",
+    "turnover_rate": "low",
+    "annual_vol_20d": "low",
+    "distance_from_low_60d": "low",
+}
+
+REVERSAL_SCORING: dict[str, float] = {
+    "log_float_mv": 0.40,
+    "turnover_rate": 0.30,
+    "annual_vol_20d": 0.30,
+}
+REVERSAL_SCORING_DIRECTIONS: dict[str, str] = {
+    "log_float_mv": "low",
+    "turnover_rate": "low",
+    "annual_vol_20d": "low",
+}
+
+ACTIVE_SCORING: dict[str, float] = {
+    "log_float_mv": 0.45,
+    "distance_from_low_60d": 0.30,
+    "annual_vol_20d": 0.25,
+}
+ACTIVE_SCORING_DIRECTIONS: dict[str, str] = {
+    "log_float_mv": "low",
+    "distance_from_low_60d": "low",
+    "annual_vol_20d": "low",
+}
+
+
+def market_breadth_above_ma(
+    market: MarketDataMatrix,
+    ma_period: int = 20,
+    min_stocks: int = 20,
+) -> np.ndarray:
+    """计算逐交易日站上 MA 的有效股票占比 (T, 1), 严格当日因果。
+
+    当标的总数或当日有效样本不足 min_stocks 时返回 1.0,
+    确保 ETF 池、小自选股池及单元测试夹具不被误过滤。
+    """
+    n_time, n_assets = market.shape
+    if n_assets < min_stocks or n_time == 0:
+        return np.ones((n_time, 1), dtype=np.float64)
+    close = np.asarray(market.close, dtype=np.float64)
+    ma = np.asarray(matrix_feature(market, f"ma{int(ma_period)}"), dtype=np.float64)
+    valid = np.isfinite(close) & (close > 0.0) & np.isfinite(ma) & (ma > 0.0)
+    above = valid & (close > ma)
+    valid_cnt = np.sum(valid, axis=1, keepdims=True)
+    above_cnt = np.sum(above, axis=1, keepdims=True)
+    out = np.ones((n_time, 1), dtype=np.float64)
+    enough = valid_cnt >= min_stocks
+    np.divide(above_cnt, valid_cnt, out=out, where=enough)
+    return out

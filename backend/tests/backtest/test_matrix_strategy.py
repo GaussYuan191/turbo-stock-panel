@@ -104,9 +104,11 @@ def test_research_factor_catalog_matches_matrix_features():
                 "high": close + 0.35 + asset_id * 0.03,
                 "low": close - 0.3,
                 "close": close,
+                "raw_close": close,
                 "volume": volume,
                 "amount": volume * close,
                 "turnover_rate": 1.0 + asset_id * 0.2 + (offset % 7) * 0.05,
+                "total_shares": 1e9,
                 "consecutive_limit_ups": (
                     (offset % 17) + 1 if (asset_id == 0 and offset % 17 == 0)
                     else (2 if (asset_id == 1 and offset % 23 == 0) else 0)
@@ -130,7 +132,7 @@ def test_research_factor_catalog_matches_matrix_features():
         ])
     market = build_market_data_matrix(
         panel,
-        field_columns={"amount", "turnover_rate", "consecutive_limit_ups"},
+        field_columns={"raw_close", "total_shares", "amount", "turnover_rate", "consecutive_limit_ups"},
     )
     market = attach_matrix_fundamental_fields(market, None, fundamental_names)
 

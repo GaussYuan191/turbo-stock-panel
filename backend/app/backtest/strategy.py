@@ -30,7 +30,11 @@ from app.backtest.engine import (
     history_load_start,
 )
 from app.backtest.entry_inputs import EntryFilters, EntryInputData
-from app.backtest.fundamentals import FUNDAMENTAL_FACTOR_NAMES
+from app.backtest.fundamentals import (
+    FUNDAMENTAL_FACTOR_NAMES,
+    GROWTH_242D_FUNDAMENTAL_FACTORS,
+    MARKET_CAP_FUNDAMENTAL_FACTORS,
+)
 from app.backtest.matrix import (
     MarketDataMatrix,
     MatrixCacheProfile,
@@ -353,6 +357,8 @@ class StrategyDependencyResolver:
         # 叠加条件字段并入矩阵列: 基础指标列来自 enriched 分区; ext_* 时序数值列
         # 由引擎在矩阵加载后按 (日期, 标的) 对齐注入, 供入场掩码按 (时间, 标的) 评估。
         overlay_fields = _overlay_numeric_fields(overrides)
+        if required_features & MARKET_CAP_FUNDAMENTAL_FACTORS or "log_total_mv" in required_features:
+            required_features.update({"total_shares", "raw_close"})
 
         base_columns = _resolve_base_columns(required_features | set(_EXECUTION_COLUMNS))
         base_columns = frozenset(set(base_columns) | set(_LIMIT_BASE_COLUMNS))
@@ -363,12 +369,15 @@ class StrategyDependencyResolver:
             int(strategy.matrix_strategy.required_warmup_bars(params)),
             scoring_warmup_bars(scoring),
             scoring_warmup_bars(parameter_scoring),
+            243 if (required_features & GROWTH_242D_FUNDAMENTAL_FACTORS) else 0,
         )
         ext_columns = {field for field in required_features if field.startswith("ext_")}
         matrix_columns = set(base_columns) | set(instrument_columns) | overlay_fields | ext_columns | {
             "signal_limit_up",
             "signal_limit_down",
         }
+        if "price_limit_pct" in required_features:
+            matrix_columns.add("price_limit_pct")
         return ResolvedFeaturePlan(
             base_columns=base_columns,
             intermediate_columns=frozenset(),

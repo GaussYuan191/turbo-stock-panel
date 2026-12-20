@@ -1,6 +1,12 @@
 """涨停基因活跃股 — 近期多次涨停的活跃标的池 (股性筛选, 非追板)"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_STOCK,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -16,6 +22,7 @@ META = {
     "tags": ["涨停", "活跃", "股性"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_STOCK,
     "params": [
         {
             "id": "min_limit_count",
@@ -44,17 +51,33 @@ META = {
             "max": 15.0,
             "step": 0.5,
         },
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.40, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"momentum_20d": 0.4, "turnover_rate": 0.3, "vol_ratio_5d": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 296.6,
+        "annual_return_pct": 27.16,
+        "max_drawdown_pct": -24.71,
+        "sharpe": 1.2,
+        "win_rate_pct": 50.0,
+        "n_trades": 778,
+        "active_years": 6,
+        "regime_rank": 4,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_active_limit_gene"]
 EXIT_SIGNALS = ["signal_active_gene_cool"]
-STOP_LOSS = -0.08
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
 MAX_HOLD_DAYS = 25
 
 
@@ -71,6 +94,8 @@ class ActiveLimitGeneMatrixStrategy:
         # 当日未涨停 (休整日而非情绪顶点) 且量能收敛
         entry &= matrix_feature(market, "change_pct") < float(params.get("max_change_pct", 7.0)) / 100.0
         entry &= matrix_feature(market, "vol_ratio_5d") <= float(params.get("vol_ratio_max", 1.2))
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.40))
 
         # 出场: 股性冷却 (60日涨停计数回落到阈值下)
         exit_ = matrix_feature(market, "limit_up_count_60d") < int(params.get("min_limit_count", 3)) - 1

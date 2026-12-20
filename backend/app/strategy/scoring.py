@@ -245,6 +245,35 @@ def scoring_value_expr(columns: Collection[str], name: str) -> pl.Expr | None:
         ).over("symbol")
     if name == "kdj_kd_diff":
         return pl.col("kdj_k") - pl.col("kdj_d")
+    # ── Vibe-Quant 迁移批次: 11 个虚拟量价/低波/换手/规模因子 ──
+    if name == "pv_corr_60d":
+        prev_close = pl.col("close").shift(1)
+        prev_vol = pl.col("volume").shift(1)
+        price_step = pl.when(prev_close > 0).then(pl.col("close") / prev_close).otherwise(None)
+        vol_step = pl.when(prev_vol > 0).then((1.0 + pl.col("volume") / prev_vol).log()).otherwise(None)
+        return _rolling_corr_expr(price_step, vol_step, price_step * vol_step, 60).over("symbol")
+    if name == "turn_corr_20d":
+        price = pl.col("close")
+        turn = pl.col("turnover_rate")
+        return _rolling_corr_expr(price, turn, price * turn, 20).over("symbol")
+    if name == "turn_std_raw_20d":
+        return pl.col("turnover_rate").rolling_std(20, min_samples=20, ddof=0).over("symbol")
+    if name == "turn_mean_250d":
+        return pl.col("turnover_rate").rolling_mean(250, min_samples=250).over("symbol")
+    if name == "turn_lag_7d":
+        return pl.col("turnover_rate").shift(7).over("symbol")
+    if name in {"vol_60d", "vol_120d", "vol_240d"}:
+        window = int(name.removeprefix("vol_").removesuffix("d"))
+        return _daily_change_expr().rolling_std(window, min_samples=window, ddof=0).over("symbol")
+    if name == "range_40d":
+        high = pl.col("high").rolling_max(40, min_samples=40)
+        low = pl.col("low").rolling_min(40, min_samples=40)
+        return _ratio(high, low).over("symbol")
+    if name == "volume_mean_15d":
+        return pl.col("volume").rolling_mean(15, min_samples=15).over("symbol")
+    if name == "log_total_mv":
+        mcap = pl.col("raw_close") * pl.col("total_shares")
+        return pl.when(mcap > 0).then(mcap.log()).otherwise(None)
     return None
 
 

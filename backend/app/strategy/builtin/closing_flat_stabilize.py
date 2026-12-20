@@ -51,6 +51,18 @@ META = {
     "descending": True,
     "limit": 50,
     "research_only": False,
+    "regime_label": "熊市防守",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": -75.21,
+        "annual_return_pct": -21.59,
+        "max_drawdown_pct": -76.2,
+        "sharpe": -2.11,
+        "win_rate_pct": 43.56,
+        "n_trades": 3407,
+        "active_years": 6,
+        "regime_rank": 6,
+    },
 }
 
 EXECUTION_BACKEND = "python_history_legacy"

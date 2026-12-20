@@ -16,7 +16,7 @@ from app.strategy.scoring import effective_scoring_directions
 STRATEGY_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy"
 BUILTIN_DIR = STRATEGY_DIR / "builtin"
 RESEARCH_DIR = STRATEGY_DIR / "research"
-EXPECTED_BUILTIN_COUNT = 29
+EXPECTED_BUILTIN_COUNT = 55
 
 
 def _build_engine() -> StrategyEngine:
@@ -161,3 +161,31 @@ def test_worker_strategy_dirs_includes_builtin_and_composite(tmp_path):
     dir_names = [d.name for d in dirs]
     assert dir_names[0] == "builtin"
     assert "composite" in dir_names
+
+
+def test_all_builtin_strategies_declare_stop_loss_and_take_profit():
+    engine = _build_engine()
+    public = [s for s in engine.list_strategies() if s["source"] == "builtin"]
+    assert len(public) == EXPECTED_BUILTIN_COUNT
+    for meta in public:
+        s = engine.get(meta["id"])
+        assert s.stop_loss is not None and s.stop_loss < 0, f"{meta['id']} missing negative STOP_LOSS"
+        assert s.take_profit is not None and s.take_profit > 0, f"{meta['id']} missing positive TAKE_PROFIT"
+
+
+def test_near_limit_up_dependency_plan_includes_price_limit_pct():
+    from app.backtest.strategy import StrategyDependencyResolver
+
+    engine = _build_engine()
+    strategy = engine.get("near_limit_up")
+    params = engine.resolve_params(strategy)
+    plan = StrategyDependencyResolver().resolve(
+        strategy,
+        params=params,
+        basic_filter=strategy.basic_filter,
+        entry_signals=[],
+        exit_signals=list(strategy.exit_signals),
+        overrides={},
+        asset_type="stock",
+    )
+    assert "price_limit_pct" in plan.matrix_columns

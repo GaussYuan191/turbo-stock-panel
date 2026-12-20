@@ -1,6 +1,12 @@
 """平台缩量整理突破 — 窄幅横盘蓄势后放量突破平台上沿"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_STOCK,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,6 +25,7 @@ META = {
     "tags": ["形态", "平台", "突破"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_STOCK,
     "params": [
         {
             "id": "platform_days",
@@ -47,18 +54,35 @@ META = {
             "max": 5.0,
             "step": 0.1,
         },
+        {"id": "max_change_pct", "label": "当日涨幅上限%", "type": "float", "default": 5.5, "min": 2.0, "max": 10.0, "step": 0.5},
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.45, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"vol_ratio_5d": 0.4, "momentum_20d": 0.3, "change_pct": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 127.66,
+        "annual_return_pct": 15.43,
+        "max_drawdown_pct": -25.96,
+        "sharpe": 1.02,
+        "win_rate_pct": 47.59,
+        "n_trades": 622,
+        "active_years": 6,
+        "regime_rank": 12,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_platform_breakout"]
 EXIT_SIGNALS = ["signal_platform_fail_ma20"]
-STOP_LOSS = -0.06
-MAX_HOLD_DAYS = 15
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 20
 
 
 class PlatformConsolidationBreakoutMatrixStrategy:
@@ -80,11 +104,16 @@ class PlatformConsolidationBreakoutMatrixStrategy:
         range_pct = (prior_high - prior_low) / market.close * 100.0
 
         # 平台成立 + 今日放量突破平台上沿
+        ma20 = matrix_feature(market, "ma20")
         entry = range_pct <= float(params.get("range_pct_max", 8.0))
         entry &= market.close > prior_high
+        entry &= market.close > ma20
         entry &= matrix_feature(market, "vol_ratio_5d") >= float(params.get("vol_ratio_min", 1.5))
+        entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
 
-        exit_ = market.close < matrix_feature(market, "ma20")
+        exit_ = market.close < ma20 * 0.97
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

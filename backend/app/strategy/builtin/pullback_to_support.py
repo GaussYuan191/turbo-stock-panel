@@ -1,6 +1,12 @@
 """缩量回踩 — 回踩MA20附近 + 缩量 + 中期趋势向上"""
 
 import numpy as np
+from _tech_helpers import (
+    SWING_SCORING,
+    SWING_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_ANY,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,6 +25,7 @@ META = {
     "tags": ["回踩", "支撑"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
         {"id": "use_ma20_proximity", "label": "启用MA20附近过滤", "type": "bool", "default": True},
         {
@@ -52,17 +59,33 @@ META = {
             "type": "bool",
             "default": True,
         },
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.40, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"momentum_60d": 0.4, "momentum_20d": 0.3, "turnover_rate": 0.3},
+    "scoring": SWING_SCORING,
+    "scoring_directions": SWING_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 100,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 52.8,
+        "annual_return_pct": 7.67,
+        "max_drawdown_pct": -28.39,
+        "sharpe": 0.51,
+        "win_rate_pct": 38.39,
+        "n_trades": 797,
+        "active_years": 6,
+        "regime_rank": 27,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_ma_golden_5_20"]
 EXIT_SIGNALS = ["signal_ma20_breakdown"]
-STOP_LOSS = -0.05
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
 MAX_HOLD_DAYS = 20
 
 
@@ -90,7 +113,9 @@ class PullbackToSupportMatrixStrategy:
             entry &= market.close > matrix_feature(market, "ma60")
         if params.get("require_positive_momentum", True):
             entry &= matrix_feature(market, "momentum_20d") > 0
-        exit_ = (market.close < ma20) & (shift(market.close, 1) >= shift(ma20, 1))
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.40))
+        exit_ = market.close < ma20 * 0.96
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

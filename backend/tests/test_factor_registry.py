@@ -99,6 +99,33 @@ GOLDEN_COLUMNS: list[dict] = [
     {"id": "position_240d", "label": "一年价格位置", "group": "价格位置", "desc": "收盘价在近240个交易日最低价到最高价之间的位置 (0~1)"},
     {"id": "distance_to_high_240d", "label": "距一年高点", "group": "价格位置", "desc": "收盘价 / 240日最高收盘价 - 1, 接近0代表贴近一年新高"},
     {"id": "kdj_kd_diff", "label": "KDJ K-D差", "group": "趋势", "desc": "KDJ K值 - D值, 正值代表快线在慢线上方"},
+    # --- Vibe-Quant 迁移批次: 11 个虚拟因子 + 13 个 PIT 财务估值因子 ---
+    {"id": "pv_corr_60d", "label": "60日量价背离", "group": "量价", "desc": "过去60日 close/前收 与 ln(1 + 成交量/前日成交量) 的相关系数"},
+    {"id": "turn_corr_20d", "label": "20日价换相关", "group": "流动性", "desc": "近20日收盘价与日换手率的相关系数"},
+    {"id": "turn_std_raw_20d", "label": "20日换手标准差", "group": "流动性", "desc": "近20日换手率总体标准差 (衡量活跃度稳定性, 区别于变异系数 turnover_std_20d)"},
+    {"id": "turn_mean_250d", "label": "250日均换手", "group": "流动性", "desc": "近250日平均换手率 (长周期冷门股因子)"},
+    {"id": "turn_lag_7d", "label": "7日前换手率", "group": "流动性", "desc": "往前第7个交易日的换手率"},
+    {"id": "vol_60d", "label": "60日波动率", "group": "波动率", "desc": "近60日复权日收益率总体标准差"},
+    {"id": "vol_120d", "label": "120日波动率", "group": "波动率", "desc": "近120日复权日收益率总体标准差"},
+    {"id": "vol_240d", "label": "240日波动率", "group": "波动率", "desc": "近240日复权日收益率总体标准差"},
+    {"id": "range_40d", "label": "40日价格振幅", "group": "价格位置", "desc": "近40日最高复权价 / 最低复权价"},
+    {"id": "volume_mean_15d", "label": "15日均成交量", "group": "量价", "desc": "近15日平均成交量"},
+    {"id": "log_total_mv", "label": "总市值对数", "group": "规模", "desc": "ln(原始收盘价 x 总股本), 高值代表大盘股"},
+    {"id": "pe_ttm", "label": "市盈率TTM", "group": "财务", "desc": "总市值 / 最新已公告TTM归母净利润 (保留负号, >0为盈利)"},
+    {"id": "ep_ttm", "label": "盈利收益率EP", "group": "财务", "desc": "最新已公告TTM归母净利润 / 总市值"},
+    {"id": "ps_ttm", "label": "市销率TTM", "group": "财务", "desc": "总市值 / 最新已公告TTM营业收入 (仅营收>0)"},
+    {"id": "pcf_ttm", "label": "市现率TTM", "group": "财务", "desc": "总市值 / 最新已公告TTM经营现金流净额"},
+    {"id": "cash_yield_ttm", "label": "现金收益率", "group": "财务", "desc": "最新已公告TTM经营现金流净额 / 总市值"},
+    {"id": "ocf_margin_ttm", "label": "经营现金流营收比", "group": "财务", "desc": "最新已公告TTM经营现金流净额 / TTM营业收入"},
+    {"id": "roa_ttm", "label": "总资产收益率ROA", "group": "财务", "desc": "最新已公告TTM归母净利润 / 总资产"},
+    {"id": "ocf_assets_ttm", "label": "资产现金回报率", "group": "财务", "desc": "最新已公告TTM经营现金流净额 / 总资产"},
+    {"id": "q_sales_yoy", "label": "单季营收同比", "group": "财务", "desc": "最新已公告单季营业收入同比(%)"},
+    {"id": "q_profit_yoy", "label": "单季净利同比", "group": "财务", "desc": "最新已公告单季归母净利润同比(%)"},
+    {"id": "sales_growth_242d", "label": "营收242日变化率", "group": "财务", "desc": "(TTM营收 - 242日前TTM营收) / abs(历史值) x 100"},
+    {"id": "profit_growth_242d", "label": "净利242日变化率", "group": "财务", "desc": "(TTM归母净利 - 242日前TTM归母净利) / abs(历史值) x 100"},
+    {"id": "ocf_growth_242d", "label": "现金流242日变化率", "group": "财务", "desc": "(TTM经营现金流 - 242日前TTM经营现金流) / abs(历史值) x 100"},
+    {"id": "dividend_yield_ttm", "label": "股息率TTM(%)", "group": "财务", "desc": "近4个报告期累计已实施每股现金分红 / 未复权收盘价 x 100"},
+    {"id": "dividend_years_3y", "label": "近3年分红年数", "group": "财务", "desc": "最近3个财年中已实施现金分红的年份数 (0~3)"},
 ]
 
 GOLDEN_VIRTUAL_DEPS: dict[str, frozenset[str]] = {
@@ -153,6 +180,18 @@ GOLDEN_VIRTUAL_DEPS: dict[str, frozenset[str]] = {
     "position_240d": frozenset({"close"}),
     "distance_to_high_240d": frozenset({"close"}),
     "kdj_kd_diff": frozenset({"kdj_k", "kdj_d"}),
+    # --- Vibe-Quant 迁移批次 ---
+    "pv_corr_60d": frozenset({"close", "volume"}),
+    "turn_corr_20d": frozenset({"close", "turnover_rate"}),
+    "turn_std_raw_20d": frozenset({"turnover_rate"}),
+    "turn_mean_250d": frozenset({"turnover_rate"}),
+    "turn_lag_7d": frozenset({"turnover_rate"}),
+    "vol_60d": frozenset({"close"}),
+    "vol_120d": frozenset({"close"}),
+    "vol_240d": frozenset({"close"}),
+    "range_40d": frozenset({"high", "low"}),
+    "volume_mean_15d": frozenset({"volume"}),
+    "log_total_mv": frozenset({"raw_close", "total_shares"}),
 }
 
 GOLDEN_WARMUP: dict[str, int] = {
@@ -182,6 +221,17 @@ GOLDEN_WARMUP: dict[str, int] = {
     "turnover_std_20d": 21,
     "position_240d": 241,
     "distance_to_high_240d": 241,
+    # --- Vibe-Quant 迁移批次 ---
+    "pv_corr_60d": 61,
+    "turn_corr_20d": 20,
+    "turn_std_raw_20d": 20,
+    "turn_mean_250d": 250,
+    "turn_lag_7d": 8,
+    "vol_60d": 61,
+    "vol_120d": 121,
+    "vol_240d": 241,
+    "range_40d": 40,
+    "volume_mean_15d": 15,
 }
 
 @pytest.fixture(autouse=True)
@@ -230,12 +280,12 @@ def test_scoring_warmup_snapshot() -> None:
 
 def test_catalog_counts_and_kinds() -> None:
     specs = all_factors()
-    assert len(specs) == 77
-    assert len({spec.id for spec in specs}) == 77  # id 唯一
+    assert len(specs) == 103
+    assert len({spec.id for spec in specs}) == 103  # id 唯一
     virtual = [spec for spec in specs if spec.kind == "virtual"]
-    assert len(virtual) == 52  # ma/ema 10 + 原有 26 + 扩充批次 16
+    assert len(virtual) == 63  # ma/ema 10 + 原有 26 + 扩充批次 16 + VQ批次 11
     financial = [spec for spec in specs if spec.pit]
-    assert len(financial) == 7
+    assert len(financial) == 22
     assert all(spec.pit_source == "financial_announce" for spec in financial)
     assert all(spec.asset_types == frozenset({"stock"}) for spec in financial)
 
@@ -261,8 +311,8 @@ def test_get_factor_and_dependencies() -> None:
 def test_asset_type_filter() -> None:
     stock = all_factors(asset_type="stock")
     etf = all_factors(asset_type="etf")
-    assert len(stock) == 77
-    assert len(etf) == 70  # 财务 7 项仅股票
+    assert len(stock) == 103
+    assert len(etf) == 80  # 财务 22 项 + log_total_mv 仅股票
 
 
 def test_register_factor_rejects_duplicate() -> None:
@@ -309,7 +359,7 @@ def test_factors_api_contract() -> None:
     assert response.status_code == 200
     payload = response.json()
     factors = payload["factors"]
-    assert len(factors) == 77
+    assert len(factors) == 103
     first = factors[0]
     assert first["id"] == "momentum_5d"
     assert first["kind"] == "base"
@@ -329,7 +379,7 @@ def test_factors_api_contract() -> None:
 def test_factors_api_asset_filter_and_validation() -> None:
     client = _client()
     etf = client.get("/api/factors", params={"asset_type": "etf"}).json()["factors"]
-    assert len(etf) == 70
+    assert len(etf) == 80
     assert all("stock" in item["asset_types"] for item in etf)
     # 非法资产类型 → 422 (fail-closed, 不静默回退全量)
     assert client.get("/api/factors", params={"asset_type": "index"}).status_code == 422

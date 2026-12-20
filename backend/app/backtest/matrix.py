@@ -3896,6 +3896,10 @@ _MATRIX_COMPUTED_FEATURES = frozenset({
     "vol_regime_5_60", "amplitude_trend_20_60", "obv_trend_20d",
     "amount_mean_20d", "turnover_mean_20d", "turnover_std_20d",
     "position_240d", "distance_to_high_240d", "kdj_kd_diff",
+    # --- Vibe-Quant 迁移批次: 11 个新虚拟因子 ---
+    "pv_corr_60d", "turn_corr_20d", "turn_std_raw_20d", "turn_mean_250d",
+    "turn_lag_7d", "vol_60d", "vol_120d", "vol_240d",
+    "range_40d", "volume_mean_15d", "log_total_mv",
 })
 
 
@@ -4263,6 +4267,57 @@ def _compute_matrix_feature(market: MarketDataMatrix, name: str) -> np.ndarray:
         return _matrix_ratio(market.close - low, high - low)
     if name == "distance_to_high_240d":
         return _matrix_relative(market.close, valid_rolling_max(market.close, close_valid, 240))
+    # --- Vibe-Quant 迁移批次: 11 个新虚拟因子 (口径与 strategy/scoring.py 一致) ---
+    if name == "pv_corr_60d":
+        prev_close = valid_shift(market.close, 1, close_valid)
+        vol = market.volume
+        vol_valid = close_valid & np.isfinite(vol)
+        prev_vol = valid_shift(vol, 1, vol_valid)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # Shift price_step by -1 to avoid float32 catastrophic cancellation in E[X^2]-E[X]^2.
+            price_step = np.where(prev_close > 0, market.close / prev_close - 1.0, np.nan).astype(np.float32)
+            vol_step = np.where(
+                (prev_vol > 0) & np.isfinite(vol) & (vol >= 0),
+                np.log1p(vol / prev_vol),
+                np.nan,
+            ).astype(np.float32)
+        return _matrix_rolling_corr(price_step, vol_step, close_valid, 60)
+    if name == "turn_corr_20d":
+        turn = market.field("turnover_rate")
+        return _matrix_rolling_corr(market.close, turn, close_valid, 20)
+    if name == "turn_std_raw_20d":
+        turn = market.field("turnover_rate")
+        return valid_rolling_std(turn, np.isfinite(turn), 20, ddof=0)
+    if name == "turn_mean_250d":
+        turn = market.field("turnover_rate")
+        return valid_rolling_mean(turn, np.isfinite(turn), 250)
+    if name == "turn_lag_7d":
+        turn = market.field("turnover_rate")
+        return valid_shift(turn, 7, np.isfinite(turn))
+    if name in {"vol_60d", "vol_120d", "vol_240d"}:
+        window = int(name.removeprefix("vol_").removesuffix("d"))
+        daily = matrix_feature(market, "change_pct")
+        return valid_rolling_std(daily, np.isfinite(daily), window, ddof=0)
+    if name == "range_40d":
+        high_valid = close_valid & np.isfinite(market.high)
+        low_valid = close_valid & np.isfinite(market.low)
+        high = valid_rolling_max(market.high, high_valid, 40)
+        low = valid_rolling_min(market.low, low_valid, 40)
+        return _matrix_ratio(high, low)
+    if name == "volume_mean_15d":
+        vol = market.volume
+        return valid_rolling_mean(vol, close_valid & np.isfinite(vol), 15)
+    if name == "log_total_mv":
+        quote = market.fields.get("raw_close", market.close)
+        shares = market.field("total_shares")
+        if shares.ndim == 1:
+            shares = np.broadcast_to(shares.reshape(1, -1), market.shape)
+        with np.errstate(invalid="ignore"):
+            mcap = quote.astype(np.float64, copy=False) * shares.astype(np.float64, copy=False)
+            out = np.full(market.shape, np.nan, dtype=np.float32)
+            valid = np.isfinite(mcap) & (mcap > 0)
+            out[valid] = np.log(mcap[valid]).astype(np.float32)
+        return out
     raise ValueError(f"unsupported matrix feature: {name}")
 
 

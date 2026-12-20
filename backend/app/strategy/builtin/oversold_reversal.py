@@ -1,6 +1,12 @@
 """超跌反弹 — RSI14 < 30 + 涨幅 > 1% + 站上 MA5, 超卖反弹信号"""
 
 import numpy as np
+from _tech_helpers import (
+    REVERSAL_SCORING,
+    REVERSAL_SCORING_DIRECTIONS,
+    TECH_BASIC_FILTER_STOCK,
+    market_breadth_above_ma,
+)
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -19,13 +25,14 @@ META = {
     "tags": ["超跌", "反弹", "RSI"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
+    "basic_filter": TECH_BASIC_FILTER_STOCK,
     "params": [
         {"id": "use_rsi_filter", "label": "启用RSI过滤", "type": "bool", "default": True},
         {
             "id": "rsi_max",
             "label": "RSI上限",
             "type": "float",
-            "default": 30.0,
+            "default": 38.0,
             "min": 10.0,
             "max": 50.0,
             "step": 1.0,
@@ -46,18 +53,34 @@ META = {
             "type": "bool",
             "default": True,
         },
+        {"id": "use_market_regime", "label": "启用市场宽度过滤", "type": "bool", "default": True},
+        {"id": "market_breadth_min", "label": "站上MA20占比下限", "type": "float", "default": 0.50, "min": 0.0, "max": 0.9, "step": 0.05},
     ],
-    "scoring": {"change_pct": 0.4, "rsi_14": 0.3, "vol_ratio_5d": 0.3},
+    "scoring": REVERSAL_SCORING,
+    "scoring_directions": REVERSAL_SCORING_DIRECTIONS,
     "order_by": "score",
     "descending": True,
     "limit": 50,
+    "regime_label": "稳健策略",
+    "validation_summary": {
+        "period": "2021-01-04~2026-12-18",
+        "total_return_pct": 54.01,
+        "annual_return_pct": 7.82,
+        "max_drawdown_pct": -25.66,
+        "sharpe": 0.52,
+        "win_rate_pct": 46.44,
+        "n_trades": 590,
+        "active_years": 6,
+        "regime_rank": 26,
+    },
 }
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = []
-EXIT_SIGNALS = ["signal_ma20_breakdown"]
-STOP_LOSS = -0.05
-MAX_HOLD_DAYS = 15
+EXIT_SIGNALS = []
+STOP_LOSS = -0.10
+TAKE_PROFIT = 0.25
+MAX_HOLD_DAYS = 20
 
 
 class OversoldReversalMatrixStrategy:
@@ -69,24 +92,26 @@ class OversoldReversalMatrixStrategy:
         return 60
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
+        rsi = matrix_feature(market, "rsi_14")
+        ma5 = matrix_feature(market, "ma5")
         entry = np.ones(market.shape, dtype=bool)
         if params.get("use_rsi_filter", True):
-            entry &= matrix_feature(market, "rsi_14") < float(params.get("rsi_max", 30.0))
+            entry &= rsi < float(params.get("rsi_max", 38.0))
         if params.get("use_change_filter", True):
             entry &= (
                 matrix_feature(market, "change_pct") > float(params.get("min_change", 1.0)) / 100.0
             )
         if params.get("require_above_ma5", True):
-            entry &= market.close > matrix_feature(market, "ma5")
-        ma20 = matrix_feature(market, "ma20")
-        exit_ = (market.close < ma20) & (shift(market.close, 1) >= shift(ma20, 1))
+            entry &= market.close > ma5
+        if params.get("use_market_regime", True):
+            entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.50))
+        exit_ = rsi > 65.0
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
-            exit_signal_ids=("signal_ma20_breakdown",),
         )
 
 
