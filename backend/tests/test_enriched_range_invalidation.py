@@ -195,3 +195,30 @@ def test_legacy_writer_and_failed_recovery_cannot_reuse_scoped_versions(repo):
     recovery.begin()
     recovery.abandon()
     assert repo.get_enriched_generation_snapshot().through(DAY) not in {old.through(DAY), "legacy-writer"}
+
+
+def test_refresh_enriched_reloads_instruments_after_clear_cache(repo):
+    history = pl.concat([
+        frame(DAY + timedelta(days=i), 10.0 + i / 10).with_columns(
+            pl.col("close").alias("raw_close"),
+            pl.col("high").alias("raw_high"),
+            pl.col("low").alias("raw_low"),
+        )
+        for i in range(5)
+    ])
+    repo.append_enriched(history)
+    inst_dir = repo.store.data_dir / "instruments"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": ["600000.SH"],
+        "name": ["浦发银行"],
+        "total_shares": [100_000.0],
+        "float_shares": [100_000.0],
+    }).write_parquet(inst_dir / "instruments.parquet")
+    assert repo.refresh_view("kline_enriched", repo._enriched_glob)
+    repo.clear_cache()
+    assert repo._instruments_cache is None
+    repo._refresh_enriched()
+    assert repo._enriched_history_cache is not None
+    cols = set(repo._enriched_history_cache.columns)
+    assert {"turnover_rate", "consecutive_limit_ups"}.issubset(cols)

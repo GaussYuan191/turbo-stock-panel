@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, is_dataclass
 from datetime import date
 from pathlib import Path
 
@@ -68,10 +68,22 @@ def identity_for_inputs(repo, engine, asset_type: str, overrides_map: dict, *, n
     return identity
 
 
-single_work = SharedWork("strategy.single", max_entries=32,
-                         size_of=lambda value: len(json.dumps(asdict(value), default=str).encode()))
+def _to_jsonable(value):
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    if isinstance(value, dict):
+        return {k: _to_jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_jsonable(item) for item in value]
+    return value
+
+
+def _serialized_size(value) -> int:
+    return len(json.dumps(_to_jsonable(value), default=str).encode())
+
+
+single_work = SharedWork("strategy.single", max_entries=32, size_of=_serialized_size)
 custom_work = SharedWork("screener.custom")
-full_batch_work = SharedWork("strategy.batch", max_pending=32, max_entries=8,
-                            size_of=lambda values: len(json.dumps({k: asdict(v) for k, v in values.items()}, default=str).encode()))
+full_batch_work = SharedWork("strategy.batch", max_pending=32, max_entries=8, size_of=_serialized_size)
 # Full rows are only kept briefly for automatic overlapping batches; manual runs bypass them.
 batch_results = SharedWork("strategy.unit", size_of=lambda value: len(json.dumps(value, default=str).encode()))

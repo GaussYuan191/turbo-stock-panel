@@ -179,6 +179,8 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
             raise ValueError("日K数据校验失败，原数据保持不变")
         raw = raw.filter((pl.col("symbol") == symbol) & pl.col("date").is_between(start, fetch_end)).sort("date")
         if raw.is_empty() or (not local.is_empty() and set(raw["date"]) <= set(local["date"])):
+            if last_error is not None:
+                raise last_error
             return local
         factors = pl.DataFrame()
         if asset_type != "index":
@@ -186,6 +188,8 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
         instruments = repo.get_instruments() if asset_type == "stock" else None
         enriched = compute_enriched(raw, factors=factors, instruments=instruments)
     if enriched.is_empty():
+        if last_error is not None:
+            raise last_error
         return local
     with _publish_locks[asset_type]:
         if cancel_event is not None and cancel_event.is_set():
@@ -199,6 +203,8 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
         if not current.is_empty():
             enriched = enriched.join(current.select("date"), on="date", how="anti")
             if enriched.is_empty():
+                if last_error is not None:
+                    raise last_error
                 return current
         repo.append_daily_asset(asset_type, raw.join(enriched.select("date"), on="date", how="semi"))
         repo.append_enriched_asset(asset_type, enriched)
@@ -210,6 +216,8 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
         repo.refresh_view(enriched_table, parquet_glob(root / enriched_folder))
     if on_updated:
         on_updated("daily")
+    if last_error is not None:
+        raise last_error
     reloaded = (repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
                 if missing_only else repo.get_daily_asset(asset_type, symbol, start, end))
     if not reloaded.is_empty():

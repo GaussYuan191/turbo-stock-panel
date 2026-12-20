@@ -34,7 +34,8 @@ class PageDataJobs:
         self._market = ThreadPoolExecutor(max_workers=1, thread_name_prefix="page-market")
 
     def request(self, key: Hashable, work: Callable[[], bool], *,
-                priority: Literal["foreground", "history", "market"] = "foreground") -> str:
+                priority: Literal["foreground", "history", "market"] = "foreground",
+                ready_ttl_s: float = 20) -> str:
         with self._lock:
             entry = self._jobs.get(key)
             if entry is not None and (entry.status == "loading" or time.monotonic() < entry.retry_at):
@@ -52,10 +53,10 @@ class PageDataJobs:
             self._jobs[key] = entry
             self._jobs.move_to_end(key)
             executor = {"foreground": self._foreground, "history": self._history, "market": self._market}[priority]
-            executor.submit(self._run, entry, work)
+            executor.submit(self._run, entry, work, ready_ttl_s)
             return entry.status
 
-    def _run(self, entry: Preparation, work: Callable[[], bool]) -> None:
+    def _run(self, entry: Preparation, work: Callable[[], bool], ready_ttl_s: float) -> None:
         try:
             ready = not self.stopping.is_set() and work()
         except Exception:  # noqa: BLE001 - one failed job must leave the queue usable
@@ -64,7 +65,7 @@ class PageDataJobs:
         with self._lock:
             entry.status = "ready" if ready else "retrying"
             entry.failures = 0 if ready else min(5, entry.failures + 1)
-            entry.retry_at = time.monotonic() + (20 if ready else 5 * 2 ** entry.failures)
+            entry.retry_at = time.monotonic() + (ready_ttl_s if ready else 5 * 2 ** entry.failures)
 
     def close(self) -> None:
         with self._lock:
@@ -97,11 +98,11 @@ def prepare_daily(state, symbol: str, asset: str, start: date, end: date, *, pri
             on_updated=lambda _: _publish_daily(state, asset),
             cancel_event=state.page_data_jobs.stopping,
         )
-        return not daily_bootstrap.missing_windows(repo, symbol, asset, frame, start, end)
+        return not frame.is_empty() or not daily_bootstrap.missing_windows(repo, symbol, asset, frame, start, end)
 
     return state.page_data_jobs.request(
         ("daily", asset, symbol, start, end, daily_bootstrap.completed_end(end), preferences.data_source_stamp()),
-        work, priority=priority,
+        work, priority=priority, ready_ttl_s=300,
     )
 
 
@@ -116,7 +117,7 @@ def prepare_screener(state, asset: str, end: date, bars: int) -> dict:
     days = days[-bars:]
     status = state.page_data_jobs.request(
         ("screener", asset, days[0], days[-1], preferences.data_source_stamp()),
-        lambda: _prepare_screener(state, asset, days), priority="market",
+        lambda: _prepare_screener(state, asset, days), priority="market", ready_ttl_s=3600,
     )
     return {"status": status, "as_of": days[-1].isoformat()}
 
@@ -157,6 +158,7 @@ def _prepare_screener(state, asset: str, days: list[date]) -> bool:
         missing.append(symbol)
 
     ready = True
+    empty_count = 0
     consecutive_failures = 0
     for symbol in missing:
         if state.page_data_jobs.stopping.is_set():
@@ -166,15 +168,20 @@ def _prepare_screener(state, asset: str, days: list[date]) -> bool:
                 repo, state.capabilities, symbol, asset, start, end, missing_only=True, on_updated=remember_update,
                 cancel_event=state.page_data_jobs.stopping,
             )
-            complete = not daily_bootstrap.missing_windows(repo, symbol, asset, frame, start, end)
-            ready = ready and complete
-            consecutive_failures = consecutive_failures + 1 if frame.is_empty() else 0
+            if frame.is_empty():
+                empty_count += 1
+                consecutive_failures += 1
+            else:
+                consecutive_failures = 0
         except Exception:  # noqa: BLE001 - a single symbol may fail independently
             logger.debug("选股历史补齐待重试: %s", symbol, exc_info=True)
             ready = False
             consecutive_failures += 1
         if consecutive_failures >= 8:
+            ready = False
             break
+    if missing and not covered and not changed and empty_count == len(missing):
+        ready = False
     if changed:
         _publish_daily(state, asset)
     return ready

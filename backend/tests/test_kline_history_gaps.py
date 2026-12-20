@@ -229,3 +229,34 @@ def test_explicit_retry_uses_archive_for_selected_day_and_preserves_raw_volume(m
     archived.assert_called_once_with(symbol, target, refresh=True)
     assert [call.args[1] for call in fetch.call_args_list] == [target, target]
     assert all(call.kwargs["refresh"] for call in fetch.call_args_list)
+
+
+def test_ensure_history_raises_when_one_of_multiple_windows_fails(market, monkeypatch):
+    from app.data_providers.base import ProviderRequestError
+
+    repo, _ = market
+    symbol = "688120.SH"
+    day2, day3, day4 = (date(2026, 11, day) for day in (24, 25, 26))
+    existing = _daily(symbol, [day3], [12.0])
+    catalog = pl.DataFrame({"symbol": [symbol], "name": ["标的"], "listing_date": [FIRST]})
+    monkeypatch.setattr(repo, "get_instruments", lambda: catalog)
+    monkeypatch.setattr(repo, "get_instruments_asset", lambda _: catalog)
+    repo.append_daily_asset("stock", existing)
+    repo.append_enriched_asset("stock", existing)
+
+    calls = []
+
+    def fetch(_symbols, _capset, *, start_time, end_time, **_kw):
+        calls.append((start_time.date(), end_time.date()))
+        if start_time.date() == FIRST:
+            yield _daily(symbol, [FIRST, day2], [10.0, 11.0])
+        else:
+            raise ProviderRequestError("window 2 failed")
+
+    monkeypatch.setattr(kline_sync, "iter_daily_frames", fetch)
+    monkeypatch.setattr(kline_sync, "fetch_adj_factor_single", lambda *a, **kw: pl.DataFrame())
+    with pytest.raises(ProviderRequestError, match="window 2 failed"):
+        daily_bootstrap.ensure_history(repo, CapabilitySet(), symbol, "stock", FIRST, LAST, missing_only=True)
+    assert calls == [(FIRST, day2), (day4, LAST)]
+    saved = repo.get_daily_asset("stock", symbol, FIRST, LAST, refresh_latest=False)
+    assert set(saved["date"].to_list()) == {FIRST, day2, day3}

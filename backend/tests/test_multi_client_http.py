@@ -176,6 +176,16 @@ def test_preset_views_share_results_and_manual_rerun_bypasses_completed_cache(cl
     assert engine.calls == ["0", "0"]
 
 
+def test_full_batch_run_all_shares_results_when_ensure_true(client):
+    http, engine, _ = client
+    request = {"as_of": "2026-11-04", "strategy_ids": ["0"], "summary_only": False, "ensure": True}
+    assert http.post("/api/screener/run_all", json=request).status_code == 200
+    assert http.post("/api/screener/run_all", json=request).status_code == 200
+    assert engine.calls == ["0"]
+    assert http.post("/api/screener/run_all", json={**request, "ensure": False}).status_code == 200
+    assert engine.calls == ["0", "0"]
+
+
 def test_workload_diagnostics_inherit_panel_authentication(client, monkeypatch):
     from app.services import auth
 

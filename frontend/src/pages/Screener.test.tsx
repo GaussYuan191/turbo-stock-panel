@@ -273,3 +273,17 @@ it('切换资产后忽略上一次尚未返回的分钟结果', async () => {
   expect(host.textContent).not.toContain('000002.SZ')
   expect(host.textContent).not.toContain('日线指标 ' + day)
 })
+
+it('后台准备重试中时手动点击日线策略卡片仍发起单跑', async () => {
+  vi.mocked(api.screenerCachedSummary).mockResolvedValueOnce({
+    as_of: null, results: {}, today_ever_counts: {}, minute_pending: [],
+  } as any)
+  vi.mocked(api.screenerPrepare).mockResolvedValue({ status: 'retrying', as_of: day })
+  vi.mocked(api.screenerRunPreset).mockResolvedValueOnce({
+    as_of: day, strategy: 'daily', total: 1, rows: [{ symbol: '000001.SZ', score: 1 }], elapsed_ms: 1,
+  })
+  await render()
+  await clickCard('日线策略')
+  expect(api.screenerRunPreset).toHaveBeenCalledWith('daily', undefined, day, undefined, 'stock', '1d', true)
+  expect(host.querySelector('output')?.textContent).toContain('000001.SZ')
+})

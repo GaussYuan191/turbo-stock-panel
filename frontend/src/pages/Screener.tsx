@@ -853,7 +853,7 @@ export function Screener() {
     // 摘要命中时由 singleCachedQuery 按需加载明细；缺失时才单独计算。
     if (assetType === 'stock' && (summaryQuery.data?.results[s.id]?.as_of === asOf
       || runAll.isPending || pendingRunIds.has(s.id))) return
-    if (preparedAsOf === asOf && asOf) {
+    if ((preparedAsOf === asOf || preparation.data?.status === 'retrying' || preparation.isError) && asOf) {
       run.mutate({ id: s.id, date: asOf, timeframe: tf, ensure: true })
     } else {
       waitingDailyRun.current = s.id
