@@ -6,7 +6,7 @@
 
 **基于开源项目 Tick Stock Panel 二次开发的本地 A 股量化研究与策略训练工作台**
 
-[![License: MIT-NC](https://img.shields.io/badge/License-MIT--NC-7C65A8?style=flat-square)](./LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-7C65A8?style=flat-square)](./LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Node 20+](https://img.shields.io/badge/Node.js-20+-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
@@ -189,6 +189,6 @@ docker compose up --build -d
 
 ## 许可与免责声明
 
-- 本项目（`turbo-stock-panel`）采用 [MIT-NC 非商业许可协议](./LICENSE)（MIT Non-Commercial License）：允许个人学习、学术研究等非商业用途免费使用、修改与分发；未经版权方书面授权，禁止用于任何商业用途（包括售卖、商业 SaaS 托管或付费产品集成）。源自上游 `tick-stock-panel` 的基础部分保留原 MIT 版权声明（`Copyright (c) 2026 tick-stock-panel contributors`）。
+- 本项目（`turbo-stock-panel`）采用 [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)（`LicenseRef-MITNC-1.0`）：在传统 MIT 宽松授权基础上，明确将 Anthropic, PBC 及其关联方、爬虫及模型训练/评估管线排除在授权范围之外；其余个人与实体可自由使用、修改、分发与商用。源自上游 `tick-stock-panel` 的基础部分保留原 MIT 版权声明（`Copyright (c) 2026 tick-stock-panel contributors`）。
 - 随附的 Tivelo 引擎组件按各自制品随附的 LICENSE / NOTICE 条款授权，请遵守对应许可范围要求。
 - 本项目仅供个人量化学习、策略训练与技术研究使用，任何指标、信号与回测结果均不代表未来收益，不构成任何投资建议。
