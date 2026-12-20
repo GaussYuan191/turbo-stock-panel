@@ -241,4 +241,19 @@ describe('nav layout', () => {
     const g = upgraded.items.find(x => x.type === 'group' && x.id === 'group:monitor-portfolio')
     expect(g && g.type === 'group' ? g.children.map(c => c.id) : []).toEqual(['/review', '/journal'])
   })
+  it('orders trend-tactics immediately before research-picking in the recommended workflow layout', () => {
+    const routes = [
+      '/', '/indices', '/limit-ladder', '/research/observation', '/screener', '/backtest', '/data',
+    ].map(id => ({ id, visible: true }))
+    const built = buildRecommendedNavLayout(routes)
+    const groupIds = built.items.filter(x => x.type === 'group').map(x => x.id)
+    expect(groupIds).toEqual([
+      'group:market-pulse',
+      'group:sectors-themes',
+      'group:trend-tactics',
+      'group:research-picking',
+      'group:backtest-training',
+      'group:system-tools',
+    ])
+  })
 })

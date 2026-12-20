@@ -35,14 +35,14 @@ export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
     pages: ['/limit-ladder', '/research/board-leaders', '/research/limit-board-monitor', '/concept-analysis', '/industry-analysis', '/research/industry-heatmap', '/research/sector-flow'],
   },
   {
-    id: 'group:research-picking',
-    label: '选股与研究',
-    pages: ['/screener', '/factors', '/signals', '/stock-analysis', '/financials', '/event-calendar', '/national-team'],
-  },
-  {
     id: 'group:trend-tactics',
     label: '趋势战法',
     pages: ['/research/observation', '/research/trend-radar', '/research/trend-events', '/research/first-yin', '/research/dip-buy'],
+  },
+  {
+    id: 'group:research-picking',
+    label: '选股与研究',
+    pages: ['/screener', '/factors', '/signals', '/stock-analysis', '/financials', '/event-calendar', '/national-team'],
   },
   {
     id: 'group:backtest-training',

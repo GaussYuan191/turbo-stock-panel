@@ -21,6 +21,7 @@ import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { type NavItem } from '@/lib/listNav'
 import { WatchlistAddMenu } from '@/components/WatchlistAddMenu'
 import { useStrategyPool } from '@/lib/useStrategyPool'
+import { buildRegimeTabs, compareByValidationReturn, formatValidationTitle } from '@/lib/strategyRegime'
 import { StrategyCard, CardSize, loadCardSize, cardWrapCls } from '@/components/screener/StrategyCard'
 import { ScreenerTable } from '@/components/screener/ScreenerTable'
 import type { MiniIntradayYMode } from '@/components/stock-table/MiniIntraday'
@@ -325,6 +326,24 @@ export function Screener() {
   const activePoolIds = poolGroupTabs
     ? (activePoolTab === 'all' ? displayPool : poolGroupTabs.find(tab => tab.key === activePoolTab)!.ids)
     : displayPool
+
+  // 市场风格标签筛选 + 同标签内按验证收益率降序排列
+  const [regimeFilter, setRegimeFilter] = useState<string>('all')
+  const regimeTabs = useMemo(
+    () => buildRegimeTabs(activePoolIds.map(id => ({ regime_label: strategyMap.get(id)?.regime_label }))),
+    [activePoolIds, strategyMap],
+  )
+  const activeRegimeFilter = regimeTabs?.some(t => t.key === regimeFilter) ? regimeFilter : 'all'
+  const filteredPoolIds = useMemo(() => {
+    if (activeRegimeFilter === 'all') return activePoolIds
+    return activePoolIds
+      .filter(id => strategyMap.get(id)?.regime_label === activeRegimeFilter)
+      .slice()
+      .sort((a, b) => compareByValidationReturn(
+        { id: a, validation_summary: strategyMap.get(a)?.validation_summary },
+        { id: b, validation_summary: strategyMap.get(b)?.validation_summary },
+      ))
+  }, [activePoolIds, activeRegimeFilter, strategyMap])
 
   // runAll/盘后缓存只覆盖日线策略; 分钟策略不落盘后缓存 (strategy_cache 为日线语义),
   // 由下方 runAllMinute 进入页面时异步批量计算点亮卡片
@@ -985,6 +1004,8 @@ export function Screener() {
     const selfRunning = run.isPending && activeStrategy === s.id
     // 分钟批量计算中: 卡片脉冲占位, 算完数字自动点亮
     const minuteRunning = isMinute && runAllMinute.isPending
+    const vs = s.validation_summary
+    const validationTitle = formatValidationTitle(s.regime_label, vs)
     return (
       <StrategyCard
         key={s.id}
@@ -1007,6 +1028,10 @@ export function Screener() {
         dataTime={isMinute
           ? `分钟 K ${minuteCards[id]?.minute_data_at ?? '时间未知'}`
           : `日线指标 ${hitCounts[id] != null ? asOf : indicators?.latest_date ?? '时间未知'}`}
+        regimeLabel={s.regime_label}
+        returnPct={vs?.total_return_pct ?? null}
+        regimeRank={vs?.regime_rank ?? null}
+        validationTitle={validationTitle}
       />
     )
   })
@@ -1184,7 +1209,7 @@ export function Screener() {
         }
       />
 
-      <div className="px-8 py-4 space-y-3">
+      <div className="px-4 sm:px-6 lg:px-8 py-4 space-y-3">
         {shouldPrepare && preparation.data?.status !== 'ready' && (
           <p role="status" className="text-xs text-muted">
             {preparation.isError || preparation.data?.status === 'retrying'
@@ -1245,7 +1270,22 @@ export function Screener() {
               ))}
             </div>
           )}
-          <div className={cardWrapCls(cardSize)}>{renderPoolCards(activePoolIds)}</div>
+          {regimeTabs && (
+            <div className="mb-2 flex flex-wrap items-center gap-1" role="tablist" aria-label="市场风格筛选">
+              <button type="button" role="tab" aria-selected={activeRegimeFilter === 'all'} onClick={() => setRegimeFilter('all')}
+                className={cn('rounded-btn px-2 py-0.5 text-[11px] transition-colors border', activeRegimeFilter === 'all' ? 'border-accent/40 bg-accent/10 font-medium text-accent' : 'border-transparent text-secondary hover:bg-elevated hover:text-foreground')}>
+                全部风格<span className="ml-1 tabular-nums text-muted">{activePoolIds.length}</span>
+              </button>
+              {regimeTabs.map(tab => (
+                <button key={tab.key} type="button" role="tab" aria-selected={activeRegimeFilter === tab.key} onClick={() => setRegimeFilter(tab.key)}
+                  className={cn('rounded-btn px-2 py-0.5 text-[11px] transition-colors border', activeRegimeFilter === tab.key ? 'border-accent/40 bg-accent/10 font-medium text-accent' : 'border-transparent text-secondary hover:bg-elevated hover:text-foreground')}>
+                  {tab.name}<span className="ml-1 tabular-nums text-muted">{tab.count}</span>
+                </button>
+              ))}
+              <span className="ml-auto text-[10px] text-muted hidden sm:inline">同标签按 2021-01~2026-12 收益率降序</span>
+            </div>
+          )}
+          <div className={cardWrapCls(cardSize)}>{renderPoolCards(filteredPoolIds)}</div>
         </section>
         )}
 

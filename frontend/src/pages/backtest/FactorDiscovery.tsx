@@ -10,6 +10,7 @@ import { WatchlistGroupMenu } from '@/components/WatchlistAddMenu'
 import { api, type FactorBatchItem, type FactorBatchResult, type FactorColumn } from '@/lib/api'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { QK } from '@/lib/queryKeys'
+import { storage } from '@/lib/storage'
 import { selectableDefinitions, definitionOptionLabel } from '@/lib/definitionOptions'
 import { FactorBacktest } from './FactorBacktest'
 import { MiningWorkbench } from './MiningWorkbench'
@@ -186,6 +187,10 @@ function BatchDiscovery({
   const [assetType, setAssetType] = useState<'stock' | 'etf'>(savedConfig.assetType ?? 'stock')
   const [start, setStart] = useState(savedConfig.start ?? monthsAgo(3))
   const [end, setEnd] = useState(savedConfig.end ?? TODAY)
+  const initialDate = (() => {
+    const saved = storage.backtestInitialDate.get('2021-01-04')
+    return typeof saved === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(saved) ? saved : '2021-01-04'
+  })()
   const [nGroups, setNGroups] = useState(savedConfig.nGroups ?? 5)
   const [rebalance, setRebalance] = useState<'daily' | 'weekly' | 'monthly'>(savedConfig.rebalance ?? 'daily')
   const [fees, setFees] = useState(savedConfig.fees ?? '2')
@@ -550,13 +555,13 @@ function BatchDiscovery({
               <DatePicker value={start} onChange={setStart} max={end || undefined} className="w-full" buttonClassName="w-full justify-start" align="left" />
               <DatePicker value={end} onChange={setEnd} min={start || undefined} className="w-full" buttonClassName="w-full justify-start" />
             </div>
-            <div className="mt-1.5 flex gap-1">
+            <div className="mt-1.5 flex flex-wrap gap-1">
               {[3, 6, 12].map(months => (
                 <button
                   key={months}
                   type="button"
                   onClick={() => { setStart(monthsAgo(months)); setEnd(TODAY) }}
-                  className={`flex-1 rounded-btn px-2 py-1 text-[10px] transition-colors ${start === monthsAgo(months) && end === TODAY
+                  className={`flex-auto whitespace-nowrap rounded-btn px-1.5 py-1 text-[10px] transition-colors ${start === monthsAgo(months) && end === TODAY
                     ? 'bg-accent/10 font-medium text-accent'
                     : 'text-muted hover:bg-elevated hover:text-secondary'
                   }`}
@@ -564,6 +569,17 @@ function BatchDiscovery({
                   {months === 12 ? '1年' : `${months}个月`}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => { setStart(initialDate); setEnd(TODAY) }}
+                title={`初始 (${initialDate})`}
+                className={`flex-auto whitespace-nowrap rounded-btn px-1.5 py-1 text-[10px] transition-colors ${start === initialDate && end === TODAY
+                  ? 'bg-accent/10 font-medium text-accent'
+                  : 'text-muted hover:bg-elevated hover:text-secondary'
+                }`}
+              >
+                初始
+              </button>
             </div>
           </div>
 

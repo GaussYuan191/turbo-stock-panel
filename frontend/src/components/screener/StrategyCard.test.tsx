@@ -5,7 +5,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
-import { StrategyCard } from './StrategyCard'
+import { StrategyCard, cardWrapCls } from './StrategyCard'
 
 const noop = () => {}
 const base = {
@@ -82,4 +82,29 @@ it('onRun fires when the card is clicked', () => {
   act(() => { container.querySelector('button')!.click() })
 
   expect(onRun).toHaveBeenCalledTimes(1)
+})
+
+it('uses responsive fixed-width CSS grid classes for cardWrapCls', () => {
+  expect(cardWrapCls('normal')).toContain('grid')
+  expect(cardWrapCls('normal')).toContain('auto-fill')
+  expect(cardWrapCls('large')).toContain('auto-fill')
+  expect(cardWrapCls('mini')).toContain('auto-fill')
+  expect(cardWrapCls('hidden')).toBe('')
+})
+
+it('renders uniform w-full card with regime badge, rank, and return%', () => {
+  render({
+    source: 'builtin',
+    regimeLabel: '稳健策略',
+    regimeRank: 1,
+    returnPct: 38.74,
+    validationTitle: '稳健策略 #1',
+  })
+
+  const rootEl = container.firstElementChild as HTMLElement
+  expect(rootEl.className).toContain('w-full')
+  expect(rootEl.title).toBe('稳健策略 #1')
+  expect(container.textContent).toContain('稳健')
+  expect(container.textContent).toContain('#1')
+  expect(container.textContent).toContain('+38.7%')
 })

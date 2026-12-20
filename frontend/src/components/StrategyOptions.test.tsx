@@ -32,6 +32,13 @@ it('groups new choices and hides archives while retaining a saved archived selec
   expect(host.querySelector('option[value="archived"]')?.textContent).toBe('旧策略（已归档）')
   expect(selectableStrategies(choices).map(item => item.id)).toEqual(['old_format', 'active'])
   expect(strategyOptionLabel(choices[0])).toBe('旧格式策略')
+  const tagged: StrategyChoice[] = [
+    { id: 'plain', name: '无标签策略' },
+    { id: 'steady', name: '稳健示例', regime_label: '稳健策略' },
+  ]
+  await act(async () => root.render(<select><StrategyOptions strategies={tagged} /></select>))
+  expect(host.querySelector('option[value="plain"]')?.textContent).toBe('无标签策略')
+  expect(host.querySelector('option[value="steady"]')?.textContent).toBe('稳健示例 · 稳健策略')
 })
 
 it('keeps existing factor references without offering archived factors for new choices', () => {

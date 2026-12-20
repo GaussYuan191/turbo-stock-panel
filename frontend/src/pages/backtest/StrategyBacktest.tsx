@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { SignalFollowupPanel } from './SignalFollowupPanel'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Play, FlaskConical, Clock, Loader2, Square, Search, Plus, X, SlidersHorizontal, BarChart3, Gauge, Zap, ListPlus, HelpCircle, ChevronRight, AlertTriangle, Layers, BookmarkPlus, Download, Filter, Star, TrendingUp, CalendarRange, RefreshCw } from 'lucide-react'
+import { Play, FlaskConical, Clock, Loader2, Square, Search, Plus, X, SlidersHorizontal, BarChart3, Gauge, Zap, ListPlus, HelpCircle, ChevronRight, ChevronDown, AlertTriangle, Layers, BookmarkPlus, Download, Filter, Star, TrendingUp, CalendarRange, RefreshCw, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react'
 import {
   api,
   type BacktestPriceBasis,
@@ -20,6 +20,7 @@ import {
 import { QK } from '@/lib/queryKeys'
 import { PRO_DYNAMIC_PRICE_PROVIDER, type DailySnapshotRef, type DailySnapshotScope } from '@/lib/engineJobTypes'
 import { selectableStrategies, strategyChoiceGroups, strategyOptionLabel } from '@/lib/strategyLibrary'
+import { buildRegimeTabs, compareByValidationReturn, formatValidationTitle, regimeBadgeCls, regimeShortLabel } from '@/lib/strategyRegime'
 import { setUiPref } from '@/lib/uiPrefs'
 import { groupParams, visibleParams } from '@/lib/strategyParams'
 import { storage } from '@/lib/storage'
@@ -60,8 +61,13 @@ const monthsAgo = (months: number) => {
 const TODAY = formatDate(new Date())
 const THREE_MONTHS_AGO = monthsAgo(3)
 
-type QuickRangeUnit = 'month' | 'year' | 'all'
-type QuickRangeConfig = { id: string; enabled: boolean; unit: QuickRangeUnit; value: number }
+type QuickRangeUnit = 'month' | 'year' | 'initial' | 'all'
+type QuickRangeConfig = { id: string; enabled: boolean; unit: QuickRangeUnit; value: number; date?: string }
+
+const DEFAULT_INITIAL_START_DATE = '2021-01-04'
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const normalizeInitialDate = (raw: unknown, fallback = DEFAULT_INITIAL_START_DATE) =>
+  typeof raw === 'string' && ISO_DATE_RE.test(raw) ? raw : fallback
 
 const QUICK_RANGE_LIMITS = {
   month: { min: 1, max: 120 },
@@ -71,10 +77,11 @@ const DEFAULT_QUICK_RANGES: QuickRangeConfig[] = [
   { id: 'range-1', enabled: true, unit: 'month', value: 3 },
   { id: 'range-2', enabled: true, unit: 'month', value: 6 },
   { id: 'range-3', enabled: true, unit: 'year', value: 1 },
+  { id: 'range-5', enabled: true, unit: 'initial', value: 0, date: DEFAULT_INITIAL_START_DATE },
   { id: 'range-4', enabled: true, unit: 'all', value: 0 },
 ]
 const quickRangeValue = (unit: QuickRangeUnit, value: unknown, fallback: number) => {
-  if (unit === 'all') return 0
+  if (unit === 'all' || unit === 'initial') return 0
   const limits = QUICK_RANGE_LIMITS[unit]
   const num = Number(value)
   const safe = Number.isFinite(num) ? Math.round(num) : fallback
@@ -82,17 +89,23 @@ const quickRangeValue = (unit: QuickRangeUnit, value: unknown, fallback: number)
 }
 const normalizeQuickRange = (raw: unknown, fallback: QuickRangeConfig): QuickRangeConfig => {
   const obj = raw && typeof raw === 'object' ? raw as Partial<QuickRangeConfig> : {}
-  const unit: QuickRangeUnit = obj.unit === 'month' || obj.unit === 'year' || obj.unit === 'all'
+  const unit: QuickRangeUnit = obj.unit === 'month' || obj.unit === 'year' || obj.unit === 'initial' || obj.unit === 'all'
     ? obj.unit
     : fallback.unit
   const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : fallback.enabled
-  return { id: fallback.id, enabled, unit, value: quickRangeValue(unit, obj.value, fallback.value) }
+  const storedInitial = normalizeInitialDate(storage.backtestInitialDate.get(DEFAULT_INITIAL_START_DATE))
+  const date = unit === 'initial'
+    ? normalizeInitialDate(obj.date, fallback.date ?? storedInitial)
+    : undefined
+  return { id: fallback.id, enabled, unit, value: quickRangeValue(unit, obj.value, fallback.value), ...(date ? { date } : {}) }
 }
 const normalizeQuickRanges = (raw: unknown) => {
   const items = Array.isArray(raw) ? raw : []
   const ranges = DEFAULT_QUICK_RANGES.map((fallback, index) => {
     const byId = items.find(item => item && typeof item === 'object' && (item as { id?: unknown }).id === fallback.id)
-    return normalizeQuickRange(byId ?? items[index], fallback)
+    // 为新增的 range-5 ('initial') 只按 id 匹配，避免旧用户的 4 项存档按位置误覆盖
+    const candidate = fallback.id === 'range-5' ? byId : (byId ?? items[index])
+    return normalizeQuickRange(candidate, fallback)
   })
   return ranges.some(range => range.enabled)
     ? ranges
@@ -102,14 +115,18 @@ const loadQuickRanges = () => normalizeQuickRanges(storage.strategyBacktestQuick
 const quickRangeMonths = (range: QuickRangeConfig) => range.unit === 'year' ? range.value * 12 : range.value
 const quickRangeLabel = (range: QuickRangeConfig) => range.unit === 'all'
   ? '全部'
-  : range.unit === 'year'
-    ? `${range.value}年`
-    : `${range.value}个月`
+  : range.unit === 'initial'
+    ? '初始'
+    : range.unit === 'year'
+      ? `${range.value}年`
+      : `${range.value}个月`
 const quickRangeTitle = (range: QuickRangeConfig) => range.unit === 'all'
   ? '全部历史'
-  : range.unit === 'year'
-    ? `近 ${range.value} 年`
-    : `近 ${range.value} 个月`
+  : range.unit === 'initial'
+    ? `初始 (${range.date || DEFAULT_INITIAL_START_DATE})`
+    : range.unit === 'year'
+      ? `近 ${range.value} 年`
+      : `近 ${range.value} 个月`
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded-input bg-surface border border-border text-xs
   focus:outline-none focus:border-accent transition-colors duration-150 ease-smooth`
@@ -695,20 +712,236 @@ function MetricLabel({ label, metric }: { label: string; metric: MetricHelpKey }
   )
 }
 
-function Stat({ label, value, color }: { label: ReactNode; value: string; color?: string }) {
+type PicksSortKey = 'symbol' | 'first_entry' | 'n_trades' | 'total_return' | 'win_rate' | 'best' | 'worst'
+type PicksFilter = 'all' | 'win' | 'loss'
+
+const isoDaysBetween = (a: string, b: string) => {
+  if (!a || !b) return 0
+  const msA = Date.parse(`${a}T00:00:00Z`)
+  const msB = Date.parse(`${b}T00:00:00Z`)
+  if (!Number.isFinite(msA) || !Number.isFinite(msB)) return 0
+  return Math.round((msB - msA) / 86_400_000)
+}
+
+const fmtShortPeriod = (entry: string, exit: string) => {
+  const e = entry.slice(0, 10)
+  const x = exit.slice(0, 10)
+  if (!e && !x) return '—'
+  if (e.slice(0, 4) === x.slice(0, 4)) {
+    return `${e.slice(2, 4)}/${e.slice(5, 10)}~${x.slice(5, 10)}`
+  }
+  return `${e.slice(2, 4)}/${e.slice(5, 10)}~${x.slice(2, 4)}/${x.slice(5, 10)}`
+}
+
+function Stat({ label, value, color, hint }: { label: ReactNode; value: string; color?: string; hint?: string }) {
   // 长值 (如蒙卡回撤双值) 降一档字号, 保证单行不撑高卡片
   const compact = value.length > 12
   return (
-    <div className="min-w-0 rounded-btn border border-border/70 bg-elevated/70 px-3 py-2">
-      <div className="text-[11px] text-secondary">{label}</div>
+    <div className="min-w-0 rounded-btn border border-border/70 bg-elevated/70 px-3 py-2" title={hint || value}>
+      <div className="flex items-center justify-between gap-1 text-[11px] text-secondary">
+        <span className="min-w-0">{label}</span>
+        {hint && <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[9px] font-medium text-amber-600 dark:text-amber-400">未全覆盖</span>}
+      </div>
       <div
         className={`mt-1 break-words font-mono font-semibold leading-tight tracking-tight num ${compact ? 'text-xs xl:text-sm' : 'text-sm xl:text-[16px] xl:leading-6'}`}
         style={{ color: color ?? 'inherit' }}
-        title={value}
       >
         {value}
       </div>
     </div>
+  )
+}
+
+interface PickPeriodItem {
+  entry: string
+  exit: string
+  pnl_pct: number
+  pnl_amount: number | null
+  duration: number
+  exit_reason: string
+  trade: StrategyBacktestTrade
+}
+
+interface PickAnalysisRowData {
+  symbol: string
+  name: string
+  n_trades: number
+  total_return: number
+  win_rate: number
+  best: number
+  worst: number
+  wins: number
+  losses: number
+  avg_return: number
+  total_pnl_amount: number | null
+  avg_duration: number | null
+  first_entry: string
+  last_exit: string
+  periods: PickPeriodItem[]
+  year_counts: { year: string; count: number; pnlSum: number }[]
+}
+
+function FragmentRow({
+  row,
+  expanded,
+  active,
+  retBarPct,
+  winPct,
+  signalNames,
+  onOpenSymbol,
+  onToggleExpand,
+  onOpenTrade,
+}: {
+  row: PickAnalysisRowData
+  expanded: boolean
+  active: boolean
+  retBarPct: number
+  winPct: number
+  signalNames: Record<string, string>
+  onOpenSymbol: () => void
+  onToggleExpand: () => void
+  onOpenTrade: (trade: StrategyBacktestTrade) => void
+}) {
+  const isPos = Number(row.total_return ?? 0) >= 0
+  return (
+    <>
+      <tr
+        onClick={onOpenSymbol}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onOpenSymbol()
+          }
+        }}
+        role="button"
+        tabIndex={0}
+        title="点击查看该标的在回测期的K线 (标注每次买卖)"
+        className={`border-t border-border hover:bg-elevated/50 transition-colors group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-inset ${
+          active ? 'bg-accent/10' : ''
+        }`}
+      >
+        <td className="px-2.5 py-2 align-top">
+          <div className="font-medium text-xs text-foreground transition-colors group-hover:text-accent">
+            {row.name}
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] text-muted">{row.symbol}</div>
+        </td>
+        <td className="px-2 py-2 align-top">
+          <div className="whitespace-nowrap font-mono text-[11px] text-foreground">
+            {row.first_entry && row.last_exit ? `${row.first_entry} ~ ${row.last_exit}` : '—'}
+          </div>
+          {row.periods.length > 0 && row.periods.length <= 2 && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {row.periods.map((p, idx) => (
+                <span
+                  key={`${p.entry}-${p.exit}-${idx}`}
+                  className={`inline-flex items-center gap-1 rounded px-1 py-0.5 font-mono text-[10px] ${
+                    p.pnl_pct >= 0
+                      ? 'bg-bull/10 text-bull'
+                      : 'bg-bear/10 text-bear'
+                  }`}
+                >
+                  <span>{fmtShortPeriod(p.entry, p.exit)}</span>
+                  <span>{fmtPct(p.pnl_pct)}</span>
+                </span>
+              ))}
+            </div>
+          )}
+          {row.periods.length >= 3 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {row.year_counts.map(yc => (
+                <span
+                  key={yc.year}
+                  title={`${yc.year} 年交易 ${yc.count} 笔，累计收益 ${fmtPct(yc.pnlSum)}`}
+                  className={`rounded px-1 py-0.5 font-mono text-[10px] ${
+                    yc.pnlSum >= 0
+                      ? 'bg-bull/10 text-bull'
+                      : 'bg-bear/10 text-bear'
+                  }`}
+                >
+                  {yc.year}×{yc.count}
+                </span>
+              ))}
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onToggleExpand()
+                }}
+                className="inline-flex items-center gap-0.5 rounded border border-border/80 bg-surface px-1 py-0.5 text-[10px] text-secondary transition-colors hover:border-accent/40 hover:text-accent"
+              >
+                <span>明细</span>
+                <ChevronDown className={`h-2.5 w-2.5 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+          )}
+        </td>
+        <td className="px-2 py-2 text-right align-top whitespace-nowrap">
+          <div className="num text-xs font-medium text-foreground">{row.n_trades}次</div>
+          <div className="mt-0.5 text-[10px] text-muted">
+            <span className="text-bull">{row.wins}</span>/<span className="text-bear">{row.losses}</span>
+            {row.avg_duration != null && <span className="ml-1">{row.avg_duration.toFixed(1)}天</span>}
+          </div>
+        </td>
+        <td className="px-2 py-2 text-right align-top whitespace-nowrap">
+          <div className={`num text-xs font-semibold ${priceColorClass(row.total_return)}`}>
+            {fmtPct(row.total_return)}
+          </div>
+          <div className="mt-1 flex justify-end">
+            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-elevated">
+              <div
+                className={`h-full rounded-full ${isPos ? 'bg-bull/70' : 'bg-bear/70'}`}
+                style={{ width: `${Math.max(4, retBarPct)}%` }}
+              />
+            </div>
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] text-muted">
+            {row.total_pnl_amount != null ? fmtSignedMoney(row.total_pnl_amount) : `均 ${fmtPct(row.avg_return)}`}
+          </div>
+        </td>
+        <td className="px-2 py-2 text-right align-top whitespace-nowrap">
+          <div className="num text-xs text-foreground">{fmtPct(row.win_rate)}</div>
+          <div className="mt-1 flex justify-end">
+            <div className="h-1.5 w-12 overflow-hidden rounded-full bg-elevated">
+              <div
+                className="h-full rounded-full bg-bull/70"
+                style={{ width: `${winPct}%` }}
+              />
+            </div>
+          </div>
+        </td>
+        <td className="px-2.5 py-2 text-right align-top whitespace-nowrap">
+          <div className={`num text-[11px] font-medium ${priceColorClass(row.best)}`}>{fmtPct(row.best)}</div>
+          <div className={`mt-0.5 num text-[11px] ${priceColorClass(row.worst)}`}>{fmtPct(row.worst)}</div>
+        </td>
+      </tr>
+      {expanded && row.periods.length >= 3 && (
+        <tr className="border-t border-border/50 bg-base/40">
+          <td colSpan={6} className="px-3 py-2">
+            <div className="flex flex-wrap gap-1.5">
+              {row.periods.map((p, idx) => (
+                <button
+                  key={`${row.symbol}-p-${p.entry}-${p.exit}-${idx}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onOpenTrade(p.trade)
+                  }}
+                  title="点击查看该笔交易的K线回放"
+                  className="inline-flex items-center gap-1.5 rounded-btn border border-border/80 bg-surface px-2 py-1 text-[11px] transition-colors hover:border-accent/40 hover:bg-elevated/60"
+                >
+                  <span className="font-mono text-secondary">{p.entry} ~ {p.exit}</span>
+                  <span className="text-[10px] text-muted">{p.duration}天</span>
+                  <span className={`font-mono font-medium ${priceColorClass(p.pnl_pct)}`}>{fmtPct(p.pnl_pct)}</span>
+                  <ExitReasonBadge reason={p.exit_reason} signalId={p.trade.exit_signal_id} signalNames={signalNames} />
+                </button>
+              ))}
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
   )
 }
 
@@ -996,6 +1229,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const [selectedStrategy, setSelectedStrategy] = useState<string | null>(saved?.selectedStrategy ?? null)
   const [strategyGroup, setStrategyGroup] = useState<StrategyGroup>('all')
   const [libraryGroup, setLibraryGroup] = useState('all')
+  const [regimeFilter, setRegimeFilter] = useState<string>('all')
   const [symbols, setSymbols] = useState(snapshotInput?.symbols.join(',') ?? saved?.symbols ?? '')
   const [assetType, setAssetType] = useState<'stock' | 'etf'>(snapshotInput ? 'stock' : saved?.assetType ?? 'stock')
   const [priceBasis, setPriceBasis] = useState<BacktestPriceBasis>(snapshotInput ? 'qfq' : readPriceBasis(saved?.priceBasis))
@@ -1145,6 +1379,22 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const [dailyPage, setDailyPage] = useState(0)
   const [tradePage, setTradePage] = useState(0)
   const [tradePageSize, setTradePageSize] = useState(10)
+  const [picksSort, setPicksSort] = useState<{ key: PicksSortKey; dir: 'asc' | 'desc' }>({ key: 'total_return', dir: 'desc' })
+  const [picksFilter, setPicksFilter] = useState<PicksFilter>('all')
+  const [expandedPickSymbols, setExpandedPickSymbols] = useState<Set<string>>(() => new Set())
+  const togglePicksSort = (key: PicksSortKey) => {
+    setPicksSort(prev => prev.key === key
+      ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' }
+      : { key, dir: key === 'symbol' || key === 'first_entry' ? 'asc' : 'desc' })
+  }
+  const togglePickExpanded = (symbol: string) => {
+    setExpandedPickSymbols(prev => {
+      const next = new Set(prev)
+      if (next.has(symbol)) next.delete(symbol)
+      else next.add(symbol)
+      return next
+    })
+  }
   /** 回测K线覆盖层: 单笔交易回放 / 标的全区间回放, 由 union 保证至多开一个 */
   const [chartOverlay, setChartOverlay] = useState<
     | { kind: 'trade'; trade: StrategyBacktestTrade; source: TradeNavSource }
@@ -1167,11 +1417,20 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const libraryGroups = useMemo(() => strategyChoiceGroups(strategyList), [strategyList])
   const effectiveLibraryGroup = libraryGroup === 'all' || libraryGroups.some(group => group.id === libraryGroup)
     ? libraryGroup : 'all'
-  const filteredStrategyList = useMemo(() => selectableStrategies(strategyList, selectedStrategy ? [selectedStrategy] : [])
+  const baseFilteredStrategyList = useMemo(() => selectableStrategies(strategyList, selectedStrategy ? [selectedStrategy] : [])
     .filter(st => (st.id === selectedStrategy && st.library?.archived)
       || ((strategyGroup === 'all' || st.source === strategyGroup)
         && (effectiveLibraryGroup === 'all' || (st.library?.group ?? '') === effectiveLibraryGroup))),
   [strategyGroup, strategyList, selectedStrategy, effectiveLibraryGroup])
+  const regimeTabs = useMemo(() => buildRegimeTabs(baseFilteredStrategyList), [baseFilteredStrategyList])
+  const activeRegimeFilter = regimeTabs?.some(tab => tab.key === regimeFilter) ? regimeFilter : 'all'
+  const filteredStrategyList = useMemo(() => {
+    if (activeRegimeFilter === 'all') return baseFilteredStrategyList
+    return baseFilteredStrategyList
+      .filter(st => st.regime_label === activeRegimeFilter)
+      .slice()
+      .sort(compareByValidationReturn)
+  }, [baseFilteredStrategyList, activeRegimeFilter])
   // 校验 localStorage 里保存的上次选中策略是否仍存在(本地开发残留的自定义策略
   // 拉新代码后会失效,导致 strategyGet 一直 404/加载中)。列表就绪后若失效,
   // 连带清除其专属的 params/overrides/result(这些是该策略的运行配置/产物,
@@ -1284,6 +1543,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       setResultTab('daily')
       setDailyPage(0)
       setTradePage(0)
+      setPicksFilter('all')
+      setExpandedPickSymbols(new Set())
       if (snapshotInput) return
       storage.strategyBacktestLast.set({
         selectedStrategy,
@@ -1423,13 +1684,42 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     return null
   }
 
-  const benchmarkReturn = useMemo(() => {
-    const values = (result?.benchmark_curve ?? [])
-      .map(r => Number(r.close ?? r.value))
-      .filter(v => Number.isFinite(v) && v > 0)
-    if (values.length < 2) return null
-    return values[values.length - 1] / values[0] - 1
-  }, [result?.benchmark_curve])
+  const benchmarkCoverage = useMemo(() => {
+    const eqDates = (result?.equity_curve ?? [])
+      .map(r => String(r.date).slice(0, 10))
+      .filter(Boolean)
+      .sort()
+    const eqStart = eqDates[0] ?? ''
+    const eqEnd = eqDates[eqDates.length - 1] ?? ''
+    const aligned = (result?.benchmark_curve ?? [])
+      .map(r => ({ date: String(r.date).slice(0, 10), close: Number(r.close ?? r.value) }))
+      .filter(r => r.date && Number.isFinite(r.close) && r.close > 0 && (!eqStart || r.date >= eqStart) && (!eqEnd || r.date <= eqEnd))
+      .sort((a, b) => a.date.localeCompare(b.date))
+    const bmStart = aligned[0]?.date ?? ''
+    const bmEnd = aligned[aligned.length - 1]?.date ?? ''
+    const benchmarkReturn = aligned.length >= 2 ? aligned[aligned.length - 1].close / aligned[0].close - 1 : null
+    const incomplete = eqDates.length >= 2 && (
+      aligned.length < 2
+      || isoDaysBetween(eqStart, bmStart) > 15
+      || isoDaysBetween(bmEnd, eqEnd) > 15
+    )
+    return { eqStart, eqEnd, bmStart, bmEnd, benchmarkReturn, incomplete }
+  }, [result?.equity_curve, result?.benchmark_curve])
+  const benchmarkReturn = benchmarkCoverage.benchmarkReturn
+
+  const syncBenchmark = useMutation({
+    mutationFn: () => {
+      const startRef = benchmarkCoverage.eqStart || start || DEFAULT_INITIAL_START_DATE
+      const neededDays = Math.min(5000, Math.max(365, isoDaysBetween(startRef, TODAY) + 60))
+      return api.syncIndexDaily(neededDays, ['000001.SH'])
+    },
+    onSuccess: data => {
+      queryClient.invalidateQueries({ queryKey: QK.dataStatus })
+      toast(`上证指数已同步（写入 ${data.rows_written} 条），正在重跑回测`, 'success')
+      handleRun(true, true)
+    },
+    onError: e => toast(`上证指数同步失败 · ${String((e as Error)?.message || e)}`, 'error'),
+  })
 
   const strategyReturn = pick('total_return') as number | null
   const excessReturn = strategyReturn != null && benchmarkReturn != null
@@ -1490,10 +1780,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         num(t.shares), num(t.entry_value), num(t.exit_value), num(t.pnl_amount)].map(csvEsc).join(','))
     }
 
-    lines.push('', '# 分标的统计', 'symbol,n_trades,total_return,win_rate,best,worst')
-    for (const p of result.per_symbol_stats ?? []) {
+    lines.push('', '# 分标的统计', 'symbol,n_trades,total_return,win_rate,best,worst,first_entry,last_exit,avg_duration,total_pnl_amount')
+    for (const p of pickAnalysisRows) {
       lines.push([p.symbol, num(p.n_trades), num(p.total_return), num(p.win_rate),
-        num(p.best), num(p.worst)].join(','))
+        num(p.best), num(p.worst), p.first_entry, p.last_exit,
+        p.avg_duration != null ? p.avg_duration.toFixed(1) : '',
+        p.total_pnl_amount != null ? String(Math.round(p.total_pnl_amount * 100) / 100) : ''].join(','))
     }
 
     const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
@@ -1527,6 +1819,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       applyAllRange()
       return
     }
+    if (range.unit === 'initial') {
+      setStart(normalizeInitialDate(range.date))
+      setEnd(formatDate(new Date()))
+      return
+    }
     applyRange(quickRangeMonths(range))
   }
 
@@ -1536,7 +1833,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     return normalized
   }
 
-  const updateQuickRange = (id: string, patch: Partial<Pick<QuickRangeConfig, 'enabled' | 'unit' | 'value'>>) => {
+  const updateQuickRange = (id: string, patch: Partial<Pick<QuickRangeConfig, 'enabled' | 'unit' | 'value' | 'date'>>) => {
+    if (patch.date && ISO_DATE_RE.test(patch.date)) {
+      storage.backtestInitialDate.set(patch.date)
+    }
     setQuickRanges(prev => {
       const current = prev.find(range => range.id === id)
       if (patch.enabled === false && current?.enabled && prev.filter(range => range.enabled).length <= 1) return prev
@@ -1550,11 +1850,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const visibleQuickRanges = quickRanges.filter(range => range.enabled)
   const matchedQuickRange = visibleQuickRanges.find(range => range.unit === 'all'
     ? end === TODAY && (start === earliestDate || start === '')
-    : end === TODAY && start === monthsAgo(quickRangeMonths(range))
+    : range.unit === 'initial'
+      ? end === TODAY && start === normalizeInitialDate(range.date)
+      : end === TODAY && start === monthsAgo(quickRangeMonths(range))
   )
   const rangeKey = matchedQuickRange?.id ?? 'custom'
   const rangeTitle = matchedQuickRange ? quickRangeTitle(matchedQuickRange) : '自定义区间'
-  const rangeButtonCls = (key: string) => `rounded-btn px-2 py-1 text-[11px] font-medium transition-colors ${rangeKey === key
+  const rangeButtonCls = (key: string) => `whitespace-nowrap rounded-btn px-1.5 py-1 text-[11px] font-medium transition-colors ${rangeKey === key
     ? 'bg-accent/15 text-accent'
     : 'text-muted hover:bg-elevated/70 hover:text-secondary'
   }`
@@ -1622,10 +1924,115 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     return names
   }, [result?.trades])
 
+  const pickAnalysisRows = useMemo(() => {
+    const stats = result?.per_symbol_stats ?? []
+    if (stats.length === 0) return []
+    const tradesBySymbol = new Map<string, StrategyBacktestTrade[]>()
+    for (const t of result?.trades ?? []) {
+      const list = tradesBySymbol.get(t.symbol)
+      if (list) list.push(t)
+      else tradesBySymbol.set(t.symbol, [t])
+    }
+    return stats.map(r => {
+      const symTrades = [...(tradesBySymbol.get(r.symbol) ?? [])]
+        .sort((a, b) => String(a.entry_date).localeCompare(String(b.entry_date)))
+      const periods = symTrades.map(t => ({
+        entry: String(t.entry_date).slice(0, 10),
+        exit: String(t.exit_date).slice(0, 10),
+        pnl_pct: Number(t.pnl_pct ?? 0),
+        pnl_amount: t.pnl_amount != null && Number.isFinite(Number(t.pnl_amount)) ? Number(t.pnl_amount) : null,
+        duration: Number(t.duration ?? 0),
+        exit_reason: t.exit_reason ?? '',
+        trade: t,
+      }))
+      const wins = periods.length > 0
+        ? periods.filter(p => p.pnl_pct > 0).length
+        : Math.round(Number(r.n_trades ?? 0) * Number(r.win_rate ?? 0))
+      const losses = Math.max(0, Number(r.n_trades ?? periods.length) - wins)
+      const avg_return = periods.length > 0
+        ? periods.reduce((acc, p) => acc + p.pnl_pct, 0) / periods.length
+        : (Number(r.n_trades ?? 0) > 0 ? Number(r.total_return ?? 0) / Number(r.n_trades) : 0)
+      const pnlValues = periods.map(p => p.pnl_amount).filter((v): v is number => v != null)
+      const total_pnl_amount = pnlValues.length > 0 ? pnlValues.reduce((acc, v) => acc + v, 0) : null
+      const avg_duration = periods.length > 0
+        ? periods.reduce((acc, p) => acc + p.duration, 0) / periods.length
+        : null
+      const first_entry = periods[0]?.entry ?? ''
+      const last_exit = periods.reduce((acc, p) => (p.exit > acc ? p.exit : acc), '')
+      const yearMap = new Map<string, { year: string; count: number; pnlSum: number }>()
+      for (const p of periods) {
+        const year = p.entry.slice(0, 4)
+        if (!year) continue
+        const cur = yearMap.get(year) ?? { year, count: 0, pnlSum: 0 }
+        cur.count += 1
+        cur.pnlSum += p.pnl_pct
+        yearMap.set(year, cur)
+      }
+      const year_counts = [...yearMap.values()].sort((a, b) => a.year.localeCompare(b.year))
+      return {
+        ...r,
+        name: symbolNames[r.symbol] || r.symbol,
+        wins,
+        losses,
+        avg_return,
+        total_pnl_amount,
+        avg_duration,
+        first_entry,
+        last_exit,
+        periods,
+        year_counts,
+      }
+    })
+  }, [result?.per_symbol_stats, result?.trades, symbolNames])
+
+  const pickSummary = useMemo(() => {
+    const totalCount = pickAnalysisRows.length
+    const winCount = pickAnalysisRows.filter(r => Number(r.total_return) > 0).length
+    const lossCount = totalCount - winCount
+    const overallFirstEntry = pickAnalysisRows
+      .map(r => r.first_entry)
+      .filter(Boolean)
+      .sort()[0] ?? ''
+    const overallLastExit = pickAnalysisRows
+      .map(r => r.last_exit)
+      .filter(Boolean)
+      .sort()
+      .pop() ?? ''
+    const pnlRows = pickAnalysisRows.map(r => r.total_pnl_amount).filter((v): v is number => v != null)
+    const totalRealizedPnl = pnlRows.length > 0 ? pnlRows.reduce((acc, v) => acc + v, 0) : null
+    const allPeriods = pickAnalysisRows.flatMap(r => r.periods)
+    const avgDurationAll = allPeriods.length > 0
+      ? allPeriods.reduce((acc, p) => acc + p.duration, 0) / allPeriods.length
+      : null
+    const maxAbsPickReturn = pickAnalysisRows.reduce((m, r) => Math.max(m, Math.abs(Number(r.total_return ?? 0))), 0)
+    return { totalCount, winCount, lossCount, overallFirstEntry, overallLastExit, totalRealizedPnl, avgDurationAll, maxAbsPickReturn }
+  }, [pickAnalysisRows])
+
+  const filteredSortedPickRows = useMemo(() => {
+    const filtered = pickAnalysisRows.filter(r => picksFilter === 'all'
+      ? true
+      : picksFilter === 'win' ? Number(r.total_return) > 0 : Number(r.total_return) <= 0)
+    const mult = picksSort.dir === 'asc' ? 1 : -1
+    return [...filtered].sort((a, b) => {
+      let cmp = 0
+      if (picksSort.key === 'symbol') cmp = a.symbol.localeCompare(b.symbol)
+      else if (picksSort.key === 'first_entry') {
+        if (!a.first_entry && !b.first_entry) cmp = 0
+        else if (!a.first_entry) return 1
+        else if (!b.first_entry) return -1
+        else cmp = a.first_entry.localeCompare(b.first_entry)
+      } else {
+        cmp = Number(a[picksSort.key] ?? 0) - Number(b[picksSort.key] ?? 0)
+      }
+      if (cmp !== 0) return cmp * mult
+      return a.symbol.localeCompare(b.symbol)
+    })
+  }, [pickAnalysisRows, picksFilter, picksSort])
+
   // 策略分析弹窗的切标的候选 (与表格同序, 保证计数与「上一只/下一只」一致)
   const picksNavItems = useMemo(
-    () => toNavItems(result?.per_symbol_stats ?? []),
-    [result?.per_symbol_stats],
+    () => toNavItems(filteredSortedPickRows),
+    [filteredSortedPickRows],
   )
 
   // ===== 单笔回放的切交易链 =====
@@ -1749,6 +2156,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     : '选择策略后可调整参数 / 过滤 / 买卖触发器 / 权重 / 风控'
   const selectedStrategyName = detail?.name ?? strategyList.find(st => st.id === selectedStrategy)?.name ?? '未选择策略'
   const selectedStrategySource = detail?.source ?? strategyList.find(st => st.id === selectedStrategy)?.source
+  const selectedStrategyRegime = strategyList.find(st => st.id === selectedStrategy)?.regime_label ?? detail?.regime_label
   const stockPoolCount = symbols.split(',').map(s => s.trim()).filter(Boolean).length
   const stockPoolSummary = stockPoolCount > 0 ? `股票池 已限定 ${stockPoolCount} 只` : '股票池 全市场'
   const resultStartDate = result?.config?.start ?? result?.equity_curve?.[0]?.date ?? start
@@ -1974,6 +2382,37 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 </select>
               </div>
             )}
+            {regimeTabs && (
+              <div className="flex flex-wrap items-center gap-1 border-b border-border/60 bg-base/20 px-1 py-1" role="tablist" aria-label="市场风格筛选">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeRegimeFilter === 'all'}
+                  onClick={() => setRegimeFilter('all')}
+                  className={`rounded-btn border px-1.5 py-0.5 text-[10px] whitespace-nowrap transition-colors ${activeRegimeFilter === 'all'
+                    ? 'border-accent/40 bg-accent/10 font-medium text-accent'
+                    : 'border-transparent text-secondary hover:bg-elevated hover:text-foreground'
+                  }`}
+                >
+                  全部风格<span className="ml-0.5 tabular-nums text-muted">{baseFilteredStrategyList.length}</span>
+                </button>
+                {regimeTabs.map(tab => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeRegimeFilter === tab.key}
+                    onClick={() => setRegimeFilter(tab.key)}
+                    className={`rounded-btn border px-1.5 py-0.5 text-[10px] whitespace-nowrap transition-colors ${activeRegimeFilter === tab.key
+                      ? 'border-accent/40 bg-accent/10 font-medium text-accent'
+                      : 'border-transparent text-secondary hover:bg-elevated hover:text-foreground'
+                    }`}
+                  >
+                    {tab.name}<span className="ml-0.5 tabular-nums text-muted">{tab.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-1 overflow-y-auto p-1" style={{ maxHeight: strategyListMaxH }}>
             {strategies.isLoading && (
               <span className="text-xs text-muted px-2 py-1">加载中…</span>
@@ -1988,7 +2427,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   if (st.id !== selectedStrategy) setCandidateFilterVersion(undefined)
                   setSelectedStrategy(st.id)
                 }}
-                className={`px-2 py-1 rounded-btn text-[11px] border transition-all duration-150 ease-smooth cursor-pointer
+                title={formatValidationTitle(st.regime_label, st.validation_summary)}
+                className={`inline-flex items-center flex-wrap gap-y-0.5 px-2 py-1 rounded-btn text-[11px] border text-left transition-all duration-150 ease-smooth cursor-pointer
                   ${selectedStrategy === st.id
                     ? 'border-accent/50 bg-accent/10 text-accent shadow-[0_0_10px_rgba(59,130,246,0.1)]'
                     : 'border-border bg-base text-secondary hover:border-accent/40'
@@ -1997,6 +2437,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 <span className="font-medium">{strategyOptionLabel(st)}</span>
                 {st.timeframes?.includes('1m') && (
                   <span className="ml-1 text-[8px] px-1 py-px rounded border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400">分钟</span>
+                )}
+                {st.regime_label && (
+                  <span className={`ml-1 text-[8px] px-1 py-px rounded border font-medium whitespace-nowrap ${regimeBadgeCls(st.regime_label)}`}>
+                    {regimeShortLabel(st.regime_label)}
+                  </span>
                 )}
                 {st.source && (
 
@@ -2050,6 +2495,11 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 {SRC_MAP[selectedStrategySource] ?? selectedStrategySource}
               </span>
             )}
+            {selectedStrategyRegime && (
+              <span className={`shrink-0 whitespace-nowrap text-[8px] px-1 py-px rounded border font-medium ${regimeBadgeCls(selectedStrategyRegime)}`}>
+                {selectedStrategyRegime}
+              </span>
+            )}
           </span>
           <span className="mt-1 block text-[10px] font-medium text-secondary">{stockPoolSummary}</span>
           <span className="mt-1 block text-[10px] leading-4 text-muted">{advancedSummary}</span>
@@ -2057,14 +2507,16 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 
         <div className="rounded-btn border border-border bg-surface p-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <div className="text-xs font-medium text-foreground">回测区间</div>
-              {!snapshotInput && <WarmupBadge />}
-            </div>
-            <span className="shrink-0 rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
+            <div className="shrink-0 whitespace-nowrap text-xs font-medium text-foreground">回测区间</div>
+            <span className="shrink-0 whitespace-nowrap rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
               {rangeTitle}
             </span>
           </div>
+          {!snapshotInput && (
+            <div className="mt-1 flex items-center">
+              <WarmupBadge />
+            </div>
+          )}
 
           <div className="mt-2 grid grid-cols-2 gap-2">
             <div>
@@ -2098,13 +2550,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
           ) : (
             <>
               <div className="mt-2 flex items-center gap-1">
-                <div className="flex min-w-0 flex-1 rounded-input bg-base/60 p-0.5">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 rounded-input bg-base/60 p-0.5">
                   {visibleQuickRanges.map(range => (
                     <button
                       key={range.id}
                       type="button"
                       onClick={() => applyQuickRange(range)}
-                      className={`${rangeButtonCls(range.id)} flex-1`}
+                      className={`${rangeButtonCls(range.id)} flex-auto`}
                     >
                       {quickRangeLabel(range)}
                     </button>
@@ -2128,13 +2580,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 <div className="mt-2 rounded-input border border-border/60 bg-base/50 p-2">
                   <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] text-muted">
                     <span>快捷区间</span>
-                    <span>月 1-120 / 年 1-10</span>
+                    <span>月 1-120 / 年 1-10 / 初始日期可改</span>
                   </div>
                   <div className="space-y-1.5">
                     {quickRanges.map((range, index) => {
-                      const limits = range.unit === 'all' ? null : QUICK_RANGE_LIMITS[range.unit]
+                      const limits = range.unit === 'all' || range.unit === 'initial' ? null : QUICK_RANGE_LIMITS[range.unit]
                       return (
-                        <div key={range.id} className="grid grid-cols-[3rem_1fr_4.5rem] items-center gap-1.5">
+                        <div key={range.id} className="grid grid-cols-[2.5rem_4.5rem_minmax(0,1fr)] items-center gap-1.5">
                           <label className="flex items-center gap-1 text-[11px] text-secondary">
                             <input
                               type="checkbox"
@@ -2151,18 +2603,33 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                           >
                             <option value="month">月</option>
                             <option value="year">年</option>
+                            <option value="initial">初始</option>
                             <option value="all">全部</option>
                           </select>
-                          <input
-                            type="number"
-                            min={limits?.min}
-                            max={limits?.max}
-                            disabled={range.unit === 'all'}
-                            value={range.unit === 'all' ? '' : range.value}
-                            onChange={e => updateQuickRange(range.id, { value: Number(e.target.value) })}
-                            placeholder="—"
-                            className={`${INPUT_CLS} ${range.unit === 'all' ? 'opacity-50' : ''}`}
-                          />
+                          {range.unit === 'initial' ? (
+                            <input
+                              type="date"
+                              aria-label="初始起始日期"
+                              value={normalizeInitialDate(range.date)}
+                              onChange={e => {
+                                if (ISO_DATE_RE.test(e.target.value)) {
+                                  updateQuickRange(range.id, { date: e.target.value })
+                                }
+                              }}
+                              className={INPUT_CLS}
+                            />
+                          ) : (
+                            <input
+                              type="number"
+                              min={limits?.min}
+                              max={limits?.max}
+                              disabled={range.unit === 'all'}
+                              value={range.unit === 'all' ? '' : range.value}
+                              onChange={e => updateQuickRange(range.id, { value: Number(e.target.value) })}
+                              placeholder="—"
+                              className={`${INPUT_CLS} ${range.unit === 'all' ? 'opacity-50' : ''}`}
+                            />
+                          )}
                         </div>
                       )
                     })}
@@ -2784,8 +3251,16 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                   color={statValueColor(strategyReturn)} />
                 <Stat label={<MetricLabel label="年化" metric="annualReturn" />} value={pick('annual_return') != null ? fmtPct(pick('annual_return') as number) : '—'}
                   color={statValueColor(pick('annual_return') as number)} />
-                <Stat label={<MetricLabel label="同期上证" metric="benchmarkReturn" />} value={benchmarkReturn != null ? fmtPct(benchmarkReturn) : '—'}
-                  color={statValueColor(benchmarkReturn)} />
+                <Stat
+                  label={<MetricLabel label="同期上证" metric="benchmarkReturn" />}
+                  value={benchmarkReturn != null ? fmtPct(benchmarkReturn) : '—'}
+                  color={statValueColor(benchmarkReturn)}
+                  hint={benchmarkCoverage.incomplete
+                    ? (benchmarkCoverage.bmStart
+                      ? `上证指数本地仅覆盖 ${benchmarkCoverage.bmStart} ~ ${benchmarkCoverage.bmEnd}，未完整覆盖回测区间 ${benchmarkCoverage.eqStart} ~ ${benchmarkCoverage.eqEnd}`
+                      : `上证指数本地数据缺失，无法覆盖回测区间 ${benchmarkCoverage.eqStart} ~ ${benchmarkCoverage.eqEnd}`)
+                    : undefined}
+                />
                 <Stat label={<MetricLabel label="超额收益" metric="excessReturn" />} value={excessReturn != null ? fmtPct(excessReturn) : '—'}
                   color={statValueColor(excessReturn)} />
                 <Stat label={<MetricLabel label="夏普" metric="sharpe" />} value={pick('sharpe') != null ? Number(pick('sharpe')).toFixed(2) : '—'} />
@@ -2840,9 +3315,33 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 
             {/* 净值曲线 */}
             {result.equity_curve.length > 0 && (
-              <div className="rounded-card border border-border overflow-hidden">
-                <StrategyNavChart result={result} />
-              </div>
+              <>
+                {benchmarkCoverage.incomplete && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] leading-5 text-secondary">
+                    <span className="flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        <span className="font-medium text-amber-700 dark:text-amber-300">同期上证指数未同步完整：</span>
+                        {benchmarkCoverage.bmStart
+                          ? `本地仅覆盖 ${benchmarkCoverage.bmStart} ~ ${benchmarkCoverage.bmEnd}（回测区间 ${benchmarkCoverage.eqStart} ~ ${benchmarkCoverage.eqEnd}）`
+                          : `本地缺少回测区间 ${benchmarkCoverage.eqStart} ~ ${benchmarkCoverage.eqEnd} 的上证指数日K`}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => syncBenchmark.mutate()}
+                      disabled={syncBenchmark.isPending}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-btn border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-300"
+                    >
+                      {syncBenchmark.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                      {syncBenchmark.isPending ? '同步上证指数中…' : '同步上证指数并重跑'}
+                    </button>
+                  </div>
+                )}
+                <div className="rounded-card border border-border overflow-hidden">
+                  <StrategyNavChart result={result} />
+                </div>
+              </>
             )}
 
             {Array.isArray(result.stats.return_distribution) && result.stats.return_distribution.length > 0 && (
@@ -3082,53 +3581,141 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 )}
 
                 {resultTab === 'picks' && (
-                  <div className="table-scroll">
-                    <table className="w-full text-sm">
-                      <thead className="bg-elevated">
-                        <tr className="text-left text-secondary">
-                          <th className="px-4 py-2.5 font-medium">标的</th>
-                          <th className="px-4 py-2.5 font-medium text-right">入选次数</th>
-                          <th className="px-4 py-2.5 font-medium text-right">总收益</th>
-                          <th className="px-4 py-2.5 font-medium text-right">胜率</th>
-                          <th className="px-4 py-2.5 font-medium text-right">最佳</th>
-                          <th className="px-4 py-2.5 font-medium text-right">最差</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {result.per_symbol_stats.map((r) => (
-                          <tr
-                            key={r.symbol}
-                            onClick={() => setChartOverlay({ kind: 'symbol', symbol: r.symbol })}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault()
-                                setChartOverlay({ kind: 'symbol', symbol: r.symbol })
-                              }
-                            }}
-                            role="button"
-                            tabIndex={0}
-                            title="点击查看该标的在回测期的K线 (标注每次买卖)"
-                            className={`border-t border-border hover:bg-elevated/50 transition-colors group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-inset ${
-                              r.symbol === picksSymbol ? 'bg-accent/10' : ''
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-base/30 px-4 py-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-secondary">
+                        <span>
+                          标的 <b className="font-mono text-foreground">{pickSummary.totalCount}</b> 只
+                          （盈利 <b className="font-mono text-bull">{pickSummary.winCount}</b> / 亏损 <b className="font-mono text-bear">{pickSummary.lossCount}</b>
+                          {pickSummary.totalCount > 0 && ` · 胜率 ${((pickSummary.winCount / pickSummary.totalCount) * 100).toFixed(1)}%`}）
+                        </span>
+                        {pickSummary.overallFirstEntry && pickSummary.overallLastExit && (
+                          <span className="font-mono text-muted">
+                            交易跨度 {pickSummary.overallFirstEntry} ~ {pickSummary.overallLastExit}
+                          </span>
+                        )}
+                        {pickSummary.totalRealizedPnl != null && (
+                          <span>
+                            总实现盈亏 <b className={`font-mono ${priceColorClass(pickSummary.totalRealizedPnl)}`}>{fmtSignedMoney(pickSummary.totalRealizedPnl)}</b>
+                          </span>
+                        )}
+                        {pickSummary.avgDurationAll != null && (
+                          <span>
+                            平均持仓 <b className="font-mono text-foreground">{pickSummary.avgDurationAll.toFixed(1)}</b> 天
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 rounded-input bg-surface p-0.5 border border-border/70">
+                        {([
+                          { id: 'all', label: `全部 (${pickSummary.totalCount})` },
+                          { id: 'win', label: `盈利 (${pickSummary.winCount})` },
+                          { id: 'loss', label: `亏损 (${pickSummary.lossCount})` },
+                        ] as const).map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPicksFilter(opt.id)}
+                            className={`whitespace-nowrap rounded-btn px-2 py-0.5 text-[11px] font-medium transition-colors ${picksFilter === opt.id
+                              ? 'bg-accent/15 text-accent'
+                              : 'text-muted hover:text-secondary'
                             }`}
                           >
-                            <td className="px-4 py-2">
-                              <div className="font-medium text-foreground transition-colors group-hover:text-accent">
-                                {symbolNames[r.symbol] || r.symbol}
-                              </div>
-                              <div className="mt-0.5 font-mono text-[11px] text-muted">{r.symbol}</div>
-                            </td>
-                            <td className="px-4 py-2 text-right num">{r.n_trades}</td>
-                            <td className={`px-4 py-2 text-right num ${priceColorClass(r.total_return)}`}>
-                              {fmtPct(r.total_return)}
-                            </td>
-                            <td className="px-4 py-2 text-right num">{fmtPct(r.win_rate)}</td>
-                            <td className={`px-4 py-2 text-right num ${priceColorClass(r.best)}`}>{fmtPct(r.best)}</td>
-                          <td className={`px-4 py-2 text-right num ${priceColorClass(r.worst)}`}>{fmtPct(r.worst)}</td>
-                        </tr>
+                            {opt.label}
+                          </button>
                         ))}
-                      </tbody>
-                    </table>
+                      </div>
+                    </div>
+
+                    <div className="table-scroll">
+                      <table className="w-full text-xs">
+                        <thead className="bg-elevated">
+                          <tr className="text-left text-secondary">
+                            {([
+                              { key: 'symbol', label: '标的', align: 'left' },
+                              { key: 'first_entry', label: '交易时段', align: 'left' },
+                              { key: 'n_trades', label: '次数/持仓', align: 'right' },
+                              { key: 'total_return', label: '总收益', align: 'right' },
+                              { key: 'win_rate', label: '胜率', align: 'right' },
+                            ] as const).map(col => {
+                              const active = picksSort.key === col.key
+                              const ariaSort = active ? (picksSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'
+                              const Icon = active ? (picksSort.dir === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
+                              return (
+                                <th
+                                  key={col.key}
+                                  aria-sort={ariaSort}
+                                  className={`${col.key === 'symbol' ? 'px-2.5' : 'px-2'} py-2 font-medium whitespace-nowrap ${col.align === 'right' ? 'text-right' : 'text-left'}`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => togglePicksSort(col.key)}
+                                    className={`inline-flex items-center gap-0.5 transition-colors hover:text-foreground ${active ? 'text-accent' : 'text-secondary'}`}
+                                  >
+                                    <span>{col.label}</span>
+                                    <Icon className={`h-3 w-3 ${active ? 'opacity-100' : 'opacity-45'}`} />
+                                  </button>
+                                </th>
+                              )
+                            })}
+                            <th
+                              aria-sort={picksSort.key === 'best' || picksSort.key === 'worst'
+                                ? (picksSort.dir === 'asc' ? 'ascending' : 'descending')
+                                : 'none'}
+                              className="px-2.5 py-2 text-right font-medium whitespace-nowrap"
+                            >
+                              <div className="inline-flex items-center justify-end gap-1">
+                                {(['best', 'worst'] as const).map((k, idx) => {
+                                  const active = picksSort.key === k
+                                  const Icon = active ? (picksSort.dir === 'asc' ? ArrowUp : ArrowDown) : null
+                                  return (
+                                    <span key={k} className="inline-flex items-center gap-0.5">
+                                      {idx > 0 && <span className="text-muted/60">/</span>}
+                                      <button
+                                        type="button"
+                                        onClick={() => togglePicksSort(k)}
+                                        className={`inline-flex items-center gap-0.5 transition-colors hover:text-foreground ${active ? 'text-accent' : 'text-secondary'}`}
+                                      >
+                                        <span>{k === 'best' ? '最佳' : '最差'}</span>
+                                        {Icon && <Icon className="h-3 w-3" />}
+                                      </button>
+                                    </span>
+                                  )
+                                })}
+                              </div>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredSortedPickRows.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="px-4 py-8 text-center text-xs text-muted">
+                                当前筛选下没有匹配标的
+                              </td>
+                            </tr>
+                          ) : filteredSortedPickRows.map((r) => {
+                            const expanded = expandedPickSymbols.has(r.symbol)
+                            const retBarPct = pickSummary.maxAbsPickReturn > 0
+                              ? Math.min(100, (Math.abs(Number(r.total_return ?? 0)) / pickSummary.maxAbsPickReturn) * 100)
+                              : 0
+                            const winPct = Math.max(0, Math.min(100, Number(r.win_rate ?? 0) * 100))
+                            return (
+                              <FragmentRow
+                                key={r.symbol}
+                                row={r}
+                                expanded={expanded}
+                                active={r.symbol === picksSymbol}
+                                retBarPct={retBarPct}
+                                winPct={winPct}
+                                signalNames={signalNames}
+                                onOpenSymbol={() => setChartOverlay({ kind: 'symbol', symbol: r.symbol })}
+                                onToggleExpand={() => togglePickExpanded(r.symbol)}
+                                onOpenTrade={trade => setChartOverlay({ kind: 'trade', trade, source: 'trades' })}
+                              />
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 )}
 

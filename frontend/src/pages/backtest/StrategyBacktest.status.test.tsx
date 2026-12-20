@@ -35,6 +35,7 @@ vi.mock('@/lib/api', () => ({
   preferences: vi.fn(async () => ({})),
   dataSources: vi.fn(async () => []),
   regimeRecompute: vi.fn(async () => ({ ok: true, computed: 0 })),
+  syncIndexDaily: vi.fn(async () => ({ status: 'ok', index_count: 1, rows_written: 1445 })),
   strategySaveConfig: vi.fn(async () => ({ ok: true })),
   researchCandidateCreate: vi.fn(async () => ({})),
   },
@@ -47,6 +48,9 @@ vi.mock('@/lib/backtestTask', () => ({
   tryReconnect: vi.fn(() => false),
   clearBacktest: vi.fn(),
   useBacktestTask: vi.fn(),
+}))
+vi.mock('./charts/StrategyNavChart', () => ({
+  StrategyNavChart: () => <div data-testid="nav-chart" />,
 }))
 
 let host: HTMLDivElement
@@ -288,4 +292,214 @@ it('runs authorized dynamic adjustment in the existing strategy form', async () 
   }))
   await changePrice('hfq')
   expect(runButton()).toBeDefined()
+})
+
+it('默认显示可编辑的「初始」快捷区间（2021-01-04）并支持修改与持久化', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: libraryStrategies, load_errors: [], legacy_migration: undefined })
+  vi.mocked(api.strategyGet).mockResolvedValue({
+    ...libraryStrategies[0], params: [], params_defaults: {}, basic_filter: {}, scoring: {},
+    scoring_directions: {}, entry_signals: [], exit_signals: [], asset_types: ['stock'], timeframes: ['1d'],
+  } as StrategyDetail)
+  localStorage.clear()
+  await renderPage()
+
+  const initialBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '初始')
+  expect(initialBtn).toBeTruthy()
+  await act(async () => { initialBtn!.click() })
+  expect(host.textContent).toContain('初始 (2021-01-04)')
+
+  const settingsBtn = host.querySelector('button[aria-label="设置快捷区间"]') as HTMLButtonElement
+  expect(settingsBtn).toBeTruthy()
+  await act(async () => { settingsBtn.click() })
+  const dateInput = host.querySelector('input[aria-label="初始起始日期"]') as HTMLInputElement
+  expect(dateInput).toBeTruthy()
+  expect(dateInput.value).toBe('2021-01-04')
+
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(dateInput, '2022-01-04')
+    dateInput.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(storage.backtestInitialDate.get('')).toBe('2022-01-04')
+  await act(async () => { initialBtn!.click() })
+  expect(host.textContent).toContain('初始 (2022-01-04)')
+})
+
+it('基准上证指数覆盖不足时提示未全覆盖并支持一键同步重跑', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: libraryStrategies, load_errors: [], legacy_migration: undefined })
+  vi.mocked(api.strategyGet).mockResolvedValue({
+    ...libraryStrategies[0], params: [], params_defaults: {}, basic_filter: {}, scoring: {},
+    scoring_directions: {}, entry_signals: [], exit_signals: [], asset_types: ['stock'], timeframes: ['1d'],
+  } as StrategyDetail)
+  vi.mocked(useBacktestTask).mockReturnValue({
+    id: 1,
+    reconnecting: false,
+    isPending: false,
+    progress: null,
+    error: null,
+    result: {
+      run_id: 'bm-gap-1',
+      config: { start: '2021-01-04', end: '2026-12-18', price_basis: 'qfq' },
+      stats: { total_return: 0.25 },
+      equity_curve: [
+        { date: '2021-01-04', value: 1_000_000 },
+        { date: '2026-12-18', value: 1_250_000 },
+      ],
+      drawdown_curve: [
+        { date: '2021-01-04', value: 0 },
+        { date: '2026-12-18', value: -0.05 },
+      ],
+      benchmark_curve: [
+        { date: '2025-11-28', value: 3880, close: 3880 },
+        { date: '2026-12-18', value: 3620, close: 3620 },
+      ],
+      trades: [],
+      per_symbol_stats: [],
+      strategy_info: { id: 'grouped', name: '观察组策略' } as StrategyBacktestResult['strategy_info'],
+      elapsed_ms: 100,
+      error: null,
+    } as StrategyBacktestResult,
+  })
+  await renderPage()
+
+  expect(host.textContent).toContain('同期上证指数未同步完整')
+  expect(host.textContent).toContain('2025-11-28 ~ 2026-12-18')
+  expect(host.textContent).toContain('未全覆盖')
+
+  const syncBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('同步上证指数并重跑'))
+  expect(syncBtn).toBeTruthy()
+  await act(async () => { syncBtn!.click() })
+  expect(api.syncIndexDaily).toHaveBeenCalledWith(expect.any(Number), ['000001.SH'])
+})
+
+it('策略分析展示汇总条、交易时段与年份分布，并支持筛选、展开和排序', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: libraryStrategies, load_errors: [], legacy_migration: undefined })
+  vi.mocked(api.strategyGet).mockResolvedValue({
+    ...libraryStrategies[0], params: [], params_defaults: {}, basic_filter: {}, scoring: {},
+    scoring_directions: {}, entry_signals: [], exit_signals: [], asset_types: ['stock'], timeframes: ['1d'],
+  } as StrategyDetail)
+  vi.mocked(useBacktestTask).mockReturnValue({
+    id: 2,
+    reconnecting: false,
+    isPending: false,
+    progress: null,
+    error: null,
+    result: {
+      run_id: 'picks-1',
+      config: { start: '2021-01-04', end: '2026-12-18', price_basis: 'qfq' },
+      stats: { total_return: 0.18 },
+      equity_curve: [],
+      drawdown_curve: [],
+      benchmark_curve: [],
+      trades: [
+        { symbol: '600519.SH', name: '贵州茅台', entry_date: '2021-03-01', exit_date: '2021-03-10', entry_price: 2000, exit_price: 2100, pnl_pct: 0.05, pnl_amount: 10000, duration: 9, exit_reason: 'take_profit' },
+        { symbol: '600519.SH', name: '贵州茅台', entry_date: '2022-05-05', exit_date: '2022-05-20', entry_price: 1800, exit_price: 1980, pnl_pct: 0.10, pnl_amount: 20000, duration: 15, exit_reason: 'take_profit' },
+        { symbol: '600519.SH', name: '贵州茅台', entry_date: '2024-02-19', exit_date: '2024-03-01', entry_price: 1700, exit_price: 1870, pnl_pct: 0.10, pnl_amount: 15000, duration: 11, exit_reason: 'signal' },
+        { symbol: '000001.SZ', name: '平安银行', entry_date: '2023-06-01', exit_date: '2023-06-12', entry_price: 12, exit_price: 11.4, pnl_pct: -0.05, pnl_amount: -5000, duration: 11, exit_reason: 'stop_loss' },
+      ],
+      per_symbol_stats: [
+        { symbol: '000001.SZ', n_trades: 1, total_return: -0.05, win_rate: 0, best: -0.05, worst: -0.05 },
+        { symbol: '600519.SH', n_trades: 3, total_return: 0.25, win_rate: 1, best: 0.10, worst: 0.05 },
+      ],
+      strategy_info: { id: 'grouped', name: '观察组策略' } as StrategyBacktestResult['strategy_info'],
+      elapsed_ms: 100,
+      error: null,
+    } as StrategyBacktestResult,
+  })
+  await renderPage()
+
+  const picksTab = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('策略分析 (2)'))
+  expect(picksTab).toBeTruthy()
+  await act(async () => { picksTab!.click() })
+
+  expect(host.textContent).toContain('交易跨度 2021-03-01 ~ 2024-03-01')
+  expect(host.textContent).toContain('盈利 1 / 亏损 1')
+  expect(host.textContent).toContain('2021-03-01 ~ 2024-03-01')
+  expect(host.textContent).toContain('2021×1')
+
+  // 默认按总收益降序: 贵州茅台在前
+  const bodyRows = () => [...host.querySelectorAll('tbody tr')]
+  expect(bodyRows()[0].textContent).toContain('贵州茅台')
+  expect(bodyRows()[1].textContent).toContain('平安银行')
+
+  // 切换总收益升序: 平安银行在前
+  const retHeaderBtn = [...host.querySelectorAll<HTMLButtonElement>('thead th button')].find(btn => btn.textContent?.includes('总收益'))
+  await act(async () => { retHeaderBtn!.click() })
+  expect(retHeaderBtn!.closest('th')?.getAttribute('aria-sort')).toBe('ascending')
+  expect(bodyRows()[0].textContent).toContain('平安银行')
+
+  // 按交易时段升序: 贵州茅台(2021)在前
+  const periodHeaderBtn = [...host.querySelectorAll<HTMLButtonElement>('thead th button')].find(btn => btn.textContent?.includes('交易时段'))
+  await act(async () => { periodHeaderBtn!.click() })
+  expect(periodHeaderBtn!.closest('th')?.getAttribute('aria-sort')).toBe('ascending')
+  expect(bodyRows()[0].textContent).toContain('贵州茅台')
+
+  // 展开明细: 显示 3 笔交易窗口
+  const detailBtn = [...host.querySelectorAll<HTMLButtonElement>('tbody button')].find(btn => btn.textContent?.includes('明细'))
+  expect(detailBtn).toBeTruthy()
+  await act(async () => { detailBtn!.click() })
+  expect(host.textContent).toContain('2022-05-05 ~ 2022-05-20')
+
+  // 筛选亏损
+  const lossFilterBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '亏损 (1)')
+  await act(async () => { lossFilterBtn!.click() })
+  expect(host.querySelectorAll('tbody tr').length).toBe(1)
+  expect(host.querySelector('tbody')?.textContent).toContain('平安银行')
+})
+
+it('策略列表同步显示市场风格标签，支持按风格筛选并按收益率降序排列', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  const taggedStrategies = [
+    {
+      id: 'steady_low', name: '稳健低收益', description: '', source: 'builtin', timeframes: ['1d'],
+      regime_label: '稳健策略',
+      validation_summary: {
+        period: '2021-01-04~2026-12-18', total_return_pct: 35.2, annual_return_pct: 5.2,
+        max_drawdown_pct: -20.1, sharpe: 0.43, win_rate_pct: 43.0, n_trades: 683, regime_rank: 2,
+      },
+    },
+    {
+      id: 'steady_high', name: '稳健高收益', description: '', source: 'builtin', timeframes: ['1d'],
+      regime_label: '稳健策略',
+      validation_summary: {
+        period: '2021-01-04~2026-12-18', total_return_pct: 140.04, annual_return_pct: 16.0,
+        max_drawdown_pct: -27.4, sharpe: 0.96, win_rate_pct: 44.7, n_trades: 742, regime_rank: 1,
+      },
+    },
+    {
+      id: 'bull_one', name: '牛市示例', description: '', source: 'builtin', timeframes: ['1d'],
+      regime_label: '牛市进攻',
+      validation_summary: {
+        period: '2021-01-04~2026-12-18', total_return_pct: 53.39, annual_return_pct: 7.5,
+        max_drawdown_pct: -43.8, sharpe: 0.41, win_rate_pct: 35.2, n_trades: 614, regime_rank: 1,
+      },
+    },
+  ]
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: taggedStrategies as unknown as StrategyDetail[], load_errors: [], legacy_migration: undefined })
+  await renderPage()
+
+  const tablist = host.querySelector('[role="tablist"][aria-label="市场风格筛选"]')
+  expect(tablist).not.toBeNull()
+  expect(host.textContent).toContain('稳健')
+  expect(host.textContent).toContain('牛市')
+
+  const steadyTab = [...tablist!.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('稳健策略'))!
+  await act(async () => { steadyTab.click() })
+  expect(steadyTab.getAttribute('aria-selected')).toBe('true')
+
+  const pickerButtons = [...steadyTab.closest('.overflow-hidden')!.querySelectorAll<HTMLButtonElement>('.flex-wrap button')]
+    .filter(btn => btn.getAttribute('role') !== 'tab')
+  expect(pickerButtons.map(btn => btn.textContent)).toEqual([
+    expect.stringContaining('稳健高收益'),
+    expect.stringContaining('稳健低收益'),
+  ])
+  expect(pickerButtons[0].getAttribute('title')).toContain('稳健策略 #1')
+  expect(pickerButtons[0].getAttribute('title')).toContain('+140.04%')
 })

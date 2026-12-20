@@ -570,11 +570,26 @@ export interface IndexQuote {
 }
 
 // ===== Screener =====
+export interface StrategyValidationSummary {
+  period: string
+  total_return_pct: number | null
+  annual_return_pct: number | null
+  max_drawdown_pct: number | null
+  sharpe: number | null
+  win_rate_pct: number | null
+  n_trades: number
+  active_years?: number
+  active_months?: number
+  regime_rank: number
+}
+
 export interface ScreenerStrategy {
   id: string
   name: string
   description: string
   source?: string
+  regime_label?: string | null
+  validation_summary?: StrategyValidationSummary | null
   execution_backend?: string
   /** 支持的周期, 如 ['1d'] / ['1m'] (分钟策略) */
   timeframes?: string[]
@@ -1370,6 +1385,8 @@ export interface StrategyDetail {
   name: string
   description: string
   tags: string[]
+  regime_label?: string | null
+  validation_summary?: StrategyValidationSummary | null
   source: 'builtin' | 'custom' | 'ai' | 'composite'
   research_only?: boolean
   library?: StrategyLibraryInfo | null
@@ -4408,11 +4425,14 @@ export const api = {
     ),
   syncIndexInstruments: () =>
     request<{ status: string; count: number }>('/api/index/sync_instruments', { method: 'POST' }),
-  syncIndexDaily: (days = 365) =>
-    request<{ status: string; index_count: number; rows_written: number }>(
-      `/api/index/sync_daily?days=${days}`,
+  syncIndexDaily: (days = 365, symbols?: string[]) => {
+    const query = new URLSearchParams({ days: String(days) })
+    if (symbols?.length) query.set('symbols', symbols.join(','))
+    return request<{ status: string; index_count: number; rows_written: number }>(
+      `/api/index/sync_daily?${query.toString()}`,
       { method: 'POST' },
-    ),
+    )
+  },
   syncSymbol: (symbol: string, days = 250) =>
     request<{ symbol: string; rows_written: number }>(
       `/api/kline/sync?symbol=${encodeURIComponent(symbol)}&days=${days}`,

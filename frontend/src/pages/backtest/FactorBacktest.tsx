@@ -4,8 +4,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useDataStatus } from '@/lib/useSharedQueries'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
 import { motion } from 'framer-motion'
-import { Play, BarChart3, BookmarkPlus, Clock } from 'lucide-react'
+import { Play, BarChart3, BookmarkPlus, Clock, SlidersHorizontal } from 'lucide-react'
 import { api, type FactorColumn, type FactorBacktestResult, type GroupStat } from '@/lib/api'
+import { storage } from '@/lib/storage'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { EmptyState } from '@/components/EmptyState'
 import { DatePicker } from '@/components/DatePicker'
@@ -24,6 +25,12 @@ const monthsAgo = (months: number) => {
 }
 const TODAY = formatDate(new Date())
 const THREE_MONTHS_AGO = monthsAgo(3)
+const DEFAULT_INITIAL_START_DATE = '2021-01-04'
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const loadInitialDate = () => {
+  const saved = storage.backtestInitialDate.get(DEFAULT_INITIAL_START_DATE)
+  return typeof saved === 'string' && ISO_DATE_RE.test(saved) ? saved : DEFAULT_INITIAL_START_DATE
+}
 
 const INPUT_CLS = `w-full px-2.5 py-1.5 rounded-input bg-surface border border-border text-xs
   focus:outline-none focus:border-accent transition-colors duration-150 ease-smooth`
@@ -94,6 +101,8 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   const [start, setStart] = useState(THREE_MONTHS_AGO)
   const [end, setEnd] = useState(TODAY)
+  const [initialDate, setInitialDate] = useState(loadInitialDate)
+  const [initialSettingsOpen, setInitialSettingsOpen] = useState(false)
   const [nGroups, setNGroups] = useState(5)
   const [weight, setWeight] = useState<'equal' | 'factor_weight'>('equal')
   const [rebalance, setRebalance] = useState<'daily' | 'weekly' | 'monthly'>('daily')
@@ -181,9 +190,20 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
     setEnd(formatDate(new Date()))
   }
 
+  const applyInitialRange = () => {
+    setStart(initialDate)
+    setEnd(formatDate(new Date()))
+  }
+
   const applyAllRange = () => {
     setStart('')
     setEnd(formatDate(new Date()))
+  }
+
+  const updateInitialDate = (next: string) => {
+    if (!ISO_DATE_RE.test(next)) return
+    setInitialDate(next)
+    storage.backtestInitialDate.set(next)
   }
 
   const rangeKey = end === TODAY && start === THREE_MONTHS_AGO
@@ -192,19 +212,23 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
       ? '6m'
       : end === TODAY && start === monthsAgo(12)
         ? '1y'
-        : end === TODAY && start === ''
-          ? 'all'
-          : 'custom'
+        : end === TODAY && start === initialDate
+          ? 'initial'
+          : end === TODAY && start === ''
+            ? 'all'
+            : 'custom'
   const rangeTitle = rangeKey === '3m'
     ? '近 3 个月'
     : rangeKey === '6m'
       ? '近 6 个月'
       : rangeKey === '1y'
         ? '近 1 年'
-        : rangeKey === 'all'
-          ? '全部历史'
-          : '自定义区间'
-  const rangeButtonCls = (key: string) => `rounded-btn px-2 py-1 text-[11px] font-medium transition-colors ${rangeKey === key
+        : rangeKey === 'initial'
+          ? `初始 (${initialDate})`
+          : rangeKey === 'all'
+            ? '全部历史'
+            : '自定义区间'
+  const rangeButtonCls = (key: string) => `whitespace-nowrap rounded-btn px-1.5 py-1 text-[11px] font-medium transition-colors ${rangeKey === key
     ? 'bg-accent/15 text-accent'
     : 'text-muted hover:bg-elevated/70 hover:text-secondary'
   }`
@@ -268,8 +292,8 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
 
         <div className="rounded-btn border border-border bg-surface p-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-medium text-foreground">回测区间</div>
-            <span className="shrink-0 rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
+            <div className="shrink-0 whitespace-nowrap text-xs font-medium text-foreground">回测区间</div>
+            <span className="shrink-0 whitespace-nowrap rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent">
               {rangeTitle}
             </span>
           </div>
@@ -299,12 +323,41 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
             </div>
           </div>
 
-          <div className="mt-2 flex rounded-input bg-base/60 p-0.5">
-            <button type="button" onClick={() => applyRange(3)} className={`${rangeButtonCls('3m')} flex-1`}>3个月</button>
-            <button type="button" onClick={() => applyRange(6)} className={`${rangeButtonCls('6m')} flex-1`}>6个月</button>
-            <button type="button" onClick={() => applyRange(12)} className={`${rangeButtonCls('1y')} flex-1`}>1年</button>
-            <button type="button" onClick={applyAllRange} className={`${rangeButtonCls('all')} flex-1`}>全部</button>
+          <div className="mt-2 flex items-center gap-1">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 rounded-input bg-base/60 p-0.5">
+              <button type="button" onClick={() => applyRange(3)} className={`${rangeButtonCls('3m')} flex-auto`}>3个月</button>
+              <button type="button" onClick={() => applyRange(6)} className={`${rangeButtonCls('6m')} flex-auto`}>6个月</button>
+              <button type="button" onClick={() => applyRange(12)} className={`${rangeButtonCls('1y')} flex-auto`}>1年</button>
+              <button type="button" onClick={applyInitialRange} title={`初始 (${initialDate})`} className={`${rangeButtonCls('initial')} flex-auto`}>初始</button>
+              <button type="button" onClick={applyAllRange} className={`${rangeButtonCls('all')} flex-auto`}>全部</button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInitialSettingsOpen(v => !v)}
+              title="设置「初始」起始日期"
+              aria-label="设置初始起始日期"
+              className={`shrink-0 rounded-btn border px-2 py-1.5 transition-colors ${initialSettingsOpen
+                ? 'border-accent/40 bg-accent/10 text-accent'
+                : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-accent'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
           </div>
+          {initialSettingsOpen && (
+            <div className="mt-2 rounded-input border border-border/60 bg-base/50 p-2">
+              <label className="flex items-center justify-between gap-2 text-[11px] text-secondary">
+                <span className="shrink-0">「初始」日期</span>
+                <input
+                  type="date"
+                  aria-label="因子回测初始起始日期"
+                  value={initialDate}
+                  onChange={e => updateInitialDate(e.target.value)}
+                  className={INPUT_CLS}
+                />
+              </label>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2">

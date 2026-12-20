@@ -287,3 +287,35 @@ it('后台准备重试中时手动点击日线策略卡片仍发起单跑', asyn
   expect(api.screenerRunPreset).toHaveBeenCalledWith('daily', undefined, day, undefined, 'stock', '1d', true)
   expect(host.querySelector('output')?.textContent).toContain('000001.SZ')
 })
+
+it('支持按市场风格标签筛选并在同标签内按收益率降序排列', async () => {
+  state.pool = ['s_low', 's_high', 's_bear']
+  vi.mocked(api.screenerStrategies).mockResolvedValueOnce({ presets: [
+    {
+      id: 's_low', name: '低收益稳健', source: 'builtin', asset_types: ['stock'], timeframes: ['1d'],
+      regime_label: '稳健策略',
+      validation_summary: { period: '2025-11-28~2026-12-18', total_return_pct: 10.5, annual_return_pct: 9.8, max_drawdown_pct: -8.1, sharpe: 0.9, win_rate_pct: 55, n_trades: 30, active_months: 12, regime_rank: 2 },
+    },
+    {
+      id: 's_high', name: '高收益稳健', source: 'builtin', asset_types: ['stock'], timeframes: ['1d'],
+      regime_label: '稳健策略',
+      validation_summary: { period: '2025-11-28~2026-12-18', total_return_pct: 38.7, annual_return_pct: 35.1, max_drawdown_pct: -18.0, sharpe: 1.25, win_rate_pct: 60, n_trades: 26, active_months: 13, regime_rank: 1 },
+    },
+    {
+      id: 's_bear', name: '防守策略', source: 'builtin', asset_types: ['stock'], timeframes: ['1d'],
+      regime_label: '熊市防守',
+      validation_summary: { period: '2025-11-28~2026-12-18', total_return_pct: 4.1, annual_return_pct: 3.9, max_drawdown_pct: -22.6, sharpe: 0.32, win_rate_pct: 50, n_trades: 54, active_months: 13, regime_rank: 1 },
+    },
+  ] } as any)
+  await render()
+  const tab = [...host.querySelectorAll('[role="tab"]')].find(el => el.textContent?.includes('稳健策略')) as HTMLButtonElement
+  expect(tab).toBeTruthy()
+  await act(async () => { tab.click() })
+  await tick()
+  const text = host.textContent ?? ''
+  expect(text).toContain('高收益稳健')
+  expect(text).toContain('低收益稳健')
+  expect(text).not.toContain('防守策略')
+  expect(text.indexOf('高收益稳健')).toBeLessThan(text.indexOf('低收益稳健'))
+  state.pool = ['minute', 'daily']
+})

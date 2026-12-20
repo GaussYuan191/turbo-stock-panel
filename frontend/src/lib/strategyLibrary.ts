@@ -7,6 +7,7 @@ export interface StrategyChoice {
   id: string
   name: string
   library?: StrategyLibraryInfo | null
+  regime_label?: string | null
 }
 
 /** 新选择隐藏归档; 已保存的选择保留, 不改动运行配置或历史结果。 */

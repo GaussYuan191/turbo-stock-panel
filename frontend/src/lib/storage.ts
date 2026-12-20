@@ -163,6 +163,9 @@ export const storage = {
   /** 策略回测快捷区间按钮配置 */
   strategyBacktestQuickRanges: kv<unknown>('strategy-backtest-quick-ranges'),
 
+  /** 回测「初始」快捷区间的默认起始日期 (YYYY-MM-DD) */
+  backtestInitialDate: kv<string>('backtest-initial-date'),
+
   /** 策略回测最后一次成功结果和参数 */
   strategyBacktestLast: kv<{
     selectedStrategy: string | null
