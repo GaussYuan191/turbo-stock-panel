@@ -48,7 +48,7 @@ META = {
             "step": 1.0,
         },
     ],
-    "scoring": {"momentum_20d": 0.4, "up_days_20d": 0.3, "vol_ratio_5d": 0.3},
+    "scoring": {"momentum_20d": 0.4, "vol_ratio_5d": 0.3, "rsi_14": 0.3},
     "order_by": "score",
     "descending": True,
     "limit": 100,

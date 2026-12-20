@@ -207,9 +207,10 @@ const BASIC_FILTER_RANGES = [
 // 策略条件、策略权重、风控触发、回测范围。
 // 回测抽屉编辑的是本次回测的 overrides, 策略弹窗编辑的是策略定义; 字段与口径两边一致。
 type AdvancedSettingsTab = 'conditions' | 'scoring' | 'trading' | 'range'
-type StrategyGroup = 'all' | 'custom' | 'ai' | 'composite'
+type StrategyGroup = 'all' | 'builtin' | 'custom' | 'ai' | 'composite'
 const STRATEGY_GROUPS: { id: StrategyGroup; label: string }[] = [
   { id: 'all', label: '全部' },
+  { id: 'builtin', label: '内置' },
   { id: 'custom', label: '自定义' },
   { id: 'ai', label: 'AI' },
   { id: 'composite', label: '叠加' },
@@ -1652,7 +1653,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 
   const detail = strategyDetail.data
   const matrixStrategy = detail?.execution_backend === 'matrix_native'
-  const compositeStrategy = detail?.source === 'composite'
+  const compositeStrategy = detail?.execution_backend === 'composite'
   // composite 的触发器/评分由子策略决定, 只调合并参数与风控
   const visibleAdvancedTabs = ADVANCED_TABS.filter(tab =>
     (!compositeStrategy || tab.id !== 'scoring') && (!snapshotInput || tab.id !== 'range'),
@@ -2487,7 +2488,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                         <p className="text-xs leading-5 text-secondary">
                           默认继承策略的叠加条件。可将字段从「最新」切换为「前 N 日」，上限为 60 日。
                           {overlayIsMatrix && ' 矩阵策略的叠加条件使用数值字段。'}
-                          {(detail.source === 'custom' || detail.source === 'ai') && ' 可在「回测配置」里把叠加条件应用到策略。'}
+                          {(detail.source === 'builtin' || detail.source === 'custom' || detail.source === 'ai') && ' 可在「回测配置」里把叠加条件应用到策略。'}
                         </p>
                       </>
                     ) : (
@@ -3566,7 +3567,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 恢复默认
               </button>
               {/* 应用到策略: 把当前配置持久化为策略定义(仅用户自有策略可改) */}
-              {(detail.source === 'custom' || detail.source === 'ai' || detail.source === 'composite') && (
+              {(detail.source === 'builtin' || detail.source === 'custom' || detail.source === 'ai' || detail.source === 'composite') && (
                 <button
                   type="button"
                   onClick={handleApplyToStrategy}

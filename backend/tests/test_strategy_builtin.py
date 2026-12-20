@@ -1,0 +1,163 @@
+"""内置策略目录、默认评分方向与只读保护回归测试。"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+from pathlib import Path
+
+import polars as pl
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import strategy as strategy_api
+from app.backtest import worker as backtest_worker
+from app.strategy.engine import StrategyEngine
+from app.strategy.scoring import effective_scoring_directions
+
+STRATEGY_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy"
+BUILTIN_DIR = STRATEGY_DIR / "builtin"
+RESEARCH_DIR = STRATEGY_DIR / "research"
+EXPECTED_BUILTIN_COUNT = 29
+
+
+def _build_engine() -> StrategyEngine:
+    return StrategyEngine(strategy_dirs=[BUILTIN_DIR, RESEARCH_DIR])
+
+
+def test_builtin_strategies_load_cleanly_and_skip_compat_shim():
+    engine = _build_engine()
+
+    assert engine.load_errors() == []
+    public_strategies = engine.list_strategies()
+    builtin_strategies = [item for item in public_strategies if item["source"] == "builtin"]
+    assert len(builtin_strategies) == EXPECTED_BUILTIN_COUNT
+
+    # 兼容垫片不作为重复策略加载，research 版本仍保持研究模板可见。
+    assert engine.has("factor_rank_research")
+    assert engine.get("factor_rank_research").meta.get("research_only") is True
+    assert engine.get("factor_rank_research").source == "custom"
+
+    composites = [
+        item for item in builtin_strategies if item["execution_backend"] == "composite"
+    ]
+    assert {item["id"] for item in composites} == {
+        "composite_trend_pullback",
+        "composite_breakout_resonance",
+        "composite_reversal_combo",
+    }
+    for comp in composites:
+        spec = engine.get(comp["id"]).composite
+        assert spec is not None and len(spec.children) == 3
+        for child in spec.children:
+            assert engine.get(child.strategy_id).source == "builtin"
+
+
+def test_closing_flat_stabilize_filters_volume_and_boll_headroom():
+    engine = _build_engine()
+    strategy = engine.get("closing_flat_stabilize")
+    assert strategy.source == "builtin"
+    assert strategy.filter_history_fn is not None
+    assert strategy.stop_loss == -0.03
+    assert strategy.take_profit == 0.06
+    assert strategy.trailing_take_profit_activate == 0.02
+    assert strategy.trailing_take_profit_drawdown == 0.015
+    assert strategy.max_hold_days == 2
+    assert strategy.exit_signals == ["signal_ma5_breakdown"]
+
+    dirs = effective_scoring_directions(None, strategy.meta.get("scoring_directions"))
+    assert dirs["ma20_bias"] == "low"
+    assert dirs["vol_ratio_5d"] == "high"
+    # 用户覆盖应优先于内置默认方向。
+    overridden = effective_scoring_directions(
+        {"scoring_directions": {"ma20_bias": "high"}},
+        strategy.meta.get("scoring_directions"),
+    )
+    assert overridden["ma20_bias"] == "high"
+    assert overridden["vol_ratio_5d"] == "high"
+
+    start = date(2026, 11, 2)
+    dates = [start + timedelta(days=i) for i in range(6)]
+    base_rows = [
+        # (open, high, low, close, ma20, macd_hist, macd_dif, macd_dea)
+        (10.00, 10.10, 9.95, 10.00, 9.90, -0.08, -0.02, 0.02),
+        (10.00, 10.12, 9.96, 10.02, 9.90, -0.05, -0.01, 0.02),
+        (10.02, 10.14, 9.98, 10.05, 9.90, -0.02, 0.00, 0.01),
+        (10.04, 10.16, 10.00, 10.10, 9.90, 0.01, 0.01, 0.01),
+        (10.08, 10.20, 10.04, 10.15, 9.90, 0.04, 0.02, 0.01),
+        (10.12, 10.25, 10.10, 10.22, 9.90, 0.08, 0.03, 0.01),
+    ]
+
+    def _rows(symbol: str, vol_ratio: float, boll_upper: float) -> list[dict]:
+        return [
+            {
+                "symbol": symbol,
+                "date": dt,
+                "open": row[0],
+                "high": row[1],
+                "low": row[2],
+                "close": row[3],
+                "ma20": row[4],
+                "macd_hist": row[5],
+                "macd_dif": row[6],
+                "macd_dea": row[7],
+                "vol_ratio_5d": vol_ratio,
+                "boll_upper": boll_upper,
+            }
+            for dt, row in zip(dates, base_rows, strict=True)
+        ]
+
+    frame = pl.DataFrame(
+        _rows("000001.SZ", vol_ratio=1.35, boll_upper=10.80)
+        + _rows("000002.SZ", vol_ratio=0.95, boll_upper=10.80)
+        + _rows("000003.SZ", vol_ratio=1.35, boll_upper=10.35)
+    )
+    params = {p["id"]: p["default"] for p in strategy.meta["params"]}
+    hits = strategy.filter_history_fn(frame, params).filter(pl.col("date") == dates[-1])
+    assert hits["symbol"].to_list() == ["000001.SZ"]
+
+
+def test_builtin_strategy_api_protection(tmp_path):
+    app = FastAPI()
+    app.state.strategy_engine = _build_engine()
+    app.state.repo = type(
+        "Repo",
+        (),
+        {"store": type("Store", (), {"data_dir": tmp_path})()},
+    )()
+    app.dependency_overrides[strategy_api.require_management] = lambda: None
+    app.include_router(strategy_api.router)
+    client = TestClient(app)
+
+    res_del = client.delete("/api/strategies/closing_flat_stabilize")
+    assert res_del.status_code == 403
+    assert "内置策略" in res_del.json()["detail"]
+
+    res_code = client.post(
+        "/api/strategies/code/save",
+        json={
+            "strategy_id": "closing_flat_stabilize",
+            "mode": "update",
+            "code": "META = {'id': 'closing_flat_stabilize'}\n",
+        },
+    )
+    assert res_code.status_code == 400
+    assert "内置策略" in res_code.json()["detail"]
+
+    res_comp = client.post(
+        "/api/strategies/composite/save",
+        json={
+            "strategy_id": "composite_trend_pullback",
+            "name": "稳健趋势低吸组合",
+            "description": "test",
+            "mode": "update",
+            "children": [{"strategy_id": "bullish_alignment", "weight": 1.0}],
+        },
+    )
+    assert res_comp.status_code == 400
+    assert "内置叠加策略" in res_comp.json()["detail"]
+
+
+def test_worker_strategy_dirs_includes_builtin_and_composite(tmp_path):
+    dirs = backtest_worker._strategy_dirs(tmp_path)
+    dir_names = [d.name for d in dirs]
+    assert dir_names[0] == "builtin"
+    assert "composite" in dir_names

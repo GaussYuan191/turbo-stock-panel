@@ -182,7 +182,10 @@ def _strategy_detail(
     """策略详情（含用户覆盖）"""
     bf = {**s.basic_filter}
     scoring = effective_scoring(s.meta.get("scoring"), overrides)
-    scoring_directions = effective_scoring_directions(overrides)
+    scoring_directions = effective_scoring_directions(
+        overrides,
+        s.meta.get("scoring_directions"),
+    )
     params_defaults = {p["id"]: p["default"] for p in s.meta.get("params", [])}
 
     if overrides:
@@ -877,6 +880,8 @@ def save_strategy_code_core(
     elif req.mode == "update":
         if existing is None:
             raise ValueError(f"策略 {sid} 不存在")
+        if existing.source == "builtin":
+            raise ValueError("内置策略源码不可直接修改，请另存为自定义策略或在参数设置中调参")
         path = existing.file_path
         expected_source = existing.source
     else:
@@ -1281,6 +1286,8 @@ def _save_composite_strategy(req: StrategyCompositeSaveRequest, request: Request
     else:  # update
         if existing is None:
             raise ValueError(f"策略 {sid} 不存在")
+        if existing.source == "builtin":
+            raise ValueError("内置叠加策略源码不可直接修改，请另存为新的叠加策略")
         # 只允许覆盖 composite 策略(防止把普通策略覆盖成 composite)
         if existing.execution_backend != "composite":
             raise ValueError("目标策略不是叠加策略，无法以叠加模式覆盖")
@@ -1413,6 +1420,9 @@ def delete_strategy(strategy_id: str, request: Request):
         s = engine.get(strategy_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=f"策略 {strategy_id} 不存在") from e
+
+    if s.source == "builtin":
+        raise HTTPException(status_code=403, detail="内置策略不可删除")
 
     # 研究模板是挖掘功能的内部依赖, 不允许从策略接口删除。
     if s.meta.get("research_only"):

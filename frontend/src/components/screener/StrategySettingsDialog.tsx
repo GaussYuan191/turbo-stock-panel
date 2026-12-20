@@ -329,9 +329,9 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
   const childStrategiesQuery = useQuery({
     queryKey: QK.screenerStrategies('all'),
     queryFn: () => api.screenerStrategies(),
-    enabled: !!strategyId && detail?.source === 'composite',
+    enabled: !!strategyId && detail?.execution_backend === 'composite',
   })
-  const allStrategies = (childStrategiesQuery.data?.presets ?? []).filter(s => s.id !== strategyId && s.source !== 'composite')
+  const allStrategies = (childStrategiesQuery.data?.presets ?? []).filter(s => s.id !== strategyId && s.execution_backend !== 'composite')
   const [showAddChild, setShowAddChild] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
@@ -395,7 +395,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
       return list.map((c, i) => ({ ...c, weight: pcts[i] }))
     })()
     setCompositeChildren(children)
-    setPage(d.source === 'composite' ? 'children' : 'screen')
+    setPage(d.execution_backend === 'composite' ? 'children' : 'screen')
     setBaseline(buildSnapshot({
       name: d.name ?? '', desc: d.description ?? '', limit: d.display_limit ?? null,
       bf, enabled, params: d.params_defaults, overlay,
@@ -465,7 +465,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
         description: strategyDesc,
         basic_filter: { ...basicFilter, enabled: basicFilterEnabled },
         params,
-        ...(detail?.source !== 'composite' ? {
+        ...(detail?.execution_backend !== 'composite' ? {
           scoring,
           scoring_directions: scoringDirections,
           scoring_replace: true,
@@ -485,7 +485,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
           overlay_filter: overlayFilter.map(c => ({ left: c.left, op: c.op, right: c.right, leftDays: c.leftDays ?? 0, rightDays: c.rightDays ?? 0 })),
         } : {}),
         // 叠加策略: 子策略权重(composite 专属, 走 override.children 持久化)
-        ...(detail?.source === 'composite'
+        ...(detail?.execution_backend === 'composite'
           ? { children: (() => {
               // 滑块百分比 → 归一小数权重再持久化
               const normalized = normalizeWeights(compositeChildren.map(c => c.weight))
@@ -530,7 +530,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
   }
 
   // ===== 左侧导航分区 =====
-  const isComposite = detail?.source === 'composite'
+  const isComposite = detail?.execution_backend === 'composite'
   const pages = useMemo(() => {
     if (!detail) return []
     return isComposite
@@ -572,7 +572,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
             <div className="flex items-center gap-2.5">
               <Settings2 className="h-4 w-4 text-accent" />
               <span id="strategy-settings-title" className="text-sm font-semibold text-foreground">{detail?.name ?? strategyId}</span>
-              {detail && <span className="text-[10px] px-1.5 py-0.5 rounded bg-elevated text-muted">{{ custom: '自定义', ai: 'AI', composite: '叠加' }[detail.source] ?? detail.source}</span>}
+              {detail && <span className="text-[10px] px-1.5 py-0.5 rounded bg-elevated text-muted">{{ builtin: '内置', custom: '自定义', ai: 'AI', composite: '叠加' }[detail.source] ?? detail.source}</span>}
               <span className="text-[10px] text-muted/40 font-mono">{strategyId}</span>
             </div>
             <div className="flex items-center gap-2">
@@ -844,8 +844,9 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
                   {/* 叠加策略: 子策略列表 + 权重 (composite 专属) */}
                   <div className={page === 'children' ? PAGE_ANIM : 'hidden'}>
                     {isComposite && (() => {
-                      const SRC_LABEL: Record<string, string> = { custom: '自定义', ai: 'AI' }
+                      const SRC_LABEL: Record<string, string> = { builtin: '内置', custom: '自定义', ai: 'AI' }
                       const SRC_CLS: Record<string, string> = {
+                        builtin: 'border-sky-500/25 bg-sky-500/10 text-sky-400',
                         custom: 'border-amber-400/25 bg-amber-400/10 text-amber-400',
                         ai: 'border-purple-500/25 bg-purple-500/10 text-purple-400',
                       }

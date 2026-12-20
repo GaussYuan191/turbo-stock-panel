@@ -575,6 +575,7 @@ export interface ScreenerStrategy {
   name: string
   description: string
   source?: string
+  execution_backend?: string
   /** 支持的周期, 如 ['1d'] / ['1m'] (分钟策略) */
   timeframes?: string[]
   library?: StrategyLibraryInfo | null
@@ -1369,7 +1370,7 @@ export interface StrategyDetail {
   name: string
   description: string
   tags: string[]
-  source: 'custom' | 'ai' | 'composite'
+  source: 'builtin' | 'custom' | 'ai' | 'composite'
   research_only?: boolean
   library?: StrategyLibraryInfo | null
   execution_backend: 'polars_expr' | 'matrix_native' | 'python_history_legacy' | 'composite' | 'minute_filter'

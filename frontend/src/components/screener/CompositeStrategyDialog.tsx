@@ -21,8 +21,9 @@ interface ChildItem {
   weight: number
 }
 
-const SRC_MAP: Record<string, string> = { custom: '自定义', ai: 'AI' }
+const SRC_MAP: Record<string, string> = { builtin: '内置', custom: '自定义', ai: 'AI' }
 const BADGE_CLS: Record<string, string> = {
+  builtin: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
   ai: 'bg-purple-500/10 text-purple-400 border-purple-500/20',
   custom: 'bg-amber-400/10 text-amber-400 border-amber-400/30',
 }
@@ -49,7 +50,7 @@ export function CompositeStrategyDialog({ open, onClose, onSavedId, editStrategy
     queryFn: () => api.screenerStrategies(),
     enabled: open,
   })
-  const available = useMemo(() => (availableQuery.data?.presets ?? []).filter(s => s.source !== 'composite'), [availableQuery.data])
+  const available = useMemo(() => (availableQuery.data?.presets ?? []).filter(s => s.execution_backend !== 'composite'), [availableQuery.data])
   const loadingList = availableQuery.isLoading
   // 点击子策略名打开其配置编辑
   const [editingChildId, setEditingChildId] = useState<string | null>(null)

@@ -40,15 +40,21 @@ def effective_scoring(
     return scoring
 
 
-def effective_scoring_directions(overrides: Mapping[str, Any] | None) -> dict[str, str]:
+def effective_scoring_directions(
+    overrides: Mapping[str, Any] | None,
+    defaults: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
+    result: dict[str, str] = {}
+    if isinstance(defaults, Mapping):
+        for name, direction in defaults.items():
+            if direction in SCORING_DIRECTIONS:
+                result[str(name)] = str(direction)
     values = (overrides or {}).get("scoring_directions")
-    if not isinstance(values, Mapping):
-        return {}
-    return {
-        str(name): str(direction)
-        for name, direction in values.items()
-        if direction in SCORING_DIRECTIONS
-    }
+    if isinstance(values, Mapping):
+        for name, direction in values.items():
+            if direction in SCORING_DIRECTIONS:
+                result[str(name)] = str(direction)
+    return result
 
 
 def scoring_warmup_bars(scoring: Mapping[str, Any]) -> int:

@@ -63,6 +63,18 @@ it('mini size also renders the hint', () => {
   expect(container.textContent).toContain('待算')
 })
 
+it('shows 内置 badge for builtin strategies', () => {
+  render({ source: 'builtin' })
+
+  expect(container.textContent).toContain('内置')
+})
+
+it('shows 内 badge for builtin strategies in mini size', () => {
+  render({ source: 'builtin', cardSize: 'mini' })
+
+  expect(container.textContent).toContain('内')
+})
+
 it('onRun fires when the card is clicked', () => {
   const onRun = vi.fn()
   render({ awaitRun: true, onRun })

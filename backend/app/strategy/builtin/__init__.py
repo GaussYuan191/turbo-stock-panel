@@ -1,8 +1,8 @@
-"""向后兼容垫片 (去内置化迁移)。
+"""内置策略目录。
 
-内置策略目录已迁移: 研究模板移至 ``app/strategy/research``, 25 个公共策略
-转为用户数据 (``data/strategies/custom/``)。旧版数据目录里的用户策略文件
-仍可能 ``from app.strategy.builtin.factor_rank_research import ...`` ——
-本包仅为该 import 保留转发, 不含任何策略定义与加载逻辑, 引擎也不会把
-此目录当策略目录扫描。
+项目随仓库维护的 29 个内置策略存放在本目录，由 ``StrategyEngine`` 以
+``source="builtin"`` 加载。``factor_rank_research.py`` 仍保留为旧版
+``from app.strategy.builtin.factor_rank_research import ...`` 的向后兼容
+转发垫片，``StrategyEngine._load_all()`` 会跳过该垫片以避免与
+``app/strategy/research/factor_rank_research.py`` 重复注册。
 """

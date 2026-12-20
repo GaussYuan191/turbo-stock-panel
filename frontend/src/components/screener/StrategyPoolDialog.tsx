@@ -16,12 +16,12 @@ interface Props {
   onClose: () => void
 }
 
-const SOURCE_LABEL: Record<string, string> = { custom: '自定义', ai: 'AI', composite: '叠加' }
-const SOURCE_CLS: Record<string, string> = { custom: 'border-amber-400/25 text-amber-500', ai: 'border-purple-500/25 text-purple-400', composite: 'border-teal-500/25 text-teal-500' }
+const SOURCE_LABEL: Record<string, string> = { builtin: '内置', custom: '自定义', ai: 'AI', composite: '叠加' }
+const SOURCE_CLS: Record<string, string> = { builtin: 'border-sky-500/25 text-sky-400', custom: 'border-amber-400/25 text-amber-500', ai: 'border-purple-500/25 text-purple-400', composite: 'border-teal-500/25 text-teal-500' }
 const BUTTON = 'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-btn border border-border px-2.5 text-xs text-secondary transition-colors hover:bg-elevated hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40'
 const SELECT_CLS = 'h-7 rounded border border-border bg-base px-1 text-[10px] text-secondary focus:border-accent focus:outline-none disabled:opacity-40'
-type SourceTab = 'all' | 'custom' | 'ai' | 'composite'
-const TABS: { id: SourceTab; label: string }[] = [{ id: 'all', label: '全部' }, { id: 'custom', label: '自定义' }, { id: 'ai', label: 'AI' }, { id: 'composite', label: '叠加' }]
+type SourceTab = 'all' | 'builtin' | 'custom' | 'ai' | 'composite'
+const TABS: { id: SourceTab; label: string }[] = [{ id: 'all', label: '全部' }, { id: 'builtin', label: '内置' }, { id: 'custom', label: '自定义' }, { id: 'ai', label: 'AI' }, { id: 'composite', label: '叠加' }]
 
 /** 策略池排序 (视图偏好, 本地持久化); default = 后端目录顺序 */
 type LibrarySort = 'default' | 'added_desc' | 'added_asc' | 'name_asc' | 'name_desc'

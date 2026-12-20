@@ -54,6 +54,9 @@ DEFAULT_BASIC_FILTER: dict = {
 # 叠加策略硬上限：子策略数量。控制信号计算成本与字段并集膨胀，避免 OOM。
 MAX_COMPOSITE_CHILDREN = 8
 
+# builtin/ 目录下保留的旧版 import 转发垫片，避免作为策略重复加载。
+_BUILTIN_COMPAT_SHIMS = frozenset({"factor_rank_research.py"})
+
 
 def _normalize_param_defs(params: Any) -> list[dict]:
     """把 META["params"] 归一化为标准 list[dict] (每项含 id/label/type/default).
@@ -208,7 +211,7 @@ class StrategyDef:
     filter_fn: Callable[[pl.DataFrame, dict], pl.Expr] | None
     filter_history_fn: Callable[[pl.DataFrame, dict], pl.DataFrame] | None
     lookback_days: int
-    source: str  # "custom" | "ai" | "composite"
+    source: str  # "builtin" | "custom" | "ai" | "composite"
     required_features: frozenset[str] = field(default_factory=frozenset)
     file_path: Path | None = None
     execution_backend: str = "polars_expr"
@@ -330,6 +333,8 @@ class StrategyEngine:
                 continue
             for f in sorted(d.glob("*.py")):
                 if f.name.startswith("_"):
+                    continue
+                if d.name == "builtin" and f.name in _BUILTIN_COMPAT_SHIMS:
                     continue
                 try:
                     s = self._load_file(f)
@@ -514,7 +519,9 @@ class StrategyEngine:
         # research/ 目录: 挖掘功能的研究模板 (research_only), 对外按 custom 口径。
         source = "custom"
         normalized_path = str(path).replace("\\", "/")
-        if "/ai/" in normalized_path:
+        if "/builtin/" in normalized_path:
+            source = "builtin"
+        elif "/ai/" in normalized_path:
             source = "ai"
         elif "/composite/" in normalized_path:
             source = "composite"
@@ -1112,7 +1119,10 @@ class StrategyEngine:
             )
 
         scoring = effective_scoring(s.meta.get("scoring"), overrides)
-        scoring_directions = effective_scoring_directions(overrides)
+        scoring_directions = effective_scoring_directions(
+            overrides,
+            s.meta.get("scoring_directions"),
+        )
         snapshot = context.current
         if (context.formal_signal and s.execution_backend == "minute_filter"
                 and s.minute_freq == "30m" and context.daily_history is not None):
@@ -1645,7 +1655,10 @@ class StrategyEngine:
             MatrixPipelineConfig(
                 basic_filter=basic_filter,
                 scoring=scoring,
-                scoring_directions=effective_scoring_directions(overrides),
+                scoring_directions=effective_scoring_directions(
+                    overrides,
+                    strategy.meta.get("scoring_directions"),
+                ),
                 order_by=strategy.meta.get("order_by"),
                 descending=bool(strategy.meta.get("descending", True)),
                 asset_mask=asset_mask,

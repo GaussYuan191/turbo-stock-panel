@@ -45,7 +45,7 @@ META = {
             "step": 0.5,
         },
     ],
-    "scoring": {"limit_up_count_60d": 0.4, "momentum_20d": 0.3, "turnover_ratio_5d": 0.3},
+    "scoring": {"momentum_20d": 0.4, "turnover_rate": 0.3, "vol_ratio_5d": 0.3},
     "order_by": "score",
     "descending": True,
     "limit": 100,
@@ -60,7 +60,7 @@ MAX_HOLD_DAYS = 25
 
 class ActiveLimitGeneMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"close", "volume"})
+        return frozenset({"close", "volume", "consecutive_limit_ups"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params

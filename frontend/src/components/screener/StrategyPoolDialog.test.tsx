@@ -36,6 +36,7 @@ function mkStrategy(p: Partial<StrategyDetail> & Pick<StrategyDetail, 'id' | 'na
 const aiDraft = mkStrategy({ id: 'ai_breakout_v1', name: 'AI突破', source: 'ai', research_only: true })
 const builtinResearch = mkStrategy({ id: 'factor_rank_research', name: '因子排名研究', source: 'custom', research_only: true })
 const builtinPublic = mkStrategy({ id: 'trend_follow', name: '趋势跟随', source: 'custom' })
+const builtinShipped = mkStrategy({ id: 'closing_flat_stabilize', name: '尾盘战法', source: 'builtin' })
 const compositePublic = mkStrategy({ id: 'composite_mix_v1', name: '混合叠加', source: 'composite' })
 
 const mkMeta = (p: Partial<StrategyLibraryMeta> = {}): StrategyLibraryMeta => ({
@@ -481,4 +482,11 @@ it('manages groups in the dedicated modal and deletes a group back to ungrouped'
   await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent?.trim() === '确认删除')!.click() })
   expect(calls).toContain('delete-group:g1')
   expect(groupChip('短线')).toBeNull()
+})
+
+it('filters builtin strategies under the 内置 tab', async () => {
+  mockStrategyList.mockResolvedValue({ strategies: [builtinShipped, builtinPublic, compositePublic] })
+  await render()
+  clickTab('内置')
+  expect(libraryOrder()).toEqual(['尾盘战法'])
 })
