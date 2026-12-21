@@ -25,7 +25,10 @@ EXTENSION_API_VERSION = BACKEND_EXTENSION_API_VERSION
 router = APIRouter(prefix="/api/custom/desktop-pets", tags=["desktop-pets"])
 MAX_PACK = 20 * 1024 * 1024
 _BUILTIN_ROOT = Path(__file__).with_name("builtins")
-_BUILTIN_IDS = ("tsp-bronze-yak", "tsp-zhenpan-tiger", "tsp-garden-panda", "tsp-bow-panda")
+_BUILTIN_IDS = (
+    "tsp-bronze-yak", "tsp-zhenpan-tiger", "tsp-garden-panda", "tsp-bow-panda",
+    "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+)
 _LOCK = threading.Lock()
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")
 _IMAGE = re.compile(r"[a-z0-9_-]{1,40}\.png\Z")

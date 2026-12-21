@@ -65,6 +65,7 @@ def test_import_install_serve_and_uninstall(tmp_path):
         assert client.delete(f"{base}/demo-owl").json() == {"ok": True}
         assert [item["id"] for item in client.get(base).json()["items"]] == [
             "tsp-bronze-yak", "tsp-zhenpan-tiger", "tsp-garden-panda", "tsp-bow-panda",
+            "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
         ]
 
 
@@ -263,6 +264,40 @@ def test_pet_bridge_bounds_navigation_and_persists_preferences(tmp_path, monkeyp
     assert restored["feast_gain"] == 500
 
 
+@pytest.mark.parametrize("identifier", [
+    "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+])
+def test_builtin_character_serves_eight_basic_poses(tmp_path, identifier):
+    app = FastAPI()
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    app.dependency_overrides[require_management] = lambda: None
+    app.include_router(router)
+
+    with TestClient(app) as client:
+        base = "/api/custom/desktop-pets"
+        skins = {skin["id"]: skin for skin in client.get(base).json()["items"]}
+        skin = skins[identifier]
+        assert skin["builtin"] is True
+        assert skin["render_mode"] == "sticker_rig"
+        assert skin["sheets"] == {"sprite.png": {"rows": 2, "cols": 4}}
+        assert {slot: action["start"] for slot, action in skin["actions"].items()} == {
+            "idle": 0, "bullish": 1, "bearish": 2, "alert": 3, "sleep": 4, "poke": 5, "drag": 6, "tea": 7,
+        }
+        response = client.get(f"{base}/{identifier}/sprite.png")
+        assert response.headers["content-type"] == "image/png"
+        with Image.open(io.BytesIO(response.content)) as atlas:
+            assert atlas.size == (1024, 512)
+            alpha = atlas.getchannel("A")
+            for index in range(8):
+                x, y = index % 4 * 256, index // 4 * 256
+                assert alpha.crop((x, y, x + 256, y + 256)).getextrema() == (0, 255)
+
+        reserved = _pack(invalid=lambda doc: doc.update(id=identifier))
+        assert client.post(base, files={"file": ("pet.zip", reserved)}).status_code == 400
+        assert client.delete(f"{base}/{identifier}").status_code == 400
+        assert not (tmp_path / "desktop_pets").exists()
+
+
 def test_workshop_switches_builtin_skins_and_keeps_watchlist_group(tmp_path, monkeypatch):
     path = tmp_path / "desktop_watch.json"
     assert DesktopWatch(None, "http://127.0.0.1:3018", path).pet["pet_id"] == "tsp-garden-panda"
@@ -279,12 +314,16 @@ def test_workshop_switches_builtin_skins_and_keeps_watchlist_group(tmp_path, mon
     assert not bridge.desktop_set_pet_skin("owl")
     assert not bridge.desktop_set_pet_skin("missing-skin")
     assert opened == []
-    for identifier in ("tsp-zhenpan-tiger", "tsp-bronze-yak", "tsp-garden-panda", "tsp-bow-panda"):
+    identifiers = (
+        "tsp-zhenpan-tiger", "tsp-bronze-yak", "tsp-garden-panda", "tsp-bow-panda",
+        "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+    )
+    for identifier in identifiers:
         assert bridge.desktop_set_pet_skin(identifier)
         assert bridge.desktop_get_pet_skin() == identifier
         restored = DesktopWatch(None, watch.url, path)
         assert restored.pet["pet_id"] == identifier
         assert restored.pet["ball_style"] == "pet"
         assert restored.group == "my-watchlist"
-    assert opened == ["pet"] * 4
-    assert closed == ["ball"] * 4
+    assert opened == ["pet"] * len(identifiers)
+    assert closed == ["ball"] * len(identifiers)
