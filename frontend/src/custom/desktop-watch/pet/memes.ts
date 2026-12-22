@@ -26,6 +26,7 @@ export const MEME_LABELS: Record<MemeActionSlot, string> = {
 }
 
 export const MEME_CAPTIONS: Partial<Record<PetActionSlot, readonly [string, string]>> = {
+  noodles: ['收盘亏了……', 'A losing day…'],
   thigh_slap: ['卖飞了！', 'Sold too early!'],
   zen: ['功德+1 · 求解套', 'Zen trading'],
   double_down: ['加！加！加！', 'Double Down!'],
@@ -50,20 +51,20 @@ const CHARACTER_LABELS: Record<string, Partial<Record<PetActionSlot, string>>> =
   'tsp-whale-maid': { garden_flower: '理一理蕾丝头饰', garden_clean: '擦亮行情屏' },
   'tsp-lavender-dragon': { garden_flower: '扶好龙角发饰', garden_nap: '抱月枕打盹' },
   'tsp-zhenpan-tiger': {
-    opening_watch: '伏击开盘', broken_board: '炸板竖毛', defend_3000: '猫爪守线', noodles: '关灯吃面',
+    opening_watch: '伏击开盘', broken_board: '炸板竖毛', defend_3000: '猫爪守线',
     missed_rocket: '踏空扑影', boss_chair: '涨停盖章', bull_ride: '虎啸翻红', feast: '今晚加餐',
     thigh_slap: '拍断虎腿', stock_god: '虎神附体',
     garden_flower: '巡岗竖耳', garden_water: '尾巴扫落叶', garden_tea: '捧杯闻茶',
     garden_leaf: '拨一拨松果', garden_clean: '拨算盘复盘', garden_nap: '枕尾打盹',
   },
   'tsp-bow-panda': {
-    opening_watch: '捧竹等开盘', broken_board: '炸板捂眼', forced_hold: '捂股织围巾', noodles: '关灯吃笋',
+    opening_watch: '捧竹等开盘', broken_board: '炸板捂眼', forced_hold: '捂股织围巾',
     missed_rocket: '眼看它飞', breakeven: '回本松绑', bull_ride: '红盘撒花', feast: '今晚加笋',
     garden_flower: '扶正蝴蝶结', garden_water: '给竹枝打包', garden_tea: '喝桂花竹叶茶',
     garden_leaf: '接住飘带', garden_clean: '合上复盘手账', garden_nap: '抱竹盖毯',
   },
   'tsp-bronze-yak': {
-    opening_watch: '踩蹄等开盘', broken_board: '炸板急刹', defend_3000: '牛角守线', noodles: '收盘啃草',
+    opening_watch: '踩蹄等开盘', broken_board: '炸板急刹', defend_3000: '牛角守线',
     missed_rocket: '踏空追箭', breakeven: '回本抖灰', bull_ride: '牛回冲锋', feast: '红盘摇铃',
     catch_knife: '牛角拨飞刀', bicycle: '豪车变滑板车', thigh_slap: '卖飞气得跺蹄', eat_dirt: '啃土中',
     garden_flower: '轻晃金铃', garden_water: '把草推进槽', garden_tea: '慢慢嚼草',

@@ -5,6 +5,7 @@
   "name": "蝴蝶结熊猫",
   "render_mode": "spritesheet",
   "sheets": {
+    "noodles-sad-v2.png": {"rows": 1, "cols": 5},
     "sprite.png": {"rows": 2, "cols": 3},
     "stock-a-v1.png": {"rows": 4, "cols": 5},
     "stock-b-v1.png": {"rows": 4, "cols": 5},
@@ -25,7 +26,7 @@
     "alert": {"sheet": "sprite.png", "start": 3, "frames": 1, "fps": 1, "loop": false},
     "sleep": {"sheet": "sprite.png", "start": 4, "frames": 1, "fps": 1, "loop": true},
     "poke": {"sheet": "sprite.png", "start": 5, "frames": 1, "fps": 1, "loop": false},
-    "noodles": {"sheet": "stock-a-v1.png", "start": 0, "frames": 5, "fps": 5, "loop": false},
+    "noodles": {"sheet": "noodles-sad-v2.png", "start": 0, "frames": 5, "fps": 3, "loop": false},
     "rooftop": {"sheet": "stock-a-v1.png", "start": 5, "frames": 5, "fps": 5, "loop": false},
     "catch_knife": {"sheet": "stock-a-v1.png", "start": 10, "frames": 5, "fps": 5, "loop": false},
     "bicycle": {"sheet": "stock-a-v1.png", "start": 15, "frames": 5, "fps": 5, "loop": false},

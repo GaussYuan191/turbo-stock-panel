@@ -5,6 +5,7 @@
   "name": "花园熊猫",
   "render_mode": "spritesheet",
   "sheets": {
+    "noodles-sad-v2.png": {"rows": 1, "cols": 5},
     "garden-panda-core-v2.png": { "rows": 2, "cols": 3 },
     "garden-panda-sample-v1.png": { "rows": 3, "cols": 4 },
     "garden-panda-classic-a-v2.png": { "rows": 4, "cols": 4 },
@@ -27,7 +28,7 @@
     "alert": { "sheet": "garden-panda-core-v2.png", "start": 3, "frames": 1, "fps": 1, "loop": true },
     "sleep": { "sheet": "garden-panda-core-v2.png", "start": 4, "frames": 1, "fps": 1, "loop": true },
     "poke": { "sheet": "garden-panda-core-v2.png", "start": 5, "frames": 1, "fps": 1, "loop": true },
-    "noodles": { "sheet": "garden-panda-sample-v1.png", "start": 8, "frames": 4, "fps": 3, "loop": false },
+    "noodles": {"sheet": "noodles-sad-v2.png", "start": 0, "frames": 5, "fps": 3, "loop": false},
     "rooftop": { "sheet": "garden-panda-classic-a-v2.png", "start": 4, "frames": 4, "fps": 3, "loop": false },
     "catch_knife": { "sheet": "garden-panda-classic-a-v2.png", "start": 8, "frames": 4, "fps": 4, "loop": false },
     "bicycle": { "sheet": "garden-panda-classic-a-v2.png", "start": 12, "frames": 4, "fps": 4, "loop": false },

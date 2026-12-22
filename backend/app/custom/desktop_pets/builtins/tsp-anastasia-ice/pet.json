@@ -5,6 +5,7 @@
   "name": "安娜丝塔夏",
   "render_mode": "spritesheet",
   "sheets": {
+    "noodles-sad-v2.png": {"rows": 1, "cols": 5},
     "base-actions-v2.png": {"rows": 2, "cols": 5},
     "classic-actions.png": {"rows": 15, "cols": 5},
     "rally-actions.png": {"rows": 15, "cols": 5},
@@ -21,7 +22,7 @@
     "tea": {"sheet": "base-actions-v2.png", "start": 7, "frames": 1, "fps": 1, "loop": true},
     "rocket": {"sheet": "base-actions-v2.png", "start": 8, "frames": 1, "fps": 1, "loop": false},
     "panic": {"sheet": "base-actions-v2.png", "start": 9, "frames": 1, "fps": 1, "loop": false},
-    "noodles": {"sheet": "classic-actions.png", "start": 0, "frames": 5, "fps": 5, "loop": false},
+    "noodles": {"sheet": "noodles-sad-v2.png", "start": 0, "frames": 5, "fps": 3, "loop": false},
     "rooftop": {"sheet": "classic-actions.png", "start": 5, "frames": 5, "fps": 5, "loop": false},
     "catch_knife": {"sheet": "classic-actions.png", "start": 10, "frames": 5, "fps": 5, "loop": false},
     "bicycle": {"sheet": "classic-actions.png", "start": 15, "frames": 5, "fps": 5, "loop": false},

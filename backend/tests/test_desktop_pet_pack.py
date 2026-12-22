@@ -160,7 +160,8 @@ def test_garden_panda_uses_the_sample_alignment_for_all_actions(tmp_path):
     base = "/api/custom/desktop-pets"
     identifier = "tsp-garden-panda"
     sheets = (
-        ("garden-panda-sample-v1.png", 4, 3, 4, ("idle", "garden_tea", "noodles")),
+        ("garden-panda-sample-v1.png", 4, 3, 4, ("idle", "garden_tea")),
+        ("noodles-sad-v2.png", 5, 1, 5, ("noodles",)),
         ("garden-panda-core-v2.png", 3, 2, 1, (None, "bullish", "bearish", "alert", "sleep", "poke")),
         ("garden-panda-classic-a-v2.png", 4, 4, 4, (None, "rooftop", "catch_knife", "bicycle")),
         ("garden-panda-classic-b-v2.png", 4, 4, 4, ("breakeven", "icu", "defend_3000", "chives")),
@@ -311,6 +312,35 @@ def test_builtin_character_serves_full_panda_action_set(tmp_path, identifier, na
         assert client.post(base, files={"file": ("pet.zip", reserved)}).status_code == 400
         assert client.delete(f"{base}/{identifier}").status_code == 400
         assert not (tmp_path / "desktop_pets").exists()
+
+
+def test_every_builtin_serves_a_distinct_slow_noodles_animation(tmp_path):
+    app = FastAPI()
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    app.include_router(router)
+    base = "/api/custom/desktop-pets"
+    with TestClient(app) as client:
+        skins = [skin for skin in client.get(base).json()["items"] if skin["builtin"]]
+        assert len(skins) == 8
+        artwork = set()
+        for skin in skins:
+            action = skin["actions"]["noodles"]
+            filename = action["sheet"]
+            assert action == {"sheet": "noodles-sad-v2.png", "start": 0, "frames": 5, "fps": 3, "loop": False}
+            assert skin["sheets"][filename] == {"rows": 1, "cols": 5}
+            response = client.get(f"{base}/{skin['id']}/{filename}")
+            assert response.headers["content-type"] == "image/png"
+            artwork.add(response.content)
+            with Image.open(io.BytesIO(response.content)) as atlas:
+                assert atlas.size == (1280, 256) and atlas.mode == "RGBA"
+                frames = [atlas.crop((x, 0, x + 256, 256)) for x in range(0, 1280, 256)]
+                for frame in frames:
+                    alpha = frame.getchannel("A")
+                    assert alpha.getextrema() == (0, 255)
+                    left, top, right, bottom = alpha.getbbox()
+                    assert 0 < left < right < 256 and 0 < top < bottom < 256
+                assert len({frame.tobytes() for frame in frames}) == 5
+        assert len(artwork) == len(skins)
 
 
 def test_removed_seaside_preset_migrates_to_sunhat_and_has_no_card(tmp_path):

@@ -95,6 +95,9 @@ it('browses and replays available actions, imports ZIPs, and applies a desktop p
     for (const skin of [tiger, bow, yakWithMemes]) {
       act(() => button(`试穿${skin.name}`).click())
       expect(namedButton('行情表情')).toBeUndefined()
+      act(() => namedButton('关灯吃面').click())
+      expect(stage()?.getAttribute('data-pose')).toBe('noodles')
+      expect(host.querySelector('.watch-pet-caption')?.textContent).toContain('收盘亏了……')
       for (const [label, slots] of [['日常待机', GARDEN_ROUTINE_ACTIONS], ['2026 A 股梗', GARDEN_STOCK_ACTIONS]] as const) {
         act(() => namedButton(label).click())
         for (const slot of slots) {
