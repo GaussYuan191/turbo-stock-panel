@@ -2,7 +2,7 @@
   "format": "tick-desktop-pet",
   "version": 1,
   "id": "tsp-zhenpan-tiger",
-  "name": "盯盘虎「镇盘」",
+  "name": "镇盘虎",
   "render_mode": "spritesheet",
   "sheets": {
     "sprite.png": {"rows": 2, "cols": 3},

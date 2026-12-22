@@ -27,8 +27,9 @@ MAX_PACK = 20 * 1024 * 1024
 _BUILTIN_ROOT = Path(__file__).with_name("builtins")
 _BUILTIN_IDS = (
     "tsp-bronze-yak", "tsp-zhenpan-tiger", "tsp-garden-panda", "tsp-bow-panda",
-    "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+    "tsp-anastasia-ice", "tsp-seaside-sunhat", "tsp-whale-maid", "tsp-lavender-dragon",
 )
+_RETIRED_BUILTIN_IDS = frozenset({"tsp-seaside"})
 _LOCK = threading.Lock()
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,39}\Z")
 _IMAGE = re.compile(r"[a-z0-9_-]{1,40}\.png\Z")
@@ -142,7 +143,7 @@ def inspect_pack(data: bytes) -> tuple[Manifest, dict[str, bytes]]:
     if "pet.json" not in files or sum(map(len, files.values())) > MAX_PACK:
         raise ValueError("桌宠包缺少 pet.json 或解压体积超过上限")
     manifest = _manifest(files["pet.json"])
-    if manifest.id in _BUILTIN_IDS:
+    if manifest.id in _BUILTIN_IDS or manifest.id in _RETIRED_BUILTIN_IDS:
         raise ValueError("皮肤标识已由内置桌宠使用")
     required = {"pet.json", *manifest.sheets}
     if not required <= files.keys() <= required | {"avatar.png", "README.md"}:
@@ -184,7 +185,7 @@ def _root(request: Request) -> Path:
 
 
 def _read(root: Path, identifier: str) -> tuple[Path, Manifest]:
-    if not _ID.fullmatch(identifier) or identifier == "owl":
+    if not _ID.fullmatch(identifier) or identifier == "owl" or identifier in _RETIRED_BUILTIN_IDS:
         raise ValueError("皮肤标识无效")
     folder = _safe_directory(_safe_directory(root) / identifier)
     marker = folder / "pet.json"

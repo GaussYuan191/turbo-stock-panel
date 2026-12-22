@@ -45,6 +45,10 @@ export const MEME_CAPTIONS: Partial<Record<PetActionSlot, readonly [string, stri
 }
 
 const CHARACTER_LABELS: Record<string, Partial<Record<PetActionSlot, string>>> = {
+  'tsp-anastasia-ice': { garden_flower: '扶稳冰晶冠', garden_tea: '捧杯喝茶', garden_nap: '抱月枕打盹' },
+  'tsp-seaside-sunhat': { garden_flower: '扶好草帽', garden_leaf: '接住海风里的叶子' },
+  'tsp-whale-maid': { garden_flower: '理一理蕾丝头饰', garden_clean: '擦亮行情屏' },
+  'tsp-lavender-dragon': { garden_flower: '扶好龙角发饰', garden_nap: '抱月枕打盹' },
   'tsp-zhenpan-tiger': {
     opening_watch: '伏击开盘', broken_board: '炸板竖毛', defend_3000: '猫爪守线', noodles: '关灯吃面',
     missed_rocket: '踏空扑影', boss_chair: '涨停盖章', bull_ride: '虎啸翻红', feast: '今晚加餐',

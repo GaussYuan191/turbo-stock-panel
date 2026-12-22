@@ -108,6 +108,8 @@ class DesktopWatch:
         except (OSError, ValueError):
             saved = {}
         saved = saved if isinstance(saved, dict) else {}
+        if saved.get("pet_id") == "tsp-seaside":
+            saved["pet_id"] = "tsp-seaside-sunhat"
         self.pet = {key: saved[key] if _valid_pet_setting(key, saved.get(key)) else default
                     for key, default in _PET_DEFAULTS.items()}
         group = saved.get("group_id")

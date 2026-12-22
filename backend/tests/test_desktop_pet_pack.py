@@ -65,13 +65,13 @@ def test_import_install_serve_and_uninstall(tmp_path):
         assert client.delete(f"{base}/demo-owl").json() == {"ok": True}
         assert [item["id"] for item in client.get(base).json()["items"]] == [
             "tsp-bronze-yak", "tsp-zhenpan-tiger", "tsp-garden-panda", "tsp-bow-panda",
-            "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+            "tsp-anastasia-ice", "tsp-seaside-sunhat", "tsp-whale-maid", "tsp-lavender-dragon",
         ]
 
 
 @pytest.mark.parametrize(("identifier", "name"), [
-    ("tsp-bronze-yak", "青铜小牦牛「守线」"),
-    ("tsp-zhenpan-tiger", "盯盘虎「镇盘」"),
+    ("tsp-bronze-yak", "青铜小牦牛"),
+    ("tsp-zhenpan-tiger", "镇盘虎"),
     ("tsp-bow-panda", "蝴蝶结熊猫"),
 ])
 def test_builtin_serves_all_six_transparent_poses(tmp_path, identifier, name):
@@ -264,10 +264,13 @@ def test_pet_bridge_bounds_navigation_and_persists_preferences(tmp_path, monkeyp
     assert restored["feast_gain"] == 500
 
 
-@pytest.mark.parametrize("identifier", [
-    "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+@pytest.mark.parametrize(("identifier", "name"), [
+    ("tsp-anastasia-ice", "安娜丝塔夏"),
+    ("tsp-seaside-sunhat", "海边少女"),
+    ("tsp-whale-maid", "鲸鱼女仆"),
+    ("tsp-lavender-dragon", "龙娘"),
 ])
-def test_builtin_character_serves_eight_basic_poses(tmp_path, identifier):
+def test_builtin_character_serves_full_panda_action_set(tmp_path, identifier, name):
     app = FastAPI()
     app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
     app.dependency_overrides[require_management] = lambda: None
@@ -278,24 +281,60 @@ def test_builtin_character_serves_eight_basic_poses(tmp_path, identifier):
         skins = {skin["id"]: skin for skin in client.get(base).json()["items"]}
         skin = skins[identifier]
         assert skin["builtin"] is True
-        assert skin["render_mode"] == "sticker_rig"
-        assert skin["sheets"] == {"sprite.png": {"rows": 2, "cols": 4}}
-        assert {slot: action["start"] for slot, action in skin["actions"].items()} == {
-            "idle": 0, "bullish": 1, "bearish": 2, "alert": 3, "sleep": 4, "poke": 5, "drag": 6, "tea": 7,
-        }
-        response = client.get(f"{base}/{identifier}/sprite.png")
-        assert response.headers["content-type"] == "image/png"
-        with Image.open(io.BytesIO(response.content)) as atlas:
-            assert atlas.size == (1024, 512)
-            alpha = atlas.getchannel("A")
-            for index in range(8):
-                x, y = index % 4 * 256, index // 4 * 256
-                assert alpha.crop((x, y, x + 256, y + 256)).getextrema() == (0, 255)
+        assert skin["name"] == name
+        assert skin["render_mode"] == "spritesheet"
+        panda_actions = skins["tsp-bow-panda"]["actions"]
+        assert set(skin["actions"]) == panda_actions.keys() | {"drag", "tea", "rocket", "panic"}
+        for slot, reference in panda_actions.items():
+            assert skin["actions"][slot]["frames"] == reference["frames"]
+            assert skin["actions"][slot]["fps"] == reference["fps"]
+        for filename, grid in skin["sheets"].items():
+            response = client.get(f"{base}/{identifier}/{filename}")
+            assert response.headers["content-type"] == "image/png"
+            with Image.open(io.BytesIO(response.content)) as atlas:
+                assert atlas.size == (grid["cols"] * 256, grid["rows"] * 256)
+                assert atlas.mode == "RGBA"
+                for clip in skin["actions"].values():
+                    if clip["sheet"] != filename:
+                        continue
+                    frames = []
+                    for index in range(clip["start"], clip["start"] + clip["frames"]):
+                        x, y = index % grid["cols"] * 256, index // grid["cols"] * 256
+                        frame = atlas.crop((x, y, x + 256, y + 256))
+                        min_alpha, max_alpha = frame.getchannel("A").getextrema()
+                        assert min_alpha == 0 and max_alpha >= 240
+                        assert frame.crop((0, 0, 256, 1)).getchannel("A").getbbox() is None
+                        frames.append(frame.tobytes())
+                    assert len(set(frames)) >= max(1, clip["frames"] - 1)
 
         reserved = _pack(invalid=lambda doc: doc.update(id=identifier))
         assert client.post(base, files={"file": ("pet.zip", reserved)}).status_code == 400
         assert client.delete(f"{base}/{identifier}").status_code == 400
         assert not (tmp_path / "desktop_pets").exists()
+
+
+def test_removed_seaside_preset_migrates_to_sunhat_and_has_no_card(tmp_path):
+    path = tmp_path / "desktop_watch.json"
+    path.write_text(json.dumps({"pet_id": "tsp-seaside", "ball_style": "pet"}), encoding="utf-8")
+    watch = DesktopWatch(None, "http://127.0.0.1:3018", path)
+    assert watch.pet["pet_id"] == "tsp-seaside-sunhat"
+    assert watch.pet["ball_style"] == "pet"
+
+    # Profiles created before the skin became built-in can still contain the earlier ZIP.
+    data_dir = tmp_path / "desktop_pets" / "tsp-seaside"
+    data_dir.mkdir(parents=True)
+    with zipfile.ZipFile(io.BytesIO(_pack(invalid=lambda doc: doc.update(id="tsp-seaside")))) as old:
+        (data_dir / "pet.json").write_bytes(old.read("pet.json"))
+        (data_dir / "sprite.png").write_bytes(old.read("sprite.png"))
+    app = FastAPI()
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    app.include_router(router)
+    with TestClient(app) as client:
+        base = "/api/custom/desktop-pets"
+        skins = {skin["id"]: skin for skin in client.get(base).json()["items"]}
+        assert "tsp-seaside" not in skins
+        assert skins["tsp-seaside-sunhat"]["name"] == "海边少女"
+    assert (data_dir / "sprite.png").exists()
 
 
 def test_workshop_switches_builtin_skins_and_keeps_watchlist_group(tmp_path, monkeypatch):
@@ -316,7 +355,7 @@ def test_workshop_switches_builtin_skins_and_keeps_watchlist_group(tmp_path, mon
     assert opened == []
     identifiers = (
         "tsp-zhenpan-tiger", "tsp-bronze-yak", "tsp-garden-panda", "tsp-bow-panda",
-        "tsp-anastasia-ice", "tsp-seaside", "tsp-whale-maid", "tsp-seaside-sunhat",
+        "tsp-anastasia-ice", "tsp-seaside-sunhat", "tsp-whale-maid", "tsp-lavender-dragon",
     )
     for identifier in identifiers:
         assert bridge.desktop_set_pet_skin(identifier)

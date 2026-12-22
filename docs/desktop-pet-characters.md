@@ -1,6 +1,6 @@
 # 桌宠角色设计方案
 
-> 本文基于 [desktop-pet-design.md](desktop-pet-design.md) 的动作槽位、叠加层、`fallback` 与资产包约定，记录桌宠设计方案。桌面客户端内置花园熊猫、蝴蝶结熊猫、青铜小牦牛「守线」和盯盘虎「镇盘」。
+> 本文基于 [desktop-pet-design.md](desktop-pet-design.md) 的动作槽位、叠加层、`fallback` 与资产包约定，记录桌宠设计方案。桌面客户端内置花园熊猫、蝴蝶结熊猫、青铜小牦牛、镇盘虎、安娜丝塔夏、海边少女、鲸鱼女仆和龙娘。
 > 文中 `pet.json` 示例是**草案**，`pet.json` 的 schema 尚未实现，字段以 M1 落地的 `PetManifest` 为准。
 
 ---
@@ -312,7 +312,7 @@ solid pure white background, no red, no green, no text, no numbers, no glow
 
 ---
 
-## D · 青铜小牦牛「守线」
+## D · 青铜小牦牛
 
 奶白色圆身、墨蓝短角、哑金铃铛。正面略偏三分之四侧，粗轮廓缩到 64 px 仍能辨认。角色用偏暖的中性色，红绿光环留给行情。
 
@@ -340,7 +340,7 @@ solid pure white background, no red, no green, no text, no numbers, no glow
 
 适合长时常驻和复盘。默认安静，日程和复盘使用时钟或书页角标。首版同样可由五张透明 PNG 开始，测试约 128 px 常用体积下的可读性。角色图中不画文字、数值或市场图例。
 
-## F · 盯盘虎「镇盘」
+## F · 镇盘虎
 
 柿橙色虎纹、奶白腮毛和墨蓝绳结。待机时抱臂半眯眼，偏强时抬头，偏弱时蹲稳，收到告警时竖耳，休市后蜷睡，双击时眨眼。
 

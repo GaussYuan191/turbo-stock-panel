@@ -18,10 +18,10 @@ it('browses and replays available actions, imports ZIPs, and applies a desktop p
   const yak = { format: 'tick-desktop-pet', version: 1, render_mode: 'sticker_rig',
     sheets: { 'sprite.png': { rows: 1, cols: 1 } }, fallback: {},
     actions: Object.fromEntries(CORE_ACTIONS.map(slot => [slot, action])),
-    builtin: true, id: 'tsp-bronze-yak', name: '青铜小牦牛「守线」' } satisfies PetManifest & { builtin: boolean }
+    builtin: true, id: 'tsp-bronze-yak', name: '青铜小牦牛' } satisfies PetManifest & { builtin: boolean }
   const yakWithMemes = { ...yak, actions: { ...yak.actions, opening_watch: action, broken_board: action,
     ...Object.fromEntries([...MEME_ACTIONS, ...GARDEN_ROUTINE_ACTIONS, ...GARDEN_STOCK_ACTIONS].map(slot => [slot, action])) } }
-  const tiger = { ...yakWithMemes, id: 'tsp-zhenpan-tiger', name: '盯盘虎「镇盘」' }
+  const tiger = { ...yakWithMemes, id: 'tsp-zhenpan-tiger', name: '镇盘虎' }
   const bow = { ...yakWithMemes, id: 'tsp-bow-panda', name: '蝴蝶结熊猫' }
   const garden = { ...yak, id: 'tsp-garden-panda', name: '花园熊猫',
     actions: { ...yak.actions, ...Object.fromEntries([...MEME_ACTIONS, ...GARDEN_ROUTINE_ACTIONS, ...GARDEN_STOCK_ACTIONS, ...GARDEN_REACTION_SLOTS]

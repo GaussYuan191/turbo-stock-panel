@@ -2,7 +2,7 @@
   "format": "tick-desktop-pet",
   "version": 1,
   "id": "tsp-bronze-yak",
-  "name": "青铜小牦牛「守线」",
+  "name": "青铜小牦牛",
   "render_mode": "spritesheet",
   "sheets": {
     "sprite.png": {"rows": 2, "cols": 3},
