@@ -47,6 +47,7 @@ import { ConditionEditor } from '@/components/signals/ConditionEditor'
 import { WatchlistGroupMenu } from '@/components/WatchlistAddMenu'
 import { ScoringEditor } from '@/components/ScoringEditor'
 import { strategyResultCandidate } from './researchCandidates'
+import { computePeriodReturns } from '@/lib/periodReturns'
 import type { EntryFilters, ExtensionEntryCondition, MarketFilterSource } from '@/lib/entryFilterTypes'
 import { EntryFilterSettings } from './components/EntryFilterSettings'
 import { BacktestEvidencePanel } from './components/BacktestEvidencePanel'
@@ -1256,7 +1257,13 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const [fees, setFees] = useState(saved?.fees ?? '2')
   const [stampTax, setStampTax] = useState(saved?.stampTax ?? '1')
   const [slippage, setSlippage] = useState(saved?.slippage ?? '5')
-  const [maxPositions, setMaxPositions] = useState(saved?.maxPositions ?? '10')
+  const defaultMaxPositions =
+    saved?.maxPositions && (saved.defaultsVersion ?? 0) >= 2
+      ? saved.maxPositions
+      : saved?.maxPositions && saved.maxPositions !== '10'
+        ? saved.maxPositions
+        : '5'
+  const [maxPositions, setMaxPositions] = useState(defaultMaxPositions)
   const [maxExposure, setMaxExposure] = useState(saved?.maxExposure ?? '100')
   const [initialCapital, setInitialCapital] = useState(saved?.initialCapital ?? '1000000')
   const [positionSizing, setPositionSizing] = useState<'equal' | 'score_weight' | 'policy'>(saved?.positionSizing ?? 'equal')
@@ -1568,6 +1575,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         stampTax,
         slippage,
         maxPositions,
+        defaultsVersion: 2,
         maxExposure,
         initialCapital,
         positionSizing,
@@ -2269,10 +2277,17 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     </div>
   )
   const progress = backtestTask?.progress
-  const progressPercent = progress && progress.total > 0 ? Math.min(100, progress.day / progress.total * 100) : null
-  const progressLabel = progress?.phase === 'dynamic_prepare' ? '正在读取原始日 K 和除权因子…'
-    : progress?.phase === 'dynamic_signals' ? '正在计算动态复权信号…'
-      : progress ? `回测中 · 第 ${progress.day}/${progress.total} 天 (${progress.date})` : '正在计算回测…'
+  const progressPercent = progress?.percent != null && Number.isFinite(progress.percent)
+    ? Math.min(100, Math.max(0, progress.percent))
+    : progress && progress.total > 0
+      ? Math.min(100, progress.day / progress.total * 100)
+      : null
+  const progressLabel = progress?.stage?.trim()
+    || (progress?.phase === 'dynamic_prepare' ? '正在读取原始日 K 和除权因子…'
+      : progress?.phase === 'dynamic_signals' ? '正在计算动态复权信号…'
+        : progress?.phase === 'prepare_matrix' ? '正在加载行情与特征矩阵…'
+          : progress?.phase === 'prepare_signals' ? '正在计算策略入场与离场信号…'
+            : progress ? `回测中 · 第 ${progress.day}/${progress.total} 天 (${progress.date})` : '正在计算回测…')
 
   return (
     <div className="h-full min-h-0 overflow-hidden rounded-card border border-border bg-surface/80 grid grid-cols-1 xl:grid-cols-[18rem_minmax(0,1fr)]">
@@ -3089,14 +3104,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 停止
               </button>
             </div>
-            {progressPercent !== null && (
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-base/60">
-                <div
-                  className="h-full rounded-full bg-accent transition-all duration-300 ease-out"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-            )}
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-base/60" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent !== null ? Math.round(progressPercent) : undefined}>
+              <div
+                className={`h-full rounded-full bg-accent transition-all duration-300 ease-out ${progressPercent === null ? 'w-2/5 animate-pulse' : ''}`}
+                style={progressPercent !== null ? { width: `${progressPercent}%` } : undefined}
+              />
+            </div>
           </motion.div>
         )}
 
@@ -3254,8 +3267,38 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
             )}
 
             {/* 统计卡片 */}
-            <div className="rounded-card border border-border bg-surface p-4">
-              <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+            {(() => {
+              const initCap = Number(result.config?.initial_capital ?? initialCapital) || 1_000_000
+              const periodReturns = computePeriodReturns(result.equity_curve, initCap)
+              const fmtWindowHint = (label: string, w: typeof periodReturns.day) => {
+                if (!w) return undefined
+                const pnlText = w.pnl != null ? `${label}盈亏 ${fmtSignedMoney(w.pnl)}` : label
+                const rangeText = w.start_date === w.end_date ? w.end_date : `${w.start_date} ~ ${w.end_date}`
+                return `${pnlText} (${rangeText}${w.partial ? '，区间内部分数据' : ''})`
+              }
+              return (
+                <div className="rounded-card border border-border bg-surface p-4 space-y-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div className="rounded-btn border border-border/60 bg-base/40 px-3 py-2 flex items-baseline justify-between gap-2" title={fmtWindowHint('当天', periodReturns.day)}>
+                      <span className="text-[11px] text-muted">当天收益{periodReturns.day ? ` (${periodReturns.day.end_date.slice(5)})` : ''}</span>
+                      <span className={`font-mono text-sm font-semibold tabular-nums ${priceColorClass(periodReturns.day?.return)}`}>
+                        {periodReturns.day?.return != null ? fmtPct(periodReturns.day.return) : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-btn border border-border/60 bg-base/40 px-3 py-2 flex items-baseline justify-between gap-2" title={fmtWindowHint('这周', periodReturns.week)}>
+                      <span className="text-[11px] text-muted">这周收益{periodReturns.week ? ` (${periodReturns.week.start_date.slice(5)}~${periodReturns.week.end_date.slice(5)})` : ''}</span>
+                      <span className={`font-mono text-sm font-semibold tabular-nums ${priceColorClass(periodReturns.week?.return)}`}>
+                        {periodReturns.week?.return != null ? fmtPct(periodReturns.week.return) : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-btn border border-border/60 bg-base/40 px-3 py-2 flex items-baseline justify-between gap-2" title={fmtWindowHint('这个月', periodReturns.month)}>
+                      <span className="text-[11px] text-muted">这个月收益{periodReturns.month ? ` (${periodReturns.month.start_date.slice(5)}~${periodReturns.month.end_date.slice(5)})` : ''}</span>
+                      <span className={`font-mono text-sm font-semibold tabular-nums ${priceColorClass(periodReturns.month?.return)}`}>
+                        {periodReturns.month?.return != null ? fmtPct(periodReturns.month.return) : '—'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
                 <Stat label={<MetricLabel label="总收益" metric="totalReturn" />} value={strategyReturn != null ? fmtPct(strategyReturn) : '—'}
                   color={statValueColor(strategyReturn)} />
                 <Stat label={<MetricLabel label="年化" metric="annualReturn" />} value={pick('annual_return') != null ? fmtPct(pick('annual_return') as number) : '—'}
@@ -3295,6 +3338,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 )}
               </div>
             </div>
+              )
+            })()}
 
             {selectionStages.length > 0 && (
               <div className="flex flex-wrap items-center gap-y-2 rounded-card border border-border bg-base/35 px-3 py-2 text-[11px] text-secondary">

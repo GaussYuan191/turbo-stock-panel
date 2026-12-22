@@ -141,3 +141,77 @@ def test_screener_retries_when_empty_market_returns_no_data(tmp_path, monkeypatc
     monkeypatch.setattr(chart_minute.daily_bootstrap, "ensure_history", Mock(return_value=pl.DataFrame()))
     state = SimpleNamespace(repo=repo, capabilities=None, page_data_jobs=ImmediateJobs())
     assert not _prepare_screener(state, "stock", [day])
+
+
+def test_screener_reports_progress_updates(tmp_path, monkeypatch):
+    day = date(2026, 11, 26)
+    two_symbols = pl.DataFrame({"symbol": ["600000.SH", "600519.SH"]})
+    stored = pl.DataFrame({"symbol": ["600000.SH"], "date": [day]})
+    repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        get_persisted_enriched_range=Mock(return_value=stored),
+        get_instruments_asset=Mock(return_value=two_symbols),
+    )
+    ensure = Mock(return_value=pl.DataFrame({"date": [day]}))
+    monkeypatch.setattr(chart_minute.daily_bootstrap, "ensure_history", ensure)
+    events = []
+    state = SimpleNamespace(repo=repo, capabilities=None, page_data_jobs=ImmediateJobs())
+    assert _prepare_screener(
+        state,
+        "stock",
+        [day],
+        report=lambda done, total, stage="", **kw: events.append((done, total, stage, kw.get("current"))),
+    )
+    assert any(total == 1 and done == 1 for done, total, _, _ in events)
+    assert any(current == "600519.SH" for _, _, _, current in events)
+
+
+def test_chart_minute_prepare_range_with_progress_reports_day_counts(tmp_path, monkeypatch):
+    day = date(2026, 11, 26)
+    starts = [datetime.combine(day, clock) for clock in (time(9, 31), time(13, 1))]
+    frame = _minute_rows([first + timedelta(minutes=offset) for first in starts for offset in range(120)])
+    monkeypatch.setattr(chart_minute, "cn_now", lambda: datetime(2026, 11, 27, 16, tzinfo=CN_TZ))
+    monkeypatch.setattr(chart_minute.kline_sync, "fetch_minute_single", Mock(return_value=frame))
+    monkeypatch.setattr(chart_minute.daily_bootstrap, "trading_sessions", lambda _s, _e: [day])
+    repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        get_minute_range=Mock(return_value=pl.DataFrame()),
+    )
+    state = SimpleNamespace(repo=repo, capabilities=None, page_data_jobs=ImmediateJobs())
+    chart_minute.prepare_range_with_progress(state, "600000.SH", "stock", day, day)
+    sessions, status, progress = chart_minute.prepare_range_with_progress(state, "600000.SH", "stock", day, day)
+    assert status == "ready"
+    assert len(sessions) == 1
+    assert progress["done"] == 1
+    assert progress["total"] == 1
+    assert progress["percent"] == 100.0
+
+
+def test_page_data_jobs_request_with_progress_tracks_completion():
+    from app.services.page_data import PageDataJobs
+
+    jobs = PageDataJobs()
+    done_event = Mock()
+    try:
+        def work(report):
+            report(1, 2, "步骤1", current="000001.SZ")
+            report(2, 2, "步骤2", current="600519.SH")
+            done_event()
+            return True
+
+        status, progress = jobs.request_with_progress("k1", work, initial_stage="初始化")
+        assert status == "loading"
+        assert progress["stage"] == "初始化"
+        import time as _time
+        for _ in range(50):
+            if done_event.called:
+                break
+            _time.sleep(0.02)
+        _time.sleep(0.05)
+        final_status, final_progress = jobs.request_with_progress("k1", work)
+        assert final_status == "ready"
+        assert final_progress["done"] == 2
+        assert final_progress["total"] == 2
+        assert final_progress["percent"] == 100.0
+    finally:
+        jobs.close()

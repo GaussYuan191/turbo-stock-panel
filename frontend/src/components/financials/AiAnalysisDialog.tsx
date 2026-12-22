@@ -122,7 +122,14 @@ export function AiAnalysisDialog({ task, mode, minimized }: Props) {
                       <Database className="h-2.5 w-2.5 shrink-0" />
                       <span className="truncate">{meta.summary}</span>
                     </span>
-                  ) : isWorking ? <span>正在准备数据…</span> : null}
+                  ) : isWorking ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>正在准备财报与行情分析数据…</span>
+                      <span className="inline-block h-1 w-14 overflow-hidden rounded-full bg-elevated">
+                        <span className="block h-full w-2/5 animate-pulse rounded-full bg-accent" />
+                      </span>
+                    </span>
+                  ) : null}
                   {phase === 'streaming' && (
                     <span className="flex items-center gap-1 text-purple-300 shrink-0">
                       <span className="h-1.5 w-1.5 rounded-full bg-purple-400 animate-pulse" />生成中

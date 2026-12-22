@@ -7,6 +7,7 @@ import { mergeMinuteRows } from '@/lib/minuteBatchIncremental'
 import { klineMinuteQueryOptions, klineMinuteRangeQueryOptions, minuteRefetchInterval } from '@/lib/kline'
 import { toast } from '@/components/Toast'
 import type { ChartRenderer } from '@/lib/chart-types'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 
 const EChartsMultiDayIntraday = lazy(() => import('./EChartsMultiDayIntraday').then(m => ({ default: m.EChartsMultiDayIntraday })))
 const LightweightIntraday = lazy(() => import('./charts/LightweightIntraday').then(m => ({ default: m.LightweightIntraday })))
@@ -166,9 +167,18 @@ export function StockMultiDayIntradayChart({
           </>
         ) : (
           <>
-            <span className="text-muted">{history.data?.preparation === 'loading' ? '正在后台补齐分时数据…'
-              : history.data?.preparation === 'retrying' ? '分时数据待补齐，后台会自动重试。'
-                : isIndex ? '指数暂无分钟数据' : '本地暂无可展示的分钟数据'}</span>
+            {history.data?.preparation === 'loading' || history.data?.preparation === 'retrying' ? (
+              <DataPreparationProgress
+                compact
+                className="w-full max-w-sm"
+                status={history.data.preparation}
+                label="正在后台补齐分时数据"
+                retryingLabel="分时数据待补齐，后台会自动重试"
+                progress={history.data.preparation_progress}
+              />
+            ) : (
+              <span className="text-muted">{isIndex ? '指数暂无分钟数据' : '本地暂无可展示的分钟数据'}</span>
+            )}
             {!isIndex && (
               <button
                 type="button"

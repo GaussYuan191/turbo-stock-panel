@@ -665,13 +665,40 @@ async def status(request: Request) -> dict:
     last_runs = snapshot.pop("last_runs") or {
         "last_instruments_run": None, "last_pipeline_run": None, "last_pipeline_success": None,
     }
+    indicators_ready = getattr(request.app.state, "indicators_ready", True)
+    preparation_progress: dict | None = None
+    active_job_id = job_store.active_id()
+    if active_job_id:
+        active_job = job_store.get(active_job_id)
+        if isinstance(active_job, dict) and active_job.get("status") in ("pending", "running"):
+            raw_pct = active_job.get("progress")
+            pct = float(raw_pct) if isinstance(raw_pct, (int, float)) else None
+            stage = active_job.get("stage") or active_job.get("message") or "数据同步任务执行中…"
+            preparation_progress = {
+                "done": int(round(pct)) if pct is not None else 0,
+                "total": 100 if pct is not None else 0,
+                "percent": round(min(100.0, max(0.0, pct)), 1) if pct is not None else None,
+                "stage": str(stage),
+                "failed": 0,
+                "current": None,
+            }
+    elif not indicators_ready:
+        preparation_progress = {
+            "done": 0,
+            "total": 0,
+            "percent": None,
+            "stage": "后台预热日线指标缓存中…",
+            "failed": 0,
+            "current": None,
+        }
     return {
         **snapshot,
         **last_runs,
         "next_instruments_run": _next_cron_run(scheduler, "pre_market_instruments"),
         "next_pipeline_run": _next_cron_run(scheduler, "daily_pipeline"),
         "checked_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "indicators_ready": getattr(request.app.state, "indicators_ready", True),
+        "indicators_ready": indicators_ready,
+        **({"preparation_progress": preparation_progress} if preparation_progress is not None else {}),
     }
 
 

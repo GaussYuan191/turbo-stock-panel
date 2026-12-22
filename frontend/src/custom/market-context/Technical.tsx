@@ -11,6 +11,7 @@ import { isMinutePeriod, usePeriodicKline, type KlinePeriod } from '@/lib/kline-
 import { useMarketReport } from './data'
 import { formula, MAIN_INDICATORS, overlays, SUB_INDICATORS, type MainIndicator, type SubIndicator } from './indicators'
 import { Empty, Widget } from './shared'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 
 const INSTRUMENTS = [
   ['000001.SH', '上证'], ['399001.SZ', '深证成指'], ['399006.SZ', '创业板'], ['000688.SH', '科创50'],
@@ -94,7 +95,17 @@ export function Technical({ asOf }: DashboardWidgetContext) {
       {(computed.isError || !!computed.data?.errors.length) && <p role="status" className="text-xs text-muted">
         {computed.data?.errors.map(item => `${item.name}：${item.message}`).join(' · ') || '指标计算失败，请重试。'}
       </p>}
-      {minute && (minutes.query.data?.partial || minutes.refreshFailed) && <p role="status" className="text-xs text-muted">数据源暂不可用，显示已取得的行情。</p>}
+      {minute && (minutes.query.data?.preparation === 'loading' || minutes.query.data?.preparation === 'retrying') ? (
+        <DataPreparationProgress
+          compact
+          status={minutes.query.data.preparation}
+          label="正在后台准备分时行情"
+          retryingLabel="部分分时行情待补齐，后台会自动重试"
+          progress={minutes.query.data.preparation_progress}
+        />
+      ) : minute && (minutes.query.data?.partial || minutes.refreshFailed) && (
+        <p role="status" className="text-xs text-muted">数据源暂不可用，显示已取得的行情。</p>
+      )}
     </> : query.isFetching || (minute && minutes.refreshing) ? (
       <Empty>正在读取公开 K 线…</Empty>
     ) : (

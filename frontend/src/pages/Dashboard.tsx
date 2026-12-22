@@ -14,6 +14,7 @@ import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import type { NavItem } from '@/lib/listNav'
 import { useAdjFactorSyncGate } from '@/components/AdjFactorSyncGate'
 import { STAGE_LABELS } from '@/components/data/ActiveJobCard'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 import { scoreColor, quoteAge } from '@/components/dashboard/shared'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
 import { AddWidgetPanel } from '@/components/dashboard/AddWidgetPanel'
@@ -253,11 +254,15 @@ export function Dashboard() {
           providerLabel={providerLabel}
         />
       )}
-      {overviewPreparation.data?.status === 'loading' && (
-        <p role="status" className="mb-1 px-2 text-xs text-muted">正在后台准备核心指数行情。</p>
-      )}
-      {overviewPreparation.data?.status === 'retrying' && (
-        <p role="status" className="mb-1 px-2 text-xs text-muted">部分指数行情待补齐，后台会自动重试。</p>
+      {(overviewPreparation.data?.status === 'loading' || overviewPreparation.data?.status === 'retrying') && (
+        <DataPreparationProgress
+          compact
+          className="mb-1.5"
+          status={overviewPreparation.data.status}
+          label="正在后台准备核心指数行情"
+          retryingLabel="部分指数行情待补齐，后台会自动重试"
+          progress={overviewPreparation.data.progress}
+        />
       )}
       {/* 无除权因子能力时的同步前置确认 */}
       {adjGate.dialog}

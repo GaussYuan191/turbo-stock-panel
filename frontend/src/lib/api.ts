@@ -38,6 +38,14 @@ export class ApiError extends Error {
 }
 
 export type DataPreparationStatus = 'loading' | 'retrying' | 'ready'
+export interface DataPreparationProgressInfo {
+  done: number
+  total: number
+  percent: number | null
+  stage?: string | null
+  failed?: number
+  current?: string | null
+}
 export interface DisplayQuote {
   last_price: number
   change_pct: number | null
@@ -361,6 +369,7 @@ export interface KlineDailyResponse {
   source?: string
   history_incomplete?: boolean
   preparation?: DataPreparationStatus
+  preparation_progress?: DataPreparationProgressInfo | null
   quote_preparation?: DataPreparationStatus
   display_quote?: DisplayQuote
   quote_freshness?: QuoteFreshness | null
@@ -2667,6 +2676,103 @@ export interface StrategyBacktestResult {
   evidence?: BacktestEvidence | null
 }
 
+export interface PeriodReturnWindow {
+  return: number | null
+  pnl: number | null
+  start_date: string
+  end_date: string
+  base_equity: number | null
+  end_equity: number | null
+  partial?: boolean
+}
+
+export interface StrategyPeriodReturns {
+  as_of: string | null
+  day: PeriodReturnWindow | null
+  week: PeriodReturnWindow | null
+  month: PeriodReturnWindow | null
+}
+
+export interface HistoryBacktestStockItem {
+  symbol: string
+  name: string
+  n_trades: number
+  total_return: number | null
+  pnl_amount: number | null
+  win_rate: number | null
+  best: number | null
+  worst: number | null
+  avg_duration: number | null
+  first_entry_date: string | null
+  last_exit_date: string | null
+  last_exit_reason: string | null
+  is_holding: boolean
+}
+
+export interface HistoryBacktestStrategyItem {
+  strategy_id: string
+  strategy_name: string
+  description: string
+  source: string
+  group: string | null
+  regime_label: string | null
+  status: 'ok' | 'error'
+  error: string | null
+  as_of: string | null
+  period_returns: StrategyPeriodReturns
+  stats: {
+    total_return?: number | null
+    annual_return?: number | null
+    max_drawdown?: number | null
+    sharpe?: number | null
+    win_rate?: number | null
+    profit_loss_ratio?: number | null
+    total_trades?: number
+    final_equity?: number | null
+    benchmark_return?: number | null
+    excess_return?: number | null
+    trading_days?: number
+  }
+  stock_count: number
+  holding_count: number
+  stocks: HistoryBacktestStockItem[]
+  trades: StrategyBacktestTrade[]
+  elapsed_ms: number
+}
+
+export interface HistoryBacktestPeriodSummary {
+  count: number
+  positive_count: number
+  negative_count: number
+  flat_count: number
+  avg_return: number | null
+  median_return: number | null
+  best: { strategy_id: string; strategy_name: string; return: number | null; pnl: number | null } | null
+  worst: { strategy_id: string; strategy_name: string; return: number | null; pnl: number | null } | null
+}
+
+export interface HistoryBacktestSummary {
+  total_strategies: number
+  succeeded: number
+  failed: number
+  skipped_minute: number
+  as_of: string | null
+  day: HistoryBacktestPeriodSummary
+  week: HistoryBacktestPeriodSummary
+  month: HistoryBacktestPeriodSummary
+}
+
+export interface HistoryBacktestResult {
+  run_id: string
+  config: Record<string, any>
+  as_of: string | null
+  summary: HistoryBacktestSummary
+  items: HistoryBacktestStrategyItem[]
+  elapsed_ms: number
+  error: string | null
+  daily_data_revisions?: DailyDataRevisions
+}
+
 // ===== Settings =====
 
 /** 端点发现清单 —— 对应 tickflow.org/endpoints.json */
@@ -4338,7 +4444,7 @@ export const api = {
     const params = new URLSearchParams({ symbol, period, end_date: end })
     if (start) params.set('start_date', start)
     params.set(refresh ? 'refresh' : 'background', 'true')
-    return request<{ symbol: string; asset_type: 'stock' | 'etf' | 'index'; rows: KlineRow[]; partial?: boolean; preparation?: DataPreparationStatus }>(
+    return request<{ symbol: string; asset_type: 'stock' | 'etf' | 'index'; rows: KlineRow[]; partial?: boolean; preparation?: DataPreparationStatus; preparation_progress?: DataPreparationProgressInfo | null }>(
       `/api/kline/period?${params}`, { signal, quiet: true },
     )
   },
@@ -4382,6 +4488,7 @@ export const api = {
       expected?: number
       actual?: number
       preparation?: DataPreparationStatus
+      preparation_progress?: DataPreparationProgressInfo | null
       asset_type?: 'stock' | 'etf' | 'index'
       price_limit?: PriceLimitInfo | null
       prev_close?: number | null
@@ -4397,6 +4504,7 @@ export const api = {
       sessions: MinuteKlineSession[]
       source: 'local' | 'none'
       preparation?: DataPreparationStatus
+      preparation_progress?: DataPreparationProgressInfo | null
     }>(
       `/api/kline/minute-range?symbol=${encodeURIComponent(symbol)}&days=${days}${background ? '&background=true' : ''}`,
     ),
@@ -4697,7 +4805,7 @@ export const api = {
       dates?: { stock: string | null; etf: string | null; index: string | null }
     }>(`/api/watchlist/enriched${query.size ? `?${query}` : ''}`)
   },
-  watchlistPrepare: (symbols: string[], background = false) => request<{ results: WatchlistPrepareResult[] }>(
+  watchlistPrepare: (symbols: string[], background = false) => request<{ results: WatchlistPrepareResult[]; progress?: DataPreparationProgressInfo | null }>(
     '/api/watchlist/prepare',
     { method: 'POST', body: JSON.stringify({ symbols, ...(background ? { background } : {}) }), timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, quiet: true },
   ),
@@ -4731,7 +4839,7 @@ export const api = {
       '/api/screener/run_all', { method: 'POST', timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS, body: JSON.stringify({ as_of: asOf ?? null, strategy_ids: strategyIds ?? null, asset_type: assetType, timeframe, summary_only: true, ensure }) },
     ),
   screenerPrepare: (strategyIds: string[], assetType: 'stock' | 'etf', asOf?: string) =>
-    request<{ status: DataPreparationStatus; as_of: string | null }>('/api/screener/prepare', {
+    request<{ status: DataPreparationStatus; as_of: string | null; progress?: DataPreparationProgressInfo | null }>('/api/screener/prepare', {
       method: 'POST', quiet: true, body: JSON.stringify({ strategy_ids: strategyIds, asset_type: assetType, as_of: asOf }),
     }),
   screenerCachedSummary: (taskId?: string) =>
@@ -4751,7 +4859,7 @@ export const api = {
   marketSnapshot: () =>
     request<{ as_of: string | null; rows: MarketSnapshotRow[] }>('/api/screener/market-snapshot'),
   overviewMarket: (asOf?: string) => request<OverviewMarket>(`/api/overview/market${asOf ? `?as_of=${asOf}` : ''}`),
-  overviewPrepare: (asOf?: string) => request<{ status: DataPreparationStatus }>(
+  overviewPrepare: (asOf?: string) => request<{ status: DataPreparationStatus; progress?: DataPreparationProgressInfo | null }>(
     `/api/overview/prepare${asOf ? `?as_of=${encodeURIComponent(asOf)}` : ''}`, { method: 'POST', quiet: true },
   ),
   overviewPublicRankings: () => request<Pick<OverviewMarket, 'turnover_leaders' | 'active_leaders'>>('/api/overview/market-rankings', { quiet: true }),
@@ -6649,6 +6757,7 @@ export interface DataStatus {
   /** 后台刷新或预热/同步/修复期间统计暂不可用或仅为旧缓存, 空值不代表无数据。 */
   stats_pending?: boolean
   indicators_ready?: boolean
+  preparation_progress?: DataPreparationProgressInfo | null
 }
 
 export interface EnrichedField {

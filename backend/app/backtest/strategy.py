@@ -668,7 +668,7 @@ class StrategyBacktestConfig:
     commission_pct: float | None = None
     stamp_tax_pct: float | None = None
     slippage_bps: float = 5.0
-    max_positions: int = 10
+    max_positions: int = 5
     max_exposure_pct: float = 1.0
     initial_capital: float = 1_000_000.0
     position_sizing: Literal["equal", "score_weight", "policy"] = "equal"
@@ -1668,6 +1668,11 @@ class StrategyBacktestService:
                     config, prepared.market_data.timestamp_labels
                 )
         elif s.execution_backend in ("matrix_native", "composite"):
+            if progress_cb is not None and not dynamic:
+                progress_cb({
+                    "day": 0, "total": 100, "date": str(config.start), "equity": 0,
+                    "phase": "prepare_matrix", "stage": "正在加载行情与特征矩阵…", "percent": 15,
+                })
             t_load = time.perf_counter()
             cache_options = {}
             if snapshot is None:
@@ -1782,6 +1787,11 @@ class StrategyBacktestService:
             if progress_cb is not None:
                 progress_cb({"day": 0, "total": 0, "date": str(config.start), "equity": 0,
                              "phase": "dynamic_signals"})
+        elif progress_cb is not None:
+            progress_cb({
+                "day": 0, "total": 100, "date": str(config.start), "equity": 0,
+                "phase": "prepare_signals", "stage": "正在计算策略入场与离场信号…", "percent": 35,
+            })
 
         position_policy_compute, position_policy_params = _resolve_position_policy(config)
         matcher_config = MatcherConfig(

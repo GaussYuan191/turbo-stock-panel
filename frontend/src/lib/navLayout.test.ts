@@ -51,6 +51,24 @@ describe('nav layout', () => {
   it('retains unavailable paths while upgrading a legacy flat order', () => {
     expect(resolveNavLayout(null, entries, ['/offline', '/watchlist']).items).toContainEqual({ type: 'page', id: '/offline' })
   })
+  it('adds backtest history after backtest in recommended, flat, and saved grouped layouts', () => {
+    const backtest = { type: 'page' as const, id: '/backtest' }
+    const history = { type: 'page' as const, id: '/backtest-history' }
+    const routes = [...entries, backtest, history]
+
+    const recommended = buildRecommendedNavLayout(routes)
+    const btGroup = recommended.items.find(item => item.type === 'group' && item.id === 'group:backtest-training')
+    expect(btGroup && btGroup.type === 'group' ? btGroup.children.map(c => c.id) : [])
+      .toEqual(['/backtest', '/backtest-history'])
+
+    const rootResult = resolveNavLayout(null, routes)
+    const btIdx = rootResult.items.findIndex(x => x.id === '/backtest')
+    expect(rootResult.items[btIdx + 1]).toEqual(history)
+
+    const savedGroup = { type: 'group' as const, id: 'group:bt', label: '回测', children: [backtest] }
+    const groupResult = resolveNavLayout({ v: 1, items: [savedGroup] }, routes)
+    expect(groupResult.items[1]).toEqual({ ...savedGroup, children: [backtest, history] })
+  })
   it('adds the calendar after stock analysis in the saved group and respects explicit ordering', () => {
     const analysis = { type: 'page' as const, id: '/stock-analysis' }
     const calendar = { type: 'page' as const, id: '/event-calendar' }

@@ -493,12 +493,14 @@ def get_period(
     state = request.app.state
     use_background = background and not refresh and hasattr(state, "page_data_jobs")
     is_daily = period in periodic_klines.PERIOD_YEARS
-    minute_frames, preparation = None, None
+    minute_frames, preparation, preparation_progress = None, None, None
     if use_background and not is_daily and start <= end:
         from app.services import chart_minute
 
         asset = state.repo.resolve_asset_type(symbol)
-        sessions, preparation = chart_minute.prepare_range(state, symbol, asset, start, end, include_today=True)
+        sessions, preparation, preparation_progress = chart_minute.prepare_range_with_progress(
+            state, symbol, asset, start, end, include_today=True,
+        )
         minute_frames = [frame for _, frame, *_ in sessions]
     try:
         result = periodic_klines.read_period(
@@ -508,12 +510,16 @@ def get_period(
     except ProviderRequestError as exc:
         raise HTTPException(502, detail=str(exc)) from exc
     if use_background and is_daily and start <= end:
-        from app.services.page_data import prepare_daily
+        from app.services.page_data import prepare_daily_with_progress
 
-        preparation = prepare_daily(state, symbol, result["asset_type"], start, end)
+        preparation, preparation_progress = prepare_daily_with_progress(
+            state, symbol, result["asset_type"], start, end,
+        )
     if preparation is not None:
         result["preparation"] = preparation
         result["partial"] = preparation != "ready"
+        if preparation_progress is not None:
+            result["preparation_progress"] = preparation_progress
     return _gzip_payload(request, result, pref_key="daily_batch_compress")
 
 
@@ -558,12 +564,14 @@ def get_daily(
     df = (repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
           if use_background else repo.get_daily_asset(asset_type, symbol, start, end))
 
-    source, history_incomplete, preparation = "enriched", False, None
+    source, history_incomplete, preparation, preparation_progress = "enriched", False, None, None
     if use_background:
-        from app.services.page_data import prepare_daily
+        from app.services.page_data import prepare_daily_with_progress
 
         if daily_bootstrap.missing_windows(repo, symbol, asset_type, df, start, end):
-            preparation = prepare_daily(request.app.state, symbol, asset_type, start, end)
+            preparation, preparation_progress = prepare_daily_with_progress(
+                request.app.state, symbol, asset_type, start, end,
+            )
             history_incomplete = preparation != "ready"
     elif daily_bootstrap.needs_history(repo, symbol, asset_type, df, start, end):
         capset = getattr(request.app.state, "capabilities", None) or CapabilitySet()
@@ -601,6 +609,8 @@ def get_daily(
         resp["history_incomplete"] = True
     if preparation is not None:
         resp["preparation"] = preparation
+        if preparation_progress is not None:
+            resp["preparation_progress"] = preparation_progress
     resp["quote_freshness"] = _daily_freshness(request, rows, end)
     quotes = getattr(request.app.state, "page_quotes", None)
     if background and end >= cn_today() and quotes is not None:
@@ -1172,7 +1182,9 @@ def get_minute_range(
     if background and hasattr(request.app.state, "page_data_jobs"):
         from app.services import chart_minute
 
-        local, status = chart_minute.prepare_range(request.app.state, symbol, asset_type, start, end, days)
+        local, status, preparation_progress = chart_minute.prepare_range_with_progress(
+            request.app.state, symbol, asset_type, start, end, days,
+        )
         prev_closes = _get_previous_closes(repo, symbol, [day for day, *_ in local], asset_type)
         sessions = [
             {"date": day.isoformat(), "prev_close": prev_closes.get(day), "rows": frame.to_dicts(),
@@ -1180,7 +1192,13 @@ def get_minute_range(
             for day, frame, frequency, provider, partial in local
         ]
         return _gzip_payload(
-            request, {**base_response, "sessions": sessions, "source": "local" if sessions else "none", "preparation": status},
+            request, {
+                **base_response,
+                "sessions": sessions,
+                "source": "local" if sessions else "none",
+                "preparation": status,
+                "preparation_progress": preparation_progress,
+            },
             pref_key="minute_batch_compress",
         )
     minute = repo.get_minute_range([symbol], start, end, asset_type=asset_type)
@@ -1263,7 +1281,7 @@ def get_minute(
             days = daily_bootstrap.trading_sessions(end - timedelta(days=35), end)
             trade_date = days[-1] if days else end
         local = repo.get_minute(symbol, trade_date, asset_type=asset_type)
-        frame, frequency, provider, preparation = chart_minute.read_or_prepare(
+        frame, frequency, provider, preparation, preparation_progress = chart_minute.read_or_prepare_with_progress(
             request.app.state, symbol, asset_type, trade_date, local, raw_basis=raw_basis,
         )
         return _gzip_payload(
@@ -1271,7 +1289,8 @@ def get_minute(
             {
                 "symbol": symbol, "name": stock_name, "stock_info": stock_info, "date": str(trade_date),
                 "rows": frame.to_dicts(), "source": "local" if not frame.is_empty() else "none",
-                "frequency": frequency, "provider": provider, "asset_type": asset_type, "preparation": preparation,
+                "frequency": frequency, "provider": provider, "asset_type": asset_type,
+                "preparation": preparation, "preparation_progress": preparation_progress,
                 "price_limit": _get_price_limit_info(repo, symbol, trade_date, asset_type, stock_name),
                 "prev_close": _get_previous_closes(repo, symbol, [trade_date], asset_type).get(trade_date),
             },

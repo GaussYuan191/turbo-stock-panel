@@ -6,6 +6,7 @@ import { storage } from '@/lib/storage'
 import type { ChartMarker, ChartPriceLine, ChartRange, ChartRenderer, DailyMarkerStyle, OHLC, VolumeCompareConfig } from '@/lib/chart-types'
 import { DEFAULT_VOLUME_COMPARE, normalizeVolumeCompare, OVERLAY_INDICATORS, SUB_CHART_META } from '@/lib/chart-indicators'
 import { CHART_LAYOUT, dailyChartHeight } from '@/lib/chart-layout'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 
 const EChartsCandlestick = lazy(() => import('./EChartsCandlestick').then(m => ({ default: m.EChartsCandlestick })))
 const LightweightDaily = lazy(() => import('./charts/LightweightDaily').then(m => ({ default: m.LightweightDaily })))
@@ -297,11 +298,28 @@ export function StockDailyKChart({
       )}
       <div className={alignedLayout ? 'stock-chart-body' : undefined}>
       {kline.isLoading && <div className="stock-chart-full-state text-sm text-muted py-4">加载中…</div>}
-      {!kline.isLoading && (kline.isError || kline.data?.history_incomplete || rows.length === 0) && <div role="status" className="flex items-center gap-2 px-2 py-2 text-xs text-muted">
-        {kline.isError ? '日 K 加载失败' : kline.data?.history_incomplete ? '部分交易日暂未补齐' : '所选区间暂无日 K'}
-        <button type="button" disabled={retry.isPending} onClick={() => retry.mutate({ symbol, range: dateRange, extColumns })}
-          className="rounded-btn bg-elevated px-2 py-1 text-accent disabled:opacity-50">{retry.isPending ? '获取中…' : '重新获取日 K'}</button>
-      </div>}
+      {!kline.isLoading && (kline.isError || kline.data?.history_incomplete || rows.length === 0) && (
+        (kline.data?.preparation === 'loading' || kline.data?.preparation === 'retrying') ? (
+          <div className="flex items-center gap-2 px-2 py-2">
+            <DataPreparationProgress
+              compact
+              className="flex-1"
+              status={kline.data.preparation}
+              label="正在后台补齐日 K 与指标"
+              retryingLabel="部分交易日待补齐，后台会自动重试"
+              progress={kline.data.preparation_progress}
+            />
+            <button type="button" disabled={retry.isPending} onClick={() => retry.mutate({ symbol, range: dateRange, extColumns })}
+              className="shrink-0 rounded-btn bg-elevated px-2 py-1 text-xs text-accent disabled:opacity-50">{retry.isPending ? '获取中…' : '重新获取日 K'}</button>
+          </div>
+        ) : (
+          <div role="status" className="flex items-center gap-2 px-2 py-2 text-xs text-muted">
+            {kline.isError ? '日 K 加载失败' : kline.data?.history_incomplete ? '部分交易日暂未补齐' : '所选区间暂无日 K'}
+            <button type="button" disabled={retry.isPending} onClick={() => retry.mutate({ symbol, range: dateRange, extColumns })}
+              className="rounded-btn bg-elevated px-2 py-1 text-accent disabled:opacity-50">{retry.isPending ? '获取中…' : '重新获取日 K'}</button>
+          </div>
+        )
+      )}
       {(rows.length > 0 || customChart) && (
         <Suspense fallback={<div className="stock-chart-full-state flex items-center justify-center text-xs text-muted" style={{ height }}>正在加载图表…</div>}>
         <Chart

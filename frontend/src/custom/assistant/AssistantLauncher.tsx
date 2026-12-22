@@ -24,6 +24,7 @@ const PAGE_LABELS: Record<string, string> = {
   '/screener': '策略',
   '/factors': '因子',
   '/backtest': '回测',
+  '/backtest-history': '历史回测',
   '/stock-analysis': '个股分析',
   '/limit-ladder': '连板梯队',
   '/concept-analysis': '概念板块',

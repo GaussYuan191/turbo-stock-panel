@@ -24,7 +24,7 @@ def _client() -> TestClient:
 
 def test_force_changes_job_key_and_is_stable():
     args = ("ma_cross", None, "2024-01-01", "2024-12-31", "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     cached = bt._make_job_key(*args)
     forced = bt._make_job_key(*args, force=True)
     assert cached != forced
@@ -42,7 +42,7 @@ def test_cancel_resolves_force_key_from_qs(monkeypatch):
     qs→key 解析路径, 不启动任何回测线程。
     """
     args = ("ma_cross", None, None, None, "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     forced_key = bt._make_job_key(*args, force=True)
     job = bt._BacktestJob(forced_key)
     job.cancel_event = threading.Event()
@@ -71,7 +71,7 @@ def test_cancel_resolves_force_true_alias_from_qs(monkeypatch):
     曾为预存 bug: stream 侧 FastAPI 解析 bool 接受 1/true, cancel 侧只认 "1"。
     """
     args = ("ma_cross", None, None, None, "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     forced_key = bt._make_job_key(*args, force=True)
     job = bt._BacktestJob(forced_key)
     job.cancel_event = threading.Event()
@@ -86,7 +86,7 @@ def test_cancel_resolves_force_true_alias_from_qs(monkeypatch):
 def test_force_evicts_done_job_within_ttl(monkeypatch):
     """force 连接遇同 key 已完成任务: 丢弃重建 (真正重算), 不回放旧结果。"""
     args = ("ma_cross", None, None, None, "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     forced_key = bt._make_job_key(*args, force=True)
     old_job = bt._BacktestJob(forced_key)
     old_job.done = True
@@ -125,7 +125,7 @@ def test_cancel_resolves_minute_fill_and_regime_filter(monkeypatch):
     from urllib.parse import quote
 
     args = ("ma_cross", None, None, None, "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     regime_json = '{"states":["bull","shake"]}'
     key = bt._make_job_key(*args, minute_fill=True, regime_filter=regime_json)
     job = bt._BacktestJob(key)
@@ -151,7 +151,7 @@ def test_cancel_resolves_minute_fill_and_regime_filter(monkeypatch):
 def test_cancel_resolves_all_py_bool_aliases(monkeypatch):
     """force=on/yes 等别名与 force=1 必须算出同一 key (对齐 pydantic v2)。"""
     args = ("ma_cross", None, None, None, "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     forced_key = bt._make_job_key(*args, force=True)
     for alias in ("force=on", "force=yes", "force=ON"):
         job = bt._BacktestJob(forced_key)
@@ -168,7 +168,7 @@ def test_cancel_resolves_all_py_bool_aliases(monkeypatch):
 
 def test_hfq_task_key_is_distinct_and_cancel_uses_the_selected_basis(monkeypatch):
     args = ("ma_cross", None, None, None, "open_t+1", None, None,
-            0.0002, 5.0, 10, 1.0, 1_000_000.0, "equal", None, None)
+            0.0002, 5.0, 5, 1.0, 1_000_000.0, "equal", None, None)
     forward = bt._make_job_key(*args)
     backward = bt._make_job_key(*args, price_basis="hfq")
     assert forward == bt._make_job_key(*args, price_basis="qfq")

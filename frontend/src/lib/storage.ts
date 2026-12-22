@@ -181,6 +181,7 @@ export const storage = {
     stampTax?: string
     slippage: string
     maxPositions: string
+    defaultsVersion?: number
     maxExposure: string
     initialCapital: string
     positionSizing: 'equal' | 'score_weight' | 'policy'

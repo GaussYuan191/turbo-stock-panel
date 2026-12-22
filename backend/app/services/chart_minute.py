@@ -16,13 +16,22 @@ logger = logging.getLogger(__name__)
 
 
 def prepare_range(state, symbol, asset, start, end, days=None, *, include_today=False):
+    sessions, status, _ = prepare_range_with_progress(
+        state, symbol, asset, start, end, days, include_today=include_today,
+    )
+    return sessions, status
+
+
+def prepare_range_with_progress(state, symbol, asset, start, end, days=None, *, include_today=False):
     now = cn_now()
     through = min(end, now.date()) if include_today and now.time() >= time(9, 30) else daily_bootstrap.completed_end(end)
     trade_days = daily_bootstrap.trading_sessions(start, through)
     if days is not None:
         trade_days = trade_days[-days:]
     if not trade_days:
-        return [], "ready"
+        return [], "ready", {
+            "done": 0, "total": 0, "percent": 100.0, "stage": "分时数据已就绪", "failed": 0, "current": None,
+        }
     minute = state.repo.get_minute_range([symbol], trade_days[0], trade_days[-1], asset_type=asset)
     partitions = {}
     if not minute.is_empty():
@@ -31,19 +40,41 @@ def prepare_range(state, symbol, asset, start, end, days=None, *, include_today=
         )
     raw_basis = minute_adjust.minute_basis_is_raw(state.repo.store.data_dir)
     statuses, sessions = set(), []
+    ready_days = 0
+    failed_days = 0
     for day in reversed(trade_days):
         frame, frequency, provider, status = read_or_prepare(
             state, symbol, asset, day, partitions.get((day,), pl.DataFrame()),
             raw_basis=raw_basis, priority="history",
         )
         statuses.add(status)
+        if status == "ready":
+            ready_days += 1
+        elif status == "retrying":
+            failed_days += 1
         if not frame.is_empty():
             sessions.append((day, frame, frequency, provider, status != "ready"))
     status = "loading" if "loading" in statuses else "retrying" if "retrying" in statuses else "ready"
-    return sessions[::-1], status
+    total_days = len(trade_days)
+    progress = {
+        "done": ready_days,
+        "total": total_days,
+        "percent": round(ready_days / total_days * 100.0, 1) if total_days else 100.0,
+        "stage": f"后台补齐分时 ({ready_days}/{total_days} 个交易日)" if status != "ready" else "分时数据已就绪",
+        "failed": failed_days,
+        "current": None,
+    }
+    return sessions[::-1], status, progress
 
 
 def read_or_prepare(state, symbol, asset, day, local, *, raw_basis: bool, priority="foreground"):
+    frame, frequency, provider, status, _ = read_or_prepare_with_progress(
+        state, symbol, asset, day, local, raw_basis=raw_basis, priority=priority,
+    )
+    return frame, frequency, provider, status
+
+
+def read_or_prepare_with_progress(state, symbol, asset, day, local, *, raw_basis: bool, priority="foreground"):
     now = cn_now()
     source = kline_sync.minute_source_stamp()
     key = (asset, symbol, day.isoformat(), source.provider, raw_basis)
@@ -71,21 +102,27 @@ def read_or_prepare(state, symbol, asset, day, local, *, raw_basis: bool, priori
                 and frame["datetime"].max() >= expected_tail)
 
     # A finalized authoritative series takes precedence over display-only copies.
+    ready_progress = {
+        "done": 1, "total": 1, "percent": 100.0, "stage": "分时数据已就绪", "failed": 0, "current": None,
+    }
     if _complete(local, "1m"):
-        return local, "1m", None, "ready"
+        return local, "1m", None, "ready", ready_progress
     if closed and _complete(cached, frequency):
-        return _project(state, cached, asset, symbol, day, raw_basis, frequency), frequency, provider, "ready"
+        return _project(state, cached, asset, symbol, day, raw_basis, frequency), frequency, provider, "ready", ready_progress
     if (session_started and not closed and frequency == "1m" and current_enough(cached)
             and (local.is_empty() or local["datetime"].max() < cached["datetime"].max())):
-        return _project(state, cached, asset, symbol, day, raw_basis, frequency), frequency, provider, "ready"
+        return _project(state, cached, asset, symbol, day, raw_basis, frequency), frequency, provider, "ready", ready_progress
     if session_started and not closed and current_enough(local):
-        return local, "1m", None, "ready"
+        return local, "1m", None, "ready", ready_progress
 
-    def fill() -> bool:
+    def fill(report) -> bool:
         best, freq, name = cached, frequency, provider
-        for target in ("1m", "5m", "archive"):
+        steps = ("1m", "5m", "archive")
+        step_labels = {"1m": "尝试获取 1 分钟分时", "5m": "尝试获取 5 分钟分时", "archive": "尝试获取历史归档分时"}
+        for idx, target in enumerate(steps):
             if state.page_data_jobs.stopping.is_set():
                 return False
+            report(idx, len(steps), step_labels[target], current=day.isoformat())
             if target == "5m" and (not closed or kline_sync.historical_minute_chart_frequency(asset) is None):
                 continue
             if target == "archive" and (not closed or asset == "index"):
@@ -126,11 +163,27 @@ def read_or_prepare(state, symbol, asset, day, local, *, raw_basis: bool, priori
         return freq == "1m" and current_enough(best)
 
     pending = "ready"
+    progress = ready_progress
     if session_day and (closed or session_started):
-        pending = state.page_data_jobs.request(("minute-chart", key), fill, priority=priority)
+        jobs = state.page_data_jobs
+        req_with_progress = getattr(jobs, "request_with_progress", None)
+        if callable(req_with_progress):
+            pending, progress = req_with_progress(
+                ("minute-chart", key), fill, priority=priority, initial_stage="准备获取分时数据",
+            )
+        else:
+            pending = jobs.request(("minute-chart", key), lambda: fill(lambda *args, **kwargs: None), priority=priority)
+            progress = {
+                "done": 1 if pending == "ready" else 0,
+                "total": 1 if pending == "ready" else 0,
+                "percent": 100.0 if pending == "ready" else None,
+                "stage": "分时数据已就绪" if pending == "ready" else "准备获取分时数据",
+                "failed": 0,
+                "current": day.isoformat() if pending != "ready" else None,
+            }
     if cached.is_empty() or (not local.is_empty() and frequency == "1m" and local.height >= cached.height):
-        return local, "1m", None, pending
-    return _project(state, cached, asset, symbol, day, raw_basis, frequency), frequency, provider, pending
+        return local, "1m", None, pending, progress
+    return _project(state, cached, asset, symbol, day, raw_basis, frequency), frequency, provider, pending, progress
 
 
 def _complete(frame: pl.DataFrame, frequency: str) -> bool:

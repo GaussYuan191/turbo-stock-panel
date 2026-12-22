@@ -6,6 +6,7 @@ import { QK } from '@/lib/queryKeys'
 import { klineMinuteQueryOptions, minuteRefetchInterval } from '@/lib/kline'
 import type { DailySummary } from '@/lib/intraday-chart'
 import type { ChartRenderer } from '@/lib/chart-types'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 
 const EChartsIntraday = lazy(() => import('./EChartsIntraday').then(m => ({ default: m.EChartsIntraday })))
 const LightweightIntraday = lazy(() => import('./charts/LightweightIntraday').then(m => ({ default: m.LightweightIntraday })))
@@ -98,12 +99,21 @@ export function StockIntradayChart({
               <span>正在获取分钟K数据…</span>
             </div>
           ) : (
-            <div className="flex flex-col items-center justify-center h-full gap-3">
-              <div role="status" className="text-xs text-muted">
-                {minute.data?.preparation === 'loading' ? '正在后台准备该日分时…'
-                  : minute.data?.preparation === 'retrying' ? '该日分时待补齐，后台会自动重试。'
-                    : minute.isError || fetchMinute.isError ? '该日分时获取失败' : `${date} 暂无分时数据`}
-              </div>
+            <div className="flex flex-col items-center justify-center h-full gap-3 px-4">
+              {minute.data?.preparation === 'loading' || minute.data?.preparation === 'retrying' ? (
+                <DataPreparationProgress
+                  compact
+                  className="w-full max-w-sm"
+                  status={minute.data.preparation}
+                  label="正在后台准备该日分时"
+                  retryingLabel="该日分时待补齐，后台会自动重试"
+                  progress={minute.data.preparation_progress}
+                />
+              ) : (
+                <div role="status" className="text-xs text-muted">
+                  {minute.isError || fetchMinute.isError ? '该日分时获取失败' : `${date} 暂无分时数据`}
+                </div>
+              )}
               <button
                 type="button" onClick={refetchSelectedDay}
                 className="px-4 py-1.5 rounded-btn bg-elevated text-secondary text-xs font-medium hover:bg-elevated/80 transition-colors duration-150"

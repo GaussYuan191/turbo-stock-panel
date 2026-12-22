@@ -243,16 +243,48 @@ def prepare_data(body: PrepareRequest, request: Request):
         state = request.app.state
         end = cn_today()
         start = daily_bootstrap.year_start(end)
-        return {"results": [
+        results = [
             {"symbol": symbol, "status": prepare_daily(state, symbol, state.repo.resolve_asset_type(symbol), start, end, priority="history"),
              "message": ""}
             for symbol in selected
-        ]}
+        ]
+        total = len(results)
+        done = sum(1 for r in results if r["status"] == "ready")
+        failed = sum(1 for r in results if r["status"] in ("retrying", "failed", "error"))
+        stage = (
+            f"后台补齐自选日K ({done}/{total})" if done < total and failed < total - done
+            else ("部分自选日K待重试" if failed else "自选日K已就绪")
+        )
+        return {
+            "results": results,
+            "progress": {
+                "done": done,
+                "total": total,
+                "percent": round(done / total * 100.0, 1) if total else 100.0,
+                "stage": stage,
+                "failed": failed,
+                "current": None,
+            },
+        }
     qs = getattr(request.app.state, "quote_service", None)
-    return {"results": daily_bootstrap.prepare(
+    results = daily_bootstrap.prepare(
         request.app.state.repo, request.app.state.capabilities, selected, cn_today(),
         on_updated=qs.notify_data_updated if qs else None,
-    )}
+    )
+    total = len(results)
+    done = sum(1 for r in results if r.get("status") == "ready")
+    failed = sum(1 for r in results if r.get("status") in ("retrying", "failed", "error"))
+    return {
+        "results": results,
+        "progress": {
+            "done": done,
+            "total": total,
+            "percent": round(done / total * 100.0, 1) if total else 100.0,
+            "stage": "自选日K已就绪" if done == total else f"已处理自选日K ({done}/{total})",
+            "failed": failed,
+            "current": None,
+        },
+    }
 
 
 @router.post("/groups")

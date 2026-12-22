@@ -68,9 +68,14 @@ export function DataIntegrityPanel({ hasCap, isRunning, job, defaultAssets, onSt
         </button>
       </div>
 
-      {pending && <div role="status" className="rounded-btn border border-accent/25 bg-accent/5 p-3 text-xs text-secondary">
-        {lastLog || '任务正在准备，请稍候…'}
-        {job && <span className="ml-2 font-mono text-accent">{job.progress}%</span>}
+      {pending && <div role="status" className="space-y-1.5 rounded-btn border border-accent/25 bg-accent/5 p-3 text-xs text-secondary">
+        <div className="flex items-center gap-2">
+          <span className="truncate">{lastLog || '任务正在准备，请稍候…'}</span>
+          {job && <span className="ml-auto shrink-0 font-mono font-semibold text-accent">{job.progress}%</span>}
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job ? job.progress : undefined}>
+          <div className={`h-full rounded-full bg-accent transition-all duration-300 ${job ? '' : 'w-2/5 animate-pulse'}`} style={job ? { width: `${Math.min(100, Math.max(0, job.progress))}%` } : undefined} />
+        </div>
       </div>}
       {message && <p role="alert" className="text-xs text-danger">{message instanceof Error ? message.message : String(message)}</p>}
 

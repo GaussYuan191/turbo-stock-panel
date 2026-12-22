@@ -20,6 +20,7 @@ import { fmtPrice, fmtPct, fmtBigNum, priceColorClass, formatExtNumber, fmtAsset
 import { cn } from '@/lib/cn'
 import { computeGroupPcts, loadGroupStatsConfig, type GroupStatsConfigPatch } from '@/lib/watchlistGroupStats'
 import { PageHeader } from '@/components/PageHeader'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 import { EmptyState } from '@/components/EmptyState'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { QuoteFreshnessBadge } from '@/components/QuoteFreshnessBadge'
@@ -1515,9 +1516,10 @@ export function Watchlist() {
                   `${preparation.data?.filter(r => r.status !== 'ready').map(r => `${r.symbol}：${r.message}`).join('\n') || '日K暂未就绪，请检查数据源配置'}\n点击重试补齐`}
               >
                 <Clock className="h-2.5 w-2.5" />
-                {preparation.isFetching || preparation.data?.some(r => r.status === 'loading') ? '补齐中'
-                  : preparation.data?.some(r => r.status === 'retrying') ? '后台重试'
-                    : preparation.data?.some(r => r.status === 'unsupported') ? '待配置' : '待数据'} {pendingCount}
+                {preparation.isFetching || preparation.data?.some(r => r.status === 'loading')
+                  ? `补齐中 ${preparation.progress && preparation.progress.total > 0 ? `${preparation.progress.done}/${preparation.progress.total}` : pendingCount}`
+                  : preparation.data?.some(r => r.status === 'retrying') ? `后台重试 ${pendingCount}`
+                    : preparation.data?.some(r => r.status === 'unsupported') ? `待配置 ${pendingCount}` : `待数据 ${pendingCount}`}
               </button>
             )}
             {/* 过滤提示: 仅在有筛选隐藏时出现, 柔和橙色融入整体 */}
@@ -1680,6 +1682,18 @@ export function Watchlist() {
         onClearGroup={groupId => clearGroup.mutateAsync(groupId).then(() => undefined)}
         onReorder={orderedIds => reorderGroup.mutateAsync(orderedIds).then(() => undefined)}
       />
+
+      {pendingCount > 0 && (preparation.isFetching || preparation.data?.some(r => r.status === 'loading' || r.status === 'retrying')) && (
+        <div className="px-4 py-1.5 border-b border-border/50 bg-surface/40">
+          <DataPreparationProgress
+            compact
+            status={preparation.isFetching || preparation.data?.some(r => r.status === 'loading') ? 'loading' : 'retrying'}
+            label="正在后台补齐自选日 K 与指标"
+            retryingLabel="部分自选日 K 待补齐，后台会自动重试"
+            progress={preparation.progress}
+          />
+        </div>
+      )}
 
       {/* 筛选栏 */}
       {filterOpen && (

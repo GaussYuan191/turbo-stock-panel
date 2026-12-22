@@ -6,6 +6,7 @@ import { candleTime } from '@/lib/lightweight-model'
 import { calendarBucket, isMinutePeriod, klinePeriodLabel, usePeriodicKline } from '@/lib/kline-periods'
 import { CustomDaily } from './CustomChart'
 import { LightweightDaily } from './LightweightDaily'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 
 interface Props extends Pick<DailyChartProps, 'height' | 'visibleBars' | 'markers' | 'ranges' | 'priceLines' | 'addedDate' | 'onPriceDoubleClick'> {
   symbol: string
@@ -64,7 +65,19 @@ export function PeriodicKlineChart({
       {query.isFetching || refreshing ? `正在加载${label}…` : query.isError || refreshFailed
         ? `${label}加载失败，请重新获取。` : `所选区间暂无${label}数据。`}
     </div> : <>
-      {(query.data?.partial || refreshFailed) && <div role="status" className="px-3 py-1 text-xs text-muted">数据源暂不可用，显示已取得的行情。</div>}
+      {(query.data?.preparation === 'loading' || query.data?.preparation === 'retrying') ? (
+        <div className="px-3 py-1">
+          <DataPreparationProgress
+            compact
+            status={query.data.preparation}
+            label={`正在后台准备${label}行情`}
+            retryingLabel={`部分${label}行情待补齐，后台会自动重试`}
+            progress={query.data.preparation_progress}
+          />
+        </div>
+      ) : (query.data?.partial || refreshFailed) && (
+        <div role="status" className="px-3 py-1 text-xs text-muted">数据源暂不可用，显示已取得的行情。</div>
+      )}
       <Chart {...props} {...annotations} data={data} symbol={symbol} assetType={query.data?.asset_type}
         candlePeriod={period} overlayDrawings={drawings} activeIndicators={['vol', 'macd']}
         visibleBars={props.visibleBars ?? (period === 'year' ? 'all' : 100)}

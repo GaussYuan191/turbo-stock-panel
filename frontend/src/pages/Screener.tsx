@@ -15,6 +15,7 @@ import { pendingStrategyIds, pollingInterval, preparationInterval, useDocumentVi
 import { useQuoteStreamStatus } from '@/lib/useQuoteStream'
 import { storage } from '@/lib/storage'
 import { PageHeader } from '@/components/PageHeader'
+import { DataPreparationProgress } from '@/components/data/DataPreparationProgress'
 import { EmptyState } from '@/components/EmptyState'
 import { DatePicker } from '@/components/DatePicker'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
@@ -1211,11 +1212,12 @@ export function Screener() {
 
       <div className="px-4 sm:px-6 lg:px-8 py-4 space-y-3">
         {shouldPrepare && preparation.data?.status !== 'ready' && (
-          <p role="status" className="text-xs text-muted">
-            {preparation.isError || preparation.data?.status === 'retrying'
-              ? '部分选股数据待补齐，后台会自动重试。'
-              : '正在后台准备选股所需的行情和指标。'}
-          </p>
+          <DataPreparationProgress
+            status={preparation.isError ? 'retrying' : (preparation.data?.status ?? 'loading')}
+            label="正在后台准备选股所需的行情和指标"
+            retryingLabel="部分选股数据待补齐，后台会自动重试"
+            progress={preparation.data?.progress}
+          />
         )}
         {/* 策略卡片 */}
         {cardSize !== 'hidden' && (

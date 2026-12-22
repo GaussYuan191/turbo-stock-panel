@@ -207,6 +207,15 @@ def _decode_walkforward_config(payload: dict[str, Any]):
     return WalkForwardConfig(**values)
 
 
+def _decode_history_batch_config(payload: dict[str, Any]):
+    from app.backtest.history_batch import HistoryBatchConfig
+
+    values = dict(payload)
+    values["start"] = date.fromisoformat(values["start"])
+    values["end"] = date.fromisoformat(values["end"])
+    return HistoryBatchConfig(**values)
+
+
 def encode_backtest_config(config) -> dict[str, Any]:
     payload = asdict(config)
     payload["start"] = config.start.isoformat()
@@ -225,7 +234,7 @@ def encode_backtest_config(config) -> dict[str, Any]:
 def make_worker_task(kind: str, data_dir: Path, config) -> dict[str, Any]:
     if kind == "backtest":
         encoded = encode_backtest_config(config)
-    elif kind in ("walkforward", "robust_optimize"):
+    elif kind in ("walkforward", "robust_optimize", "history_batch"):
         encoded = asdict(config)
         encoded["start"] = config.start.isoformat()
         encoded["end"] = config.end.isoformat()
@@ -352,6 +361,17 @@ def _worker_entry(task: dict[str, Any], event_queue, cancel_event) -> None:
                 strategy_engine=strategy_engine,
                 progress_cb=_progress,
                 cancel_check=cancel_event,
+            )
+        elif kind == "history_batch":
+            from app.backtest.history_batch import run_history_batch
+
+            config = _decode_history_batch_config(task["config"])
+            result = run_history_batch(
+                config,
+                service=service,
+                strategy_engine=strategy_engine,
+                progress_cb=_progress,
+                cancel_event=cancel_event,
             )
         else:
             raise ValueError(f"unsupported worker task kind: {kind}")

@@ -441,4 +441,21 @@ def prepare_market_overview(request: Request, as_of: date | None = None):
     if quotes is not None and as_of is None:
         statuses.append(quotes.prepare(state, "index", list(CORE_INDEX_SYMBOLS)))
     status = "loading" if "loading" in statuses else "retrying" if "retrying" in statuses else "ready"
-    return {"status": status}
+    total = len(statuses)
+    done = sum(1 for s in statuses if s == "ready")
+    failed = sum(1 for s in statuses if s == "retrying")
+    stage = (
+        "准备核心指数日K与实时行情" if status == "loading"
+        else ("部分指数待重试" if status == "retrying" else "核心指数已就绪")
+    )
+    return {
+        "status": status,
+        "progress": {
+            "done": done,
+            "total": total,
+            "percent": round(done / total * 100.0, 1) if total else 100.0,
+            "stage": stage,
+            "failed": failed,
+            "current": None,
+        },
+    }

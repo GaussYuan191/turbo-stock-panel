@@ -363,7 +363,7 @@ class StrategyBacktestRequest(BaseModel):
     commission_pct: float | None = None
     stamp_tax_pct: float | None = None
     slippage_bps: float = 5.0
-    max_positions: int = 10
+    max_positions: int = 5
     max_exposure_pct: float = 1.0
     initial_capital: float = 1_000_000.0
     position_sizing: Literal["equal", "score_weight", "policy"] = "equal"
@@ -694,7 +694,7 @@ async def strategy_stream(
     commission_pct: float | None = None,
     stamp_tax_pct: float | None = None,
     slippage_bps: float = 5.0,
-    max_positions: int = 10,
+    max_positions: int = 5,
     max_exposure_pct: float = 1.0,
     initial_capital: float = 1_000_000.0,
     position_sizing: str = "equal",
@@ -948,7 +948,7 @@ async def strategy_cancel(request: Request):
         _get("exit_fill") or None,
         float(_get("fees_pct", "0.0002")),
         float(_get("slippage_bps", "5")),
-        int(_get("max_positions", "10")),
+        int(_get("max_positions", "5")),
         float(_get("max_exposure_pct", "1")),
         float(_get("initial_capital", "1000000")),
         _get("position_sizing", "equal"),
@@ -1522,6 +1522,346 @@ async def walkforward_cancel(request: Request):
     body = await request.json()
     job_key = body.get("job_key", "")
     job = _running_jobs.get(job_key)
+    if job and not job.done:
+        job.cancel_event.set()
+        return {"ok": True}
+    return {"ok": False, "message": "任务不存在或已完成"}
+
+
+# ══════════════════════════════════════════════════════════════
+# 历史回测批量对比 (全部日线策略 · 当天/这周/这个月收益 + 个股明细)
+# ══════════════════════════════════════════════════════════════
+
+class HistoryBatchRequest(BaseModel):
+    strategy_ids: list[str] | None = None
+    symbols: list[str] | None = None
+    start: date | None = None
+    end: date | None = None
+    matching: Literal["close_t", "open_t+1"] = "open_t+1"
+    entry_fill: Literal["close_t", "open_t+1"] | None = "open_t+1"
+    exit_fill: Literal["close_t", "open_t+1"] | None = "open_t+1"
+    fees_pct: float = 0.0002
+    commission_pct: float | None = 0.0002
+    stamp_tax_pct: float | None = 0.001
+    slippage_bps: float = 5.0
+    max_positions: int = 5
+    max_exposure_pct: float = 1.0
+    initial_capital: float = 1_000_000.0
+    position_sizing: Literal["equal", "score_weight"] = "equal"
+    mode: Literal["position", "full"] = "position"
+    holding_days: int = 5
+    asset_type: str = "stock"
+    regime_filter: dict | None = None
+    price_basis: Literal["qfq", "hfq"] = "qfq"
+
+
+def _make_history_batch_job_key(
+    *,
+    strategy_ids: str | None,
+    symbols: str | None,
+    start: str | None,
+    end: str | None,
+    matching: str,
+    entry_fill: str | None,
+    exit_fill: str | None,
+    fees_pct: float,
+    commission_pct: float | None,
+    stamp_tax_pct: float | None,
+    slippage_bps: float,
+    max_positions: int,
+    max_exposure_pct: float,
+    initial_capital: float,
+    position_sizing: str,
+    mode: str,
+    holding_days: int,
+    asset_type: str,
+    regime_filter: str | None,
+    price_basis: str,
+    force: bool = False,
+    request_id: str | None = None,
+) -> str:
+    payload = {
+        "kind": "history_batch",
+        "strategy_ids": strategy_ids or "",
+        "symbols": symbols or "",
+        "start": start or "",
+        "end": end or "",
+        "matching": matching,
+        "entry_fill": entry_fill or "",
+        "exit_fill": exit_fill or "",
+        "fees_pct": fees_pct,
+        "commission_pct": commission_pct,
+        "stamp_tax_pct": stamp_tax_pct,
+        "slippage_bps": slippage_bps,
+        "max_positions": max_positions,
+        "max_exposure_pct": max_exposure_pct,
+        "initial_capital": initial_capital,
+        "position_sizing": position_sizing,
+        "mode": mode,
+        "holding_days": holding_days,
+        "asset_type": asset_type,
+        "regime_filter": regime_filter or "",
+        "price_basis": price_basis,
+        "force": bool(force),
+        "request_id": request_id or "",
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return "hb_" + hashlib.md5(raw.encode()).hexdigest()[:12]
+
+
+@router.post("/history-batch/run")
+def history_batch_run(req: HistoryBatchRequest, request: Request):
+    """同步运行全部（或指定）日线策略的批量历史回测。"""
+    from app.backtest.history_batch import HistoryBatchConfig
+    from app.backtest.worker import make_worker_task, run_worker_task
+    from app.services.heavy_job_limiter import shared_heavy_job_limiter
+
+    end = req.end or cn_today()
+    start = _resolve_start(req, end, 90)
+    _guard_server_backtest_range(start, end)
+    cfg = HistoryBatchConfig(
+        strategy_ids=req.strategy_ids if req.strategy_ids else None,
+        symbols=req.symbols if req.symbols else None,
+        start=start,
+        end=end,
+        matching=req.matching,
+        entry_fill=req.entry_fill,
+        exit_fill=req.exit_fill,
+        fees_pct=req.fees_pct,
+        commission_pct=req.commission_pct,
+        stamp_tax_pct=req.stamp_tax_pct,
+        slippage_bps=req.slippage_bps,
+        max_positions=req.max_positions,
+        max_exposure_pct=req.max_exposure_pct,
+        initial_capital=req.initial_capital,
+        position_sizing=req.position_sizing,
+        mode=req.mode,
+        holding_days=req.holding_days,
+        asset_type=req.asset_type,
+        regime_filter=req.regime_filter,
+        price_basis=req.price_basis,
+    )
+    task = make_worker_task("history_batch", settings.data_dir, cfg)
+    admit_request(request, COOKIE_NAME)
+    with shared_heavy_job_limiter.slot("normal"):
+        workload.record("backtest.history_batch", "executed")
+        result = run_worker_task(task)
+        return _stamp_daily_data(_json_safe(result), None)
+
+
+@router.get("/history-batch/stream")
+async def history_batch_stream(
+    request: Request,
+    strategy_ids: str | None = None,
+    symbols: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    matching: str = "open_t+1",
+    entry_fill: str | None = "open_t+1",
+    exit_fill: str | None = "open_t+1",
+    fees_pct: float = 0.0002,
+    commission_pct: float | None = 0.0002,
+    stamp_tax_pct: float | None = 0.001,
+    slippage_bps: float = 5.0,
+    max_positions: int = 5,
+    max_exposure_pct: float = 1.0,
+    initial_capital: float = 1_000_000.0,
+    position_sizing: Literal["equal", "score_weight"] = "equal",
+    mode: Literal["position", "full"] = "position",
+    holding_days: int = 5,
+    asset_type: str = "stock",
+    regime_filter: str | None = None,
+    price_basis: Literal["qfq", "hfq"] = "qfq",
+    force: bool = False,
+    request_id: Annotated[str | None, Query(pattern=r"^[a-zA-Z0-9_-]{1,80}$")] = None,
+):
+    """SSE 流式批量历史回测: 每完成一个策略实时推送 progress(含 item)。"""
+    from app.backtest.history_batch import HistoryBatchConfig
+    from app.backtest.worker import make_worker_task, run_worker_task
+
+    try:
+        end_date = date.fromisoformat(end) if end else cn_today()
+        start_date = date.fromisoformat(start) if start else (end_date - timedelta(days=90))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"日期格式错误: {e}") from e
+
+    parsed_regime: dict | None = None
+    if regime_filter:
+        try:
+            loaded = json.loads(regime_filter)
+            if isinstance(loaded, dict):
+                parsed_regime = loaded
+        except json.JSONDecodeError as exc:
+            raise HTTPException(400, "regime_filter 必须是有效 JSON") from exc
+
+    guard_violated = False
+    if settings.backtest_range_guard:
+        if (end_date - start_date).days + 1 > BACKTEST_MAX_SERVER_DAYS:
+            guard_violated = True
+
+    job_key = _make_history_batch_job_key(
+        strategy_ids=strategy_ids,
+        symbols=symbols,
+        start=start,
+        end=end,
+        matching=matching,
+        entry_fill=entry_fill,
+        exit_fill=exit_fill,
+        fees_pct=fees_pct,
+        commission_pct=commission_pct,
+        stamp_tax_pct=stamp_tax_pct,
+        slippage_bps=slippage_bps,
+        max_positions=max_positions,
+        max_exposure_pct=max_exposure_pct,
+        initial_capital=initial_capital,
+        position_sizing=position_sizing,
+        mode=mode,
+        holding_days=holding_days,
+        asset_type=asset_type,
+        regime_filter=regime_filter,
+        price_basis=price_basis,
+        force=force,
+        request_id=request_id,
+    )
+
+    _cleanup_stale_jobs()
+    job, _ = (_BacktestJob(job_key), False) if guard_violated else _acquire_or_evict_job(
+        job_key,
+        force=force and request_id is None,
+        on_submit=lambda: admit_request(request, COOKIE_NAME),
+        pinned_daily=False,
+    )
+
+    async def event_generator():
+        if guard_violated:
+            yield f"event: error\ndata: {json.dumps({'message': BACKTEST_SERVER_GUARD_MESSAGE}, ensure_ascii=False)}\n\n"
+            return
+
+        if _claim_job_start(job):
+            cfg = HistoryBatchConfig(
+                strategy_ids=[s.strip() for s in strategy_ids.split(",") if s.strip()] if strategy_ids else None,
+                symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
+                start=start_date,
+                end=end_date,
+                matching=matching,
+                entry_fill=entry_fill,
+                exit_fill=exit_fill,
+                fees_pct=fees_pct,
+                commission_pct=commission_pct,
+                stamp_tax_pct=stamp_tax_pct,
+                slippage_bps=slippage_bps,
+                max_positions=int(max_positions),
+                max_exposure_pct=float(max_exposure_pct),
+                initial_capital=float(initial_capital),
+                position_sizing=position_sizing,
+                mode=mode,
+                holding_days=int(holding_days),
+                asset_type=asset_type,
+                regime_filter=parsed_regime,
+                price_basis=price_basis,
+            )
+
+            def _run_batch():
+                from app.services.heavy_job_limiter import (
+                    HeavyJobCancelledError,
+                    shared_heavy_job_limiter,
+                )
+
+                try:
+                    with shared_heavy_job_limiter.slot("normal", cancel_event=job.cancel_event):
+                        task = make_worker_task("history_batch", settings.data_dir, cfg)
+                        workload.record("backtest.history_batch", "executed")
+                        result = run_worker_task(
+                            task,
+                            lambda d: job.progress.append(d),
+                            job.cancel_event,
+                        )
+                    _finish_job(job, result=result)
+                except HeavyJobCancelledError:
+                    _finish_job(job, error="历史回测已取消")
+                except Exception as e:
+                    _finish_job(job, error=str(e))
+
+            _start_job_thread(job, _run_batch)
+
+        cursor = 0
+        tick = 0
+        try:
+            while True:
+                if job.done:
+                    if job.error:
+                        yield f"event: error\ndata: {json.dumps({'message': job.error}, ensure_ascii=False)}\n\n"
+                    elif job.result is not None:
+                        r = job.result
+                        error = r.get("error") if isinstance(r, dict) else getattr(r, "error", None)
+                        if error == "cancelled":
+                            yield f"event: error\ndata: {json.dumps({'message': '历史回测已取消'}, ensure_ascii=False)}\n\n"
+                        elif error:
+                            yield f"event: error\ndata: {json.dumps({'message': error}, ensure_ascii=False)}\n\n"
+                        else:
+                            payload = _stamp_daily_data(_json_safe(r), job.daily_data_revisions)
+                            yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+                    return
+                tick += 1
+                if tick % 4 == 0 and await request.is_disconnected():
+                    break
+                prog_list = job.progress
+                while cursor < len(prog_list):
+                    msg = prog_list[cursor]
+                    cursor += 1
+                    yield f"event: progress\ndata: {json.dumps(_json_safe(msg), ensure_ascii=False, default=str)}\n\n"
+                await asyncio.sleep(0.35)
+        except asyncio.CancelledError:
+            raise
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.post("/history-batch/cancel")
+async def history_batch_cancel(request: Request):
+    """取消历史回测批量任务。"""
+    body = await request.json()
+    qs = body.get("qs", "")
+    from urllib.parse import parse_qs
+
+    p = parse_qs(qs)
+
+    def _get(key: str, default: str = "") -> str:
+        return p.get(key, [default])[0]
+
+    def _get_opt_float(key: str) -> float | None:
+        v = _get(key)
+        return float(v) if v else None
+
+    def _get_opt_bool(key: str) -> bool:
+        return _get(key).lower() in ("1", "true", "on", "yes", "t", "y")
+
+    job_key = body.get("job_key") or _make_history_batch_job_key(
+        strategy_ids=_get("strategy_ids") or None,
+        symbols=_get("symbols") or None,
+        start=_get("start") or None,
+        end=_get("end") or None,
+        matching=_get("matching", "open_t+1"),
+        entry_fill=_get("entry_fill") or "open_t+1",
+        exit_fill=_get("exit_fill") or "open_t+1",
+        fees_pct=float(_get("fees_pct", "0.0002")),
+        commission_pct=_get_opt_float("commission_pct"),
+        stamp_tax_pct=_get_opt_float("stamp_tax_pct"),
+        slippage_bps=float(_get("slippage_bps", "5")),
+        max_positions=int(_get("max_positions", "5")),
+        max_exposure_pct=float(_get("max_exposure_pct", "1")),
+        initial_capital=float(_get("initial_capital", "1000000")),
+        position_sizing=_get("position_sizing", "equal"),
+        mode=_get("mode", "position"),
+        holding_days=int(_get("holding_days", "5")),
+        asset_type=_get("asset_type", "stock"),
+        regime_filter=_get("regime_filter") or None,
+        price_basis=_get("price_basis", "qfq"),
+        force=_get_opt_bool("force"),
+        request_id=_get("request_id") or None,
+    )
+    with _jobs_lock:
+        job = _running_jobs.get(job_key)
     if job and not job.done:
         job.cancel_event.set()
         return {"ok": True}

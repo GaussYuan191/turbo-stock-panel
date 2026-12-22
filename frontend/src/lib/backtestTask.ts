@@ -16,11 +16,13 @@ import { fetchRunningTask, reportTaskFinished, reportTaskRunning } from './taskR
  */
 
 export interface BacktestProgress {
-  phase?: 'dynamic_prepare' | 'dynamic_signals'
+  phase?: 'dynamic_prepare' | 'dynamic_signals' | 'prepare_matrix' | 'prepare_signals'
   day: number
   total: number
   date: string
   equity: number
+  stage?: string
+  percent?: number
 }
 
 export interface BacktestTask {
