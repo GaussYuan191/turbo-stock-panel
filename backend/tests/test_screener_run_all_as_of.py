@@ -27,6 +27,9 @@ class _FakeResult:
 
 
 class _FakeEngine:
+    def list_strategies(self):
+        return [{"id": "s1"}]
+
     def has(self, sid: str) -> bool:
         return sid == "s1"
 

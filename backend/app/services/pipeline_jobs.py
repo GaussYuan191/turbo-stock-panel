@@ -406,6 +406,13 @@ class JobStore:
     def active_id(self) -> str | None:
         return self._active_id
 
+    def active_summary(self) -> dict[str, Any] | None:
+        """Read the published active job without waiting for persistence."""
+        active_id, summaries = self._summary_snapshot
+        if active_id is None:
+            return None
+        return next((dict(job) for job in summaries if job["id"] == active_id), None)
+
     def active_status(self) -> JobStatus | None:
         """仅用于状态展示的内存快照, 不等待持久化锁或读取磁盘。"""
         job_id = self._active_id

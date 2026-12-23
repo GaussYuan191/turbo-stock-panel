@@ -43,6 +43,9 @@ class _CapturingScreenerService:
 class _CapturingStrategyEngine:
     calls: ClassVar[list[dict]] = []
 
+    def list_strategies(self):
+        return [{"id": "builtin_strategy"}]
+
     def has(self, strategy_id):
         return strategy_id == "builtin_strategy"
 

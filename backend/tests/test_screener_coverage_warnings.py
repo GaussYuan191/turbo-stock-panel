@@ -99,6 +99,9 @@ class _MinimalEngine:
     def __init__(self):
         self.run_called = False
 
+    def list_strategies(self):
+        return [{"id": "s1"}]
+
     def has(self, strategy_id):
         return strategy_id == "s1"
 

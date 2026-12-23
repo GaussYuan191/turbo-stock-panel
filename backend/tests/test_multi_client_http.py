@@ -37,6 +37,9 @@ class Engine:
     def has(self, sid):
         return sid in self._strategies
 
+    def list_strategies(self):
+        return [{"id": sid} for sid in self._strategies]
+
     def get(self, sid):
         return self._strategies[sid]
 

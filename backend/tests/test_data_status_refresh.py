@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.api import data as data_api
 from app.services.data_status_cache import DataStatusCache
-from app.services.pipeline_jobs import job_store
+from app.services.pipeline_jobs import JobStore
 
 
 @pytest.fixture
@@ -107,14 +107,21 @@ def test_busy_status_does_not_wait_for_job_persistence_lock(tmp_path, monkeypatc
     app.include_router(data_api.router)
     app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
     app.state.indicators_ready = True
-    monkeypatch.setattr(job_store, "_active_id", "sync-job")
-    monkeypatch.setattr(job_store, "_active_jobs", {"sync-job": {"status": "running"}})
+    store = JobStore(store_dir=tmp_path / "jobs")
+    monkeypatch.setattr(data_api, "job_store", store)
+    job_id, _ = store.create(timeout_s=120)
+    store.start(job_id)
+    store.progress(job_id, "daily", 37, "正在同步日线")
     with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
-        job_store._lock.acquire()
+        store._lock.acquire()
         try:
             response = pool.submit(client.get, "/api/data/status").result(timeout=0.5)
             assert response.status_code == 200
-            assert response.json()["stats_pending"] is True
+            payload = response.json()
+            assert payload["stats_pending"] is True
+            assert payload["preparation_progress"]["percent"] == 37
+            assert payload["preparation_progress"]["stage"] == "daily"
             assert cache._thread is None
         finally:
-            job_store._lock.release()
+            store._lock.release()
+            store.succeed(job_id, {})

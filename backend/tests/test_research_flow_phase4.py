@@ -67,7 +67,12 @@ def test_sector_direction_does_not_treat_missing_amount_as_zero(monkeypatch, tmp
     })
     mapping = pl.DataFrame({"_sym_up": ["000001", "000002", "000003"], "industry": ["金融", "金融", "工业"]})
     monkeypatch.setattr(short_term, "_load_concept_map_df", lambda repo, kind: (mapping, 2))
-    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path), get_persisted_enriched_range=lambda *args: bars)
+    repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        get_persisted_enriched_range=lambda *args: bars,
+        get_name_map=lambda symbols: {symbol: "金融龙头" for symbol in symbols if symbol == "000001.SZ"},
+    )
     sector, missing = short_term.sector_direction(repo, "industry", DAY)["items"]
     assert sector["direction"] == 150.0 and sector["turnover"] == 650.0 and sector["up"] == 1
+    assert sector["leader"] == "000001.SZ" and sector["leader_name"] == "金融龙头"
     assert missing["direction"] is None and missing["amount_covered"] == 0 and missing["covered"] == 1

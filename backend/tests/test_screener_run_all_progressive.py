@@ -28,6 +28,9 @@ class _FakeEngine:
         self._delays = delays
         self.executed: list[str] = []
 
+    def list_strategies(self):
+        return [{"id": sid} for sid in self._delays]
+
     def has(self, sid: str) -> bool:
         return sid in self._delays
 

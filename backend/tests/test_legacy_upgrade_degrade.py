@@ -20,7 +20,11 @@ from app.services.screener import ScreenerResult
 
 
 class _Engine:
-    """只有一个已知策略的最小引擎 (has/get/run_all)。"""
+    """只有一个已知策略的最小引擎。"""
+
+    def list_strategies(self):
+        return [{"id": "kept_strategy"}]
+
 
     def has(self, strategy_id):
         return strategy_id == "kept_strategy"
