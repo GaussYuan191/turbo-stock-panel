@@ -10,6 +10,7 @@ import { api, type DataStatus, type OverviewMarket } from '@/lib/api'
 vi.mock('@/lib/api', () => ({ api: {
   dataStatus: vi.fn(),
   overviewMarket: vi.fn(async () => ({ emotion: { score: 50, label: '中性' }, turnover_leaders: [], active_leaders: [] })),
+  overviewPrepare: vi.fn(async () => ({ status: 'ready' })),
   overviewPublicRankings: vi.fn(async () => ({ turnover_leaders: [], active_leaders: [] })),
   dataSources: vi.fn(async () => ({})),
   settings: vi.fn(async () => ({ onboarding_completed: true })),
@@ -48,7 +49,6 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.useFakeTimers()
   vi.clearAllMocks()
-  sessionStorage.clear()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -81,26 +81,23 @@ it('同步/修复期不弹获取数据, 完成后自动重查并停止轮询', a
   } as DataStatus)
   await render()
   expect(host.textContent).not.toContain('立即获取数据')
-  expect(sessionStorage.getItem('tf_welcome_shown')).toBeNull()
 
   await tick(5_001)
   expect(api.dataStatus).toHaveBeenCalledTimes(2)
   expect(host.textContent).not.toContain('立即获取数据')
-  expect(sessionStorage.getItem('tf_welcome_shown')).toBeNull()
   await tick(10_000)
   expect(api.dataStatus).toHaveBeenCalledTimes(2)
 })
 
-it('等统计可用后才为真正无数据的新用户弹出引导', async () => {
+it('等统计可用后才为无数据的用户显示获取数据卡片', async () => {
   vi.mocked(api.dataStatus).mockResolvedValueOnce(busy).mockResolvedValue({
     ...busy, stats_pending: false,
   })
   await render()
-  expect(sessionStorage.getItem('tf_welcome_shown')).toBeNull()
+  expect(host.textContent).not.toContain('当前暂无数据')
   await tick(5_001)
   expect(host.textContent).toContain('立即获取数据')
-  expect(host.textContent).toContain('欢迎首次使用')
-  expect(sessionStorage.getItem('tf_welcome_shown')).toBe('1')
+  expect(host.textContent).toContain('当前暂无数据')
 })
 
 it('新浪快照只补最新看板的空榜，已有榜单和历史榜保持本地数据', async () => {

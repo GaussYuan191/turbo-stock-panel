@@ -2715,7 +2715,7 @@ class LegacySimulator:
                 str(positions[sym].get("pending_exit_reason") or "end"),
                 self._date_str(panel_dates[last_idx]),
                 set(),
-                override=float(terminal_prices[last_idx])
+                exit_price_override=float(terminal_prices[last_idx])
                 if config.allow_last_bar_open_entry
                 else None,
             )

@@ -140,14 +140,11 @@ let container: HTMLDivElement
 let root: Root
 
 async function flush() {
-  for (let i = 0; i < 6; i++) {
-    await act(async () => {
-      await Promise.resolve()
-    })
-  }
+  await act(async () => { await vi.advanceTimersByTimeAsync(10) })
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -160,6 +157,7 @@ afterEach(async () => {
     root.unmount()
   })
   container.remove()
+  vi.useRealTimers()
 })
 
 function renderJournal() {

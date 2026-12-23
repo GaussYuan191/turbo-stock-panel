@@ -853,7 +853,9 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
                             </Card>
                           </div>
                           <p className="text-[11px] leading-5 text-muted/80">
-                            矩阵原生 / 叠加策略的买卖信号由策略内置公式（compute_signals）生成，不支持通过信号库触发器覆盖；如需调整风控或过滤，可修改上方止损 / 止盈 / 最长持仓，或在「策略条件」中调整参数与叠加条件。
+                            {isComposite
+                              ? '叠加策略由子策略生成买卖信号。可在上方设置风控，或到「子策略与权重」中打开相应子策略调整条件。'
+                              : '矩阵原生策略由内置公式生成买卖信号。可在上方设置风控，或到「策略条件」中调整参数与叠加条件。'}
                           </p>
                         </div>
                       ) : (

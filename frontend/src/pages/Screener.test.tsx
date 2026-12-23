@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@/lib/api', async importOriginal => {
   const original = await importOriginal<typeof import('@/lib/api')>()
   return { ...original, api: { ...original.api,
+    customSignalsList: vi.fn(async () => ({ signals: [] })),
     screenerStrategies: vi.fn(), screenerCachedSummary: vi.fn(), screenerCachedResult: vi.fn(), screenerCached: vi.fn(),
     screenerRunPreset: vi.fn(), screenerRunAll: vi.fn(),
     screenerPrepare: vi.fn(async () => ({ status: 'ready', as_of: state.status.enriched.latest_date })),
