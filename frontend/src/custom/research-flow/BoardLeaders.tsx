@@ -9,6 +9,7 @@ import { api, type LimitLadderResult } from '@/lib/api'
 import { fmtPct, fmtVolume, priceColorClass } from '@/lib/format'
 import { cnToday } from '@/lib/kline'
 import { QK } from '@/lib/queryKeys'
+import { SortableTable } from '@/components/SortableTable'
 
 export function buildBoardLadder(data?: LimitLadderResult, minimum = 2) {
   const rows = (data?.tiers ?? []).flatMap(tier => tier.stocks.map(stock => ({ ...stock, height: tier.boards })))
@@ -129,7 +130,7 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
         )}
         {filtered.length > 0 && <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
           <div className="table-scroll min-h-0 flex-1 !max-h-none">
-          <table className="w-full min-w-[570px] text-left text-xs">
+          <SortableTable className="w-full min-w-[570px] text-left text-xs">
             <thead className="bg-elevated text-secondary"><tr>
               {['证券', '梯队高度', '板态', '涨跌幅', '封单量（手）', '当日 / 前日换手', '当前题材'].map(title =>
                 <th key={title} scope="col" className="whitespace-nowrap px-3 py-2.5 font-medium">{title}</th>,
@@ -153,7 +154,7 @@ export default function BoardLeaders({ monitor = false }: { monitor?: boolean })
                 </td>
               </tr>)}
             </tbody>
-          </table>
+          </SortableTable>
           </div>
         </div>}
       </>}

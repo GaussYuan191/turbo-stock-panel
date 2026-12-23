@@ -75,8 +75,9 @@ def _data_dir(request: Request) -> Path:
 
 
 def _invalidate_strategy_runtime(request: Request) -> None:
-    from app.services import strategy_cache
+    from app.services import strategy_cache, strategy_fingerprint
 
+    strategy_fingerprint.invalidate_strategy_fingerprint()
     strategy_cache.clear_cache(_data_dir(request))
     monitor_engine = getattr(request.app.state, "monitor_engine", None)
     if monitor_engine is not None:
@@ -494,6 +495,9 @@ def save_config(req: SaveConfigRequest, request: Request):
 
     old = strategy_config.load_override(data_dir, req.strategy_id) or {}
     strategy_config.save_override(data_dir, req.strategy_id, overrides)
+    from app.services import strategy_fingerprint
+
+    strategy_fingerprint.invalidate_strategy_fingerprint()
     # 叠加条件改变策略结果, 而策略结果缓存键不含 overrides → 变化时必须清,
     # 否则策略页读到旧缓存。仅在实际变化时清, 不波及普通保存。
     if _overlay_changed(old.get("overlay_filter"), overrides.get("overlay_filter")):
@@ -516,6 +520,9 @@ def patch_config(req: SaveConfigRequest, request: Request):
         req.strategy_id,
         _strip_defaults(req.strategy_id, overrides, engine),
     )
+    from app.services import strategy_fingerprint
+
+    strategy_fingerprint.invalidate_strategy_fingerprint()
     if _overlay_changed(old_overlay, overrides.get("overlay_filter")):
         _invalidate_strategy_runtime(request)
     return {"ok": True}
@@ -611,6 +618,9 @@ def _strip_defaults(strategy_id: str, overrides: dict, engine) -> dict:
 def reset_config(strategy_id: str, request: Request):
     _get_public_strategy(_get_engine(request), strategy_id)
     strategy_config.delete_override(_data_dir(request), strategy_id)
+    from app.services import strategy_fingerprint
+
+    strategy_fingerprint.invalidate_strategy_fingerprint()
     return {"ok": True}
 
 

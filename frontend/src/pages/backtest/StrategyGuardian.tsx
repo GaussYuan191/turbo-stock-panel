@@ -5,6 +5,7 @@ import { api, type GuardianCombinationSuggestion, type GuardianConfig, type Guar
 import { QK } from '@/lib/queryKeys'
 import { EmptyState } from '@/components/EmptyState'
 import { INPUT_CLS, PRIMARY_OBJECTIVES, StrategySelect } from './components/paramSweep'
+import { SortableTable } from '@/components/SortableTable'
 
 const STATUS_META: Record<GuardianProfile['status'], { label: string; cls: string }> = {
   pending: { label: '未复验', cls: 'bg-elevated text-secondary' },
@@ -357,7 +358,7 @@ export function StrategyGuardian() {
         />
       ) : (
         <div className="rounded-card border border-border bg-surface table-scroll">
-          <table className="w-full text-xs">
+          <SortableTable className="w-full text-xs">
             <thead>
               <tr className="border-b border-border text-secondary">
                 <th className="px-3 py-2 text-left">策略</th>
@@ -438,7 +439,7 @@ export function StrategyGuardian() {
                 )
               })}
             </tbody>
-          </table>
+          </SortableTable>
         </div>
       )}
     </div>

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, type MainlineRow, type RegimeRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { persistence } from './historyMetrics'
+import { SortableTable } from '@/components/SortableTable'
 
 export function PersistenceTable({ days, ranks, date, kind, active }: {
   kind: 'concept' | 'industry'
@@ -29,7 +30,7 @@ export function PersistenceTable({ days, ranks, date, kind, active }: {
     </div>
     {!items.length ? <p className="text-xs text-muted">当日没有可用榜单，无法判断是否掉榜。</p> :
       <div className="overflow-x-auto">
-        <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+        <SortableTable className="w-full whitespace-nowrap text-right text-xs tabular-nums">
           <thead className="text-muted"><tr>
             {['排名 · 主线', '近 3 日', '近 5 日', '近 10 日', '连续上榜', '成交额占比', '相对强度', '梯队档数', '龙头变化'].map(label =>
               <th key={label} className="px-2 py-2 font-medium first:text-left">{label}</th>)}
@@ -54,7 +55,7 @@ export function PersistenceTable({ days, ranks, date, kind, active }: {
               </td>
             </tr>
           })}</tbody>
-        </table>
+        </SortableTable>
       </div>}
     {metrics.isLoading && <p role="status">正在计算当日板块指标…</p>}
     {metrics.isError && <button className="text-xs text-warning" onClick={() => void metrics.refetch()}>板块指标获取失败，点击重试</button>}

@@ -160,3 +160,90 @@ def test_run_history_batch_cancellation():
     out = run_history_batch(cfg, NeverService(), engine, cancel_event=cancel)
     assert out["error"] == "cancelled"
     assert out["items"] == []
+
+
+def test_allow_last_bar_open_entry_settles_at_close():
+    import numpy as np
+    import polars as pl
+    from tivelo_backtest.legacy.simulator import LegacySimulator, MatcherConfig
+
+    from app.backtest.matrix import (
+        build_market_data_matrix,
+        build_market_matrix_from_signals,
+        make_signal_matrix,
+    )
+
+    panel = pl.DataFrame({
+        "symbol": ["000001.SZ", "000001.SZ"],
+        "name": ["平安银行", "平安银行"],
+        "date": [date(2026, 12, 21), date(2026, 12, 22)],
+        "open": [10.0, 10.0],
+        "high": [10.5, 11.2],
+        "low": [9.8, 9.9],
+        "close": [10.2, 11.0],
+        "volume": [1e6, 1e6],
+        "signal_limit_up": [False, False],
+        "signal_limit_down": [False, False],
+    })
+    market = build_market_data_matrix(panel, field_columns={"signal_limit_up", "signal_limit_down"})
+    signals = make_signal_matrix(
+        market.shape,
+        entry=np.array([[1], [0]], dtype=np.uint8),
+        exit=np.array([[0], [0]], dtype=np.uint8),
+        score=np.array([[10.0], [0.0]], dtype=np.float32),
+        entry_signal_code=np.array([[0], [-1]], dtype=np.int16),
+        entry_signal_ids=("sig_a",),
+    )
+    mm = build_market_matrix_from_signals(market, signals, entry_delay_bars=1, exit_delay_bars=1)
+
+    sim = LegacySimulator()
+    # Default False: does not enter on last bar
+    res_default = sim.simulate_market_matrix(
+        mm,
+        MatcherConfig(entry_fill="open_t+1", exit_fill="open_t+1", max_positions=5, commission_pct=0.0, stamp_tax_pct=0.0, slippage_bps=0.0),
+    )
+    assert res_default.trades == []
+
+    # Opt-in True: enters at 2026-12-22 open (10.0) from 2026-12-21 signal and settles at close (11.0)
+    res_single = sim.simulate_market_matrix(
+        mm,
+        MatcherConfig(
+            entry_fill="open_t+1",
+            exit_fill="close_t",
+            max_positions=5,
+            commission_pct=0.0,
+            stamp_tax_pct=0.0,
+            slippage_bps=0.0,
+            allow_last_bar_open_entry=True,
+        ),
+    )
+    assert len(res_single.trades) == 1
+    t = res_single.trades[0]
+    assert t.entry_signal_date == "2026-12-21"
+    assert t.entry_date == "2026-12-22"
+    assert t.exit_date == "2026-12-22"
+    assert t.exit_reason == "end"
+    assert t.entry_price == pytest.approx(10.0)
+    assert t.exit_price == pytest.approx(11.0)
+    assert t.pnl_pct == pytest.approx(0.10, abs=1e-4)
+
+
+def test_run_history_batch_single_day_mode_handles_no_signals():
+    strategies = [_fake_strategy("s1", "S1")]
+    engine = _fake_engine(strategies)
+    seen_cfgs = []
+
+    class FakeService:
+        def run(self, scfg, cancel_event=None, result_policy=None):
+            seen_cfgs.append(scfg)
+            return SimpleNamespace(error="在指定区间内未产生买入信号")
+
+    cfg = HistoryBatchConfig(start=date(2026, 12, 22), end=date(2026, 12, 22))
+    out = run_history_batch(cfg, FakeService(), engine)
+    assert out["summary"]["single_day"] is True
+    assert out["summary"]["target_date"] == "2026-12-22"
+    assert out["summary"]["signal_date"] == "2026-12-21"
+    assert seen_cfgs[0].allow_last_bar_open_entry is True
+    assert seen_cfgs[0].exit_fill == "close_t"
+    assert out["items"][0]["status"] == "ok"
+    assert out["items"][0]["period_returns"]["day"] is None

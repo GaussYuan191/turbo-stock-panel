@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { ScanSearch, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal } from 'lucide-react'
+import { ScanSearch, Search, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal } from 'lucide-react'
 import { api, genRuleId, type ScreenerStrategy, type ScreenerResult, type ScreenerResultSummary } from '@/lib/api'
 import { useMinuteBatchQuery } from '@/lib/useMinuteBatchQuery'
 import { fetchDailyBatchChunked } from '@/lib/klineBatchChunked'
@@ -199,10 +199,17 @@ export function Screener() {
   const screenerAutoRun = prefs?.screener_auto_run ?? true
 
   // 统一列表: 不按周期过滤, 日线+分钟策略合并返回, 分钟策略带 timeframes 标识
+  const quoteStatus = useQuoteStatus()
+  const documentVisible = useDocumentVisible()
+  const streamStatus = useQuoteStreamStatus()
+  const isOffHours = quoteStatus.data?.is_trading_hours === false
+
   const strategies = useQuery({
     queryKey: [...QK.screenerStrategies('all'), 'all'],
     queryFn: () => api.screenerStrategies(undefined, 'all'),
-    staleTime: 60_000,  // 策略池清单慢变 (与 Paper 同款), 减少切页重拉
+    staleTime: isOffHours ? Infinity : 60_000,
+    gcTime: 6 * 60 * 60_000,
+    refetchOnWindowFocus: !isOffHours,
   })
 
   // 激活策略自身的执行周期 (决定走缓存还是分钟实时跑)。
@@ -217,20 +224,23 @@ export function Screener() {
   // 摘要只覆盖日线缓存; 分钟策略命中数来自手动单跑。
   // run_all 渐进式返回后后台仍在算 → 轮询摘要, 算完的策略逐个点亮。
   //
-  // 明细接口会用同日行情覆盖展示价格。SSE 正常时低频兜底，断开时盘中恢复轮询。
-  const quoteStatus = useQuoteStatus()
-  const documentVisible = useDocumentVisible()
-  const streamStatus = useQuoteStreamStatus()
-  const resultPollInterval = pollingInterval(
-    quoteStatus.data?.is_trading_hours !== false ? 6_000 : 60_000,
-    prefs?.realtime_quotes_enabled === true && streamStatus === 'connected',
-    documentVisible,
-  )
+  // 明细接口会用同日行情覆盖展示价格。非交易时段不轮询，仅在策略变更或手动刷新时更新。
+  const resultPollInterval = isOffHours
+    ? false
+    : pollingInterval(
+        6_000,
+        prefs?.realtime_quotes_enabled === true && streamStatus === 'connected',
+        documentVisible,
+      )
   const summaryQuery = useQuery({
     queryKey: pendingRun?.taskId ? [...QK.screenerCachedSummary, pendingRun.taskId] : QK.screenerCachedSummary,
     queryFn: () => api.screenerCachedSummary(pendingRun?.taskId),
     placeholderData: previous => previous,
     enabled: assetType === 'stock',
+    staleTime: isOffHours && !pendingRun ? Infinity : 0,
+    gcTime: 6 * 60 * 60_000,
+    refetchOnWindowFocus: !isOffHours,
+    refetchOnReconnect: !isOffHours,
     refetchInterval: pendingRun ? pollingInterval(2000, false, documentVisible) : false,
   })
 
@@ -238,6 +248,10 @@ export function Screener() {
     queryKey: QK.screenerCached(asOf, extColumnsParam),
     queryFn: () => api.screenerCached(extColumnsParam || undefined),
     enabled: assetType === 'stock' && tfFilter !== '1m' && showAll,
+    staleTime: isOffHours ? Infinity : 0,
+    gcTime: 6 * 60 * 60_000,
+    refetchOnWindowFocus: !isOffHours,
+    refetchOnReconnect: !isOffHours,
     refetchInterval: resultPollInterval,
   })
 
@@ -249,10 +263,14 @@ export function Screener() {
       && !showAll
       && !!activeStrategy
       && summaryQuery.data?.results[activeStrategy]?.as_of === asOf,
+    staleTime: isOffHours ? Infinity : 0,
+    gcTime: 6 * 60 * 60_000,
+    refetchOnWindowFocus: !isOffHours,
+    refetchOnReconnect: !isOffHours,
     refetchInterval: resultPollInterval,
   })
 
-  const dataStatus = useDataStatus({ staleTime: 0 })
+  const dataStatus = useDataStatus({ staleTime: isOffHours ? 5 * 60_000 : 0 })
   const indicators = assetType === 'stock' ? dataStatus.data?.enriched : dataStatus.data?.etf_enriched
 
   // 首次展示可用的旧结果，后台准备完成后才切换到新交易日。
@@ -330,6 +348,7 @@ export function Screener() {
 
   // 市场风格标签筛选 + 同标签内按验证收益率降序排列
   const [regimeFilter, setRegimeFilter] = useState<string>('all')
+  const [strategySearch, setStrategySearch] = useState<string>('')
   const regimeTabs = useMemo(
     () => buildRegimeTabs(activePoolIds.map(id => ({ regime_label: strategyMap.get(id)?.regime_label }))),
     [activePoolIds, strategyMap],
@@ -345,6 +364,22 @@ export function Screener() {
         { id: b, validation_summary: strategyMap.get(b)?.validation_summary },
       ))
   }, [activePoolIds, activeRegimeFilter, strategyMap])
+  const trimmedStrategySearch = strategySearch.trim().toLowerCase()
+  const searchedPoolIds = useMemo(() => {
+    if (!trimmedStrategySearch) return filteredPoolIds
+    return filteredPoolIds.filter(id => {
+      const st = strategyMap.get(id)
+      if (!st) return id.toLowerCase().includes(trimmedStrategySearch)
+      const haystack = [
+        st.name,
+        st.id,
+        st.description,
+        ...(st.tags ?? []),
+        st.regime_label ?? '',
+      ].join(' ').toLowerCase()
+      return haystack.includes(trimmedStrategySearch)
+    })
+  }, [filteredPoolIds, strategyMap, trimmedStrategySearch])
 
   // runAll/盘后缓存只覆盖日线策略; 分钟策略不落盘后缓存 (strategy_cache 为日线语义),
   // 由下方 runAllMinute 进入页面时异步批量计算点亮卡片
@@ -361,8 +396,10 @@ export function Screener() {
     queryKey: QK.screenerPrepare(assetType, dailyPoolIds, selectedAsOf),
     queryFn: () => api.screenerPrepare(dailyPoolIds, assetType, selectedAsOf),
     enabled: documentVisible && shouldPrepare,
-    staleTime: 30_000,
-    refetchInterval: q => preparationInterval(q.state.data?.status) || (q.state.status === 'error' ? 30_000 : 60_000),
+    staleTime: isOffHours ? Infinity : 30_000,
+    gcTime: 6 * 60 * 60_000,
+    refetchOnWindowFocus: !isOffHours,
+    refetchInterval: q => preparationInterval(q.state.data?.status) || (q.state.status === 'error' ? 30_000 : (isOffHours ? false : 60_000)),
     retry: false,
   })
   const preparedAsOf = preparation.data?.status === 'ready' ? preparation.data.as_of : null
@@ -706,7 +743,9 @@ export function Screener() {
   const refreshStatus = useQuery({
     queryKey: ['minute-refresh-status'],
     queryFn: api.minuteRefreshStatus,
-    refetchInterval: 15000,
+    staleTime: isOffHours ? 10 * 60_000 : 15_000,
+    refetchOnWindowFocus: !isOffHours,
+    refetchInterval: isOffHours ? false : 15_000,
   })
   const fullMinuteHealthy = !!refreshStatus.data?.healthy
   const hasMinuteBatch = !!caps.data?.capabilities?.['kline.minute.batch']
@@ -822,11 +861,16 @@ export function Screener() {
     if (!asOf || strategyPresets.length === 0 || runAllMinute.isPending || minutePoolIds.length === 0) return
     const runKey = `${minutePoolIds.join(',')}|${assetType}`
     if (minuteRunDateRef.current === runKey) return
+    // 非交易时段若缓存摘要已覆盖分钟策略且已有数据，直接复用避免重复计算
+    if (isOffHours && summaryQuery.isSuccess && minutePoolIds.every(id => summaryQuery.data?.results[id]?.as_of === asOf)) {
+      minuteRunDateRef.current = runKey
+      return
+    }
     // 受系统开关控制 (与日线一致); 关闭时卡片保留「待计算」点击引导
     if (!screenerAutoRun) return
     minuteRunDateRef.current = runKey
     minuteMutate(minutePoolIds)
-  }, [documentVisible, asOf, strategyPresets.length, minutePoolIds, screenerAutoRun, assetType, tfFilter, runAll.isPending, runAllMinute.isPending, minuteMutate])
+  }, [documentVisible, asOf, strategyPresets.length, minutePoolIds, screenerAutoRun, assetType, tfFilter, runAll.isPending, runAllMinute.isPending, minuteMutate, isOffHours, summaryQuery.isSuccess, summaryQuery.data])
 
   // 执行周期由策略自身声明决定: 日线走盘后缓存/单跑, 分钟走本地分钟K分区实时跑
   const run = useMutation({
@@ -1258,7 +1302,7 @@ export function Screener() {
               )}
             </div>
           )}
-          {poolGroupTabs && (
+          {poolGroupTabs ? (
             <div className="mb-2 flex flex-wrap items-center gap-1 border-b border-border/60 pb-2" role="tablist" aria-label="策略分组">
               <button type="button" role="tab" aria-selected={activePoolTab === 'all'} onClick={() => changePoolGroupTab('all')}
                 className={cn('rounded-btn px-2.5 py-1 text-[11px] transition-colors', activePoolTab === 'all' ? 'bg-accent/10 font-medium text-accent' : 'text-secondary hover:bg-elevated hover:text-foreground')}>
@@ -1270,6 +1314,51 @@ export function Screener() {
                   {tab.name}<span className="ml-1 tabular-nums text-muted">{tab.ids.length}</span>
                 </button>
               ))}
+              <div className="relative ml-auto w-full sm:w-56">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={strategySearch}
+                  onChange={e => setStrategySearch(e.target.value)}
+                  placeholder="搜索策略（名称/标签/描述）..."
+                  aria-label="搜索策略"
+                  className="h-7 w-full rounded-btn border border-border bg-base pl-7 pr-7 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
+                {strategySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStrategySearch('')}
+                    aria-label="清除策略搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted hover:bg-elevated hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : displayPool.length > 0 && (
+            <div className="mb-2 flex items-center justify-end">
+              <div className="relative w-full sm:w-56">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={strategySearch}
+                  onChange={e => setStrategySearch(e.target.value)}
+                  placeholder="搜索策略（名称/标签/描述）..."
+                  aria-label="搜索策略"
+                  className="h-7 w-full rounded-btn border border-border bg-base pl-7 pr-7 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
+                {strategySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStrategySearch('')}
+                    aria-label="清除策略搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted hover:bg-elevated hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {regimeTabs && (
@@ -1287,7 +1376,34 @@ export function Screener() {
               <span className="ml-auto text-[10px] text-muted hidden sm:inline">同标签按 2021-01~2026-12 收益率降序</span>
             </div>
           )}
-          <div className={cardWrapCls(cardSize)}>{renderPoolCards(filteredPoolIds)}</div>
+          {trimmedStrategySearch && searchedPoolIds.length === 0 && displayPool.length > 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-btn border border-dashed border-border py-4 text-center">
+              <span className="text-xs text-muted">未找到匹配「{strategySearch.trim()}」的策略</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStrategySearch('')}
+                  className="rounded-btn border border-border px-2.5 py-1 text-[11px] text-secondary hover:bg-elevated hover:text-foreground"
+                >
+                  清除搜索
+                </button>
+                {(activePoolTab !== 'all' || activeRegimeFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      changePoolGroupTab('all')
+                      setRegimeFilter('all')
+                    }}
+                    className="rounded-btn border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] text-accent hover:bg-accent/15"
+                  >
+                    在全部策略中查找
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className={cardWrapCls(cardSize)}>{renderPoolCards(searchedPoolIds)}</div>
+          )}
         </section>
         )}
 
@@ -1566,6 +1682,8 @@ export function Screener() {
           if (settingsStrategyId) {
             setStrategyLimits(prev => ({ ...prev, [settingsStrategyId]: limit }))
             // 按策略自身周期重跑: 日线用当前 asOf, 分钟实时单跑交后端取最新分区
+            qc.invalidateQueries({ queryKey: ['screener-strategies'] })
+            qc.invalidateQueries({ queryKey: ['screener-cached'] })
             const tf = strategyMap.get(settingsStrategyId)?.timeframes?.includes('1m') ? '1m' as const : '1d' as const
             run.mutate({ id: settingsStrategyId, date: tf === '1m' ? '' : asOf, timeframe: tf })
           }
@@ -1596,6 +1714,7 @@ export function Screener() {
             delete rules[settingsStrategyId]; storage.strategyRules.set(rules)
             setStrategyLimits(prev => { const next = {...prev}; delete next[settingsStrategyId]; return next })
             qc.invalidateQueries({ queryKey: ['screener-strategies'] })
+            qc.invalidateQueries({ queryKey: ['screener-cached'] })
           }
         }}
       />

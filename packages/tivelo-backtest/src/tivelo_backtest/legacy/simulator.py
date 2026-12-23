@@ -122,6 +122,9 @@ class MatcherConfig:
     minute_fill: bool = False
     # 回测资产类型: 分钟K按资产类型分开存储, 精确成交据此路由分钟分区 (不凭代码格式猜测)。
     asset_type: str = "stock"
+    # 单日评估模式 (如「当天」快捷区间): 允许在最后一个交易日按 open_t+1 建仓
+    # (使用前一交易日产生的信号), 并在期末按当日收盘价结算浮盈亏。默认 False 不影响普通多日回测。
+    allow_last_bar_open_entry: bool = False
 
     def __post_init__(self) -> None:
         # 解析最终口径: 优先 entry_fill/exit_fill, 否则回退到 matching (向后兼容)。
@@ -1793,7 +1796,10 @@ class LegacySimulator:
                 if reason:
                     _try_sell(time_id, asset_id, reason, signal_date, sold_today)
 
-            if time_id < time_count - 1 and max_positions > 0:
+            can_enter_today = (time_id < time_count - 1) or (
+                config.allow_last_bar_open_entry and config.entry_fill == "open_t+1"
+            )
+            if can_enter_today and max_positions > 0:
                 candidates: list[tuple[int, float]] = []
                 for asset_id in np.flatnonzero(matrix.entry[time_id]):
                     asset = int(asset_id)
@@ -1977,10 +1983,11 @@ class LegacySimulator:
         # n_trades/win_rate 与权益口径不再分裂)。先取 pending 计数再清仓。
         pending_exit_count = sum(1 for pos in positions.values() if pos.get("pending_exit_reason"))
         trades_before_settlement = len(trades)
+        terminal_prices = matrix.close if config.allow_last_bar_open_entry else exit_prices
         for asset_id in list(positions):
             last_time = None
             for t in range(time_count - 1, -1, -1):
-                if _valid_price(exit_prices[t, asset_id]):
+                if _valid_price(terminal_prices[t, asset_id]):
                     last_time = t
                     break
             if last_time is None:
@@ -1991,6 +1998,9 @@ class LegacySimulator:
                 str(positions[asset_id].get("pending_exit_reason") or "end"),
                 matrix.timestamp_labels[last_time][:10],
                 set(),
+                override=float(terminal_prices[last_time, asset_id])
+                if config.allow_last_bar_open_entry
+                else None,
             )
 
         if len(trades) > trades_before_settlement:
@@ -2646,7 +2656,9 @@ class LegacySimulator:
             # 当天新建仓不会被风控误杀 (_process_risk_exits 跳过 entry_date == d_str 的仓位)。
             _process_risk_exits(d_str, row_by_symbol, sold_today)
             _process_scheduled_exits(d_idx, d_str, row_by_symbol, sold_today)
-            if d_idx < len(all_dates) - 1:
+            if (d_idx < len(all_dates) - 1) or (
+                config.allow_last_bar_open_entry and config.entry_fill == "open_t+1"
+            ):
                 _process_entries(d_str, idxs, sold_today)
 
             for sym, pos in positions.items():
@@ -2688,10 +2700,11 @@ class LegacySimulator:
         # 先取 pending 计数再清仓。
         pending_exit_count = sum(1 for p in positions.values() if p.get("pending_exit_reason"))
         trades_before_settlement = len(trades)
+        terminal_prices = close_prices if config.allow_last_bar_open_entry else exit_prices
         for sym in list(positions):
             last_idx = None
             for i in range(n - 1, -1, -1):
-                if str(panel_symbols[i]) == sym and _valid_price(exit_prices[i]):
+                if str(panel_symbols[i]) == sym and _valid_price(terminal_prices[i]):
                     last_idx = i
                     break
             if last_idx is None:
@@ -2702,6 +2715,9 @@ class LegacySimulator:
                 str(positions[sym].get("pending_exit_reason") or "end"),
                 self._date_str(panel_dates[last_idx]),
                 set(),
+                override=float(terminal_prices[last_idx])
+                if config.allow_last_bar_open_entry
+                else None,
             )
 
         if len(trades) > trades_before_settlement:

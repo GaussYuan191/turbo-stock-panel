@@ -31,6 +31,7 @@ import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { Modal } from '@/components/Modal'
 import { StrategyExecutionPanel } from './StrategyExecutionPanel'
 import { executionApi, executionListKey } from './executionClient'
+import { SortableTable } from '@/components/SortableTable'
 
 const ORDER_TYPE_LABEL: Record<string, string> = {
   market: '即时',
@@ -812,7 +813,7 @@ function CandidateCompareCard({ paper }: { paper: PaperCompareStats }) {
       </div>
       {sel ? (
         <div className="table-scroll mt-2">
-          <table className="w-full text-[11px]">
+          <SortableTable className="w-full text-[11px]">
             <thead>
               <tr className="text-muted">
                 <th className="py-0.5 text-left font-normal">指标</th>
@@ -829,7 +830,7 @@ function CandidateCompareCard({ paper }: { paper: PaperCompareStats }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </SortableTable>
         </div>
       ) : (
         <div className="mt-2 text-[11px] leading-relaxed text-muted">
@@ -1657,7 +1658,7 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                 </span>
               </div>
               <div className="mt-2 table-scroll">
-                <table className="w-full min-w-[1100px] text-xs">
+                <SortableTable className="w-full min-w-[1100px] text-xs">
                   <thead>
                     <tr className="border-b border-border text-left text-[10px] text-muted">
                       <th className="py-1.5 pr-1 font-medium">#</th>
@@ -1781,7 +1782,7 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                       )
                     })}
                   </tbody>
-                </table>
+                </SortableTable>
               </div>
             </div>
           </div>
@@ -2283,7 +2284,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                 <div className="py-8 text-center text-xs text-muted">暂无持仓 — 右侧下单或等自动跟单触发</div>
               ) : (
                 <div className="table-scroll mt-2">
-                  <table className="w-full text-xs">
+                  <SortableTable className="w-full text-xs">
                     <thead className="sticky top-0 bg-surface">
                       <tr className="text-left text-[10px] text-muted">
                         <th className="py-1.5 font-normal">代码</th>
@@ -2315,7 +2316,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableTable>
                 </div>
               )}
             </div>
@@ -2439,7 +2440,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                   {rounds.length === 0 ? (
                     <div className="py-6 text-center text-xs text-muted">暂无完整回合 — FIFO 配对买卖后在此展示每笔回合的盈亏明细</div>
                   ) : (
-                    <table className="w-full text-xs">
+                    <SortableTable className="w-full text-xs">
                       <thead>
                         <tr className="text-left text-[10px] text-muted">
                           <th className="py-1.5 font-normal">标的</th>
@@ -2471,7 +2472,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                           </tr>
                         ))}
                       </tbody>
-                    </table>
+                    </SortableTable>
                   )}
                 </div>
               )}

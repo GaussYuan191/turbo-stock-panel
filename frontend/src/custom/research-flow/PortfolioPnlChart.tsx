@@ -5,6 +5,7 @@ import type { PortfolioPnlHistory, PortfolioPnlPoint } from '@/lib/api'
 import { fmtPct, priceColorClass } from '@/lib/format'
 import { useChartTheme } from '@/lib/theme'
 import { portfolioAmount } from './portfolioValuation'
+import { SortableTable } from '@/components/SortableTable'
 
 export const ACCOUNT_COLOR_MAP: Record<string, { hex: string; dot: string; badge: string }> = {
   blue: { hex: '#3b82f6', dot: 'bg-blue-500', badge: 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-400' },
@@ -300,7 +301,7 @@ export function PortfolioPnlChart({
       )}
       {dates.length > 0 && view === 'table' && (
         <div key="pnl-table" className="max-h-72 overflow-auto rounded border border-border/70 table-scroll">
-          <table className="w-full min-w-[680px] text-left text-xs">
+          <SortableTable className="w-full min-w-[680px] text-left text-xs">
             <thead className="sticky top-0 border-b border-border bg-elevated text-secondary">
               <tr>
                 <th className="px-3 py-2 font-medium">交易日</th>
@@ -367,7 +368,7 @@ export function PortfolioPnlChart({
                 )
               })}
             </tbody>
-          </table>
+          </SortableTable>
         </div>
       )}
 

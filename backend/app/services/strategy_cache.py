@@ -140,6 +140,53 @@ def _rows_to_symbol_map(rows: list[dict]) -> dict[str, dict]:
     return result
 
 
+def filter_fresh_results(
+    cached: dict | None,
+    current_fingerprints: dict[str, str],
+    mtimes_ms: dict[str, int] | None = None,
+) -> dict | None:
+    """Return a shallow copy excluding strategies whose file/override changed.
+
+    Never mutates the shared in-memory cache dict returned by ``read_cache``.
+    """
+    if cached is None or not current_fingerprints:
+        return cached
+    results = cached.get("results")
+    if not isinstance(results, dict) or not results:
+        return cached
+    recorded_fps = cached.get("strategy_fingerprints")
+    recorded_map = recorded_fps if isinstance(recorded_fps, dict) else {}
+    updated_at_ms = int(cached.get("updated_at") or 0)
+
+    stale_ids: list[str] = []
+    for sid in results:
+        cur_fp = current_fingerprints.get(sid)
+        if not cur_fp:
+            continue
+        rec_fp = recorded_map.get(sid)
+        if rec_fp is not None:
+            if rec_fp != cur_fp:
+                stale_ids.append(sid)
+        elif mtimes_ms and updated_at_ms > 0 and mtimes_ms.get(sid, 0) > updated_at_ms:
+            stale_ids.append(sid)
+
+    if not stale_ids:
+        return cached
+
+    stale_set = set(stale_ids)
+    filtered = dict(cached)
+    filtered["results"] = {k: v for k, v in results.items() if k not in stale_set}
+    if isinstance(cached.get("today_ever_rows"), dict):
+        filtered["today_ever_rows"] = {
+            k: v for k, v in cached["today_ever_rows"].items() if k not in stale_set
+        }
+    if isinstance(cached.get("today_ever_matched"), dict):
+        filtered["today_ever_matched"] = {
+            k: v for k, v in cached["today_ever_matched"].items() if k not in stale_set
+        }
+    return filtered
+
+
 def write_cache(
     data_dir: Path,
     as_of: str,
@@ -147,6 +194,7 @@ def write_cache(
     *,
     validate: Callable[[], None] | None = None,
     strict: bool = False,
+    strategy_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """将策略结果写入缓存文件，同时更新今日曾命中集合。
 
@@ -160,7 +208,14 @@ def write_cache(
     with _file_lock:
         if validate is not None:
             validate()
-        _write_cache_locked(path, data_dir, as_of, results, strict=strict)
+        _write_cache_locked(
+            path,
+            data_dir,
+            as_of,
+            results,
+            strict=strict,
+            strategy_fingerprints=strategy_fingerprints,
+        )
 
 
 def _write_cache_locked(
@@ -170,17 +225,25 @@ def _write_cache_locked(
     results: dict[str, Any],
     *,
     strict: bool = False,
+    strategy_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """持 _file_lock 后的实际写入逻辑 (read-merge-write + 原子替换)。"""
     # 读取旧缓存 (已持锁, 走不重入的 _read_cache_unlocked)
     old = _read_cache_unlocked(data_dir)
     old_as_of = old.get("as_of") if old else None
     old_ever_rows: dict[str, dict[str, dict]] = old.get("today_ever_rows", {}) if old else {}
+    old_fps: dict[str, str] = (
+        old.get("strategy_fingerprints", {})
+        if old and isinstance(old.get("strategy_fingerprints"), dict)
+        else {}
+    )
 
     if old_as_of == as_of:
         merged_results = {**(old.get("results") or {}), **results}
+        merged_fps = {**old_fps, **(strategy_fingerprints or {})}
     else:
         merged_results = results
+        merged_fps = dict(strategy_fingerprints or {})
 
     # 当前命中的行数据 → symbol 映射
     current_row_maps: dict[str, dict[str, dict]] = {}
@@ -214,6 +277,7 @@ def _write_cache_locked(
         "results": merged_results,
         "today_ever_matched": today_ever_matched,
         "today_ever_rows": today_ever_rows,
+        "strategy_fingerprints": merged_fps,
         "enriched_mtime": enriched_mtime,
         "updated_at": int(time.time() * 1000),
     }

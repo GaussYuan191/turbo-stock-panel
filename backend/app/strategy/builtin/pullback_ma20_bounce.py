@@ -67,7 +67,7 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = ["signal_ma_golden_5_20"]
+ENTRY_SIGNALS = ["signal_pullback_ma20_bounce"]
 EXIT_SIGNALS = ["signal_ma20_breakdown", "signal_ma_dead_5_20"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
@@ -107,7 +107,7 @@ class PullbackMA20BounceMatrixStrategy:
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(ma20_breakdown, 0, np.where(ma_dead, 1, -1)).astype(np.int16),
-            entry_signal_ids=("signal_ma_golden_5_20",),
+            entry_signal_ids=("signal_pullback_ma20_bounce",),
             exit_signal_ids=("signal_ma20_breakdown", "signal_ma_dead_5_20"),
         )
 

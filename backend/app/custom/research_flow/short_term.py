@@ -183,10 +183,16 @@ def sector_direction(repo, scope: str, day: date) -> dict:
             pl.col("change").mean().alias("change"),
             pl.col("symbol").first().alias("leader"),
         )
-        return groups.with_columns(
+        rows = groups.with_columns(
             pl.when(pl.col("amount_covered") > 0).then(pl.col("direction")).alias("direction"),
             pl.when(pl.col("amount_covered") > 0).then(pl.col("turnover")).alias("turnover"),
         ).sort("direction", descending=True, nulls_last=True).rename({scope: "name"}).to_dicts()
+        leaders = sorted({row["leader"] for row in rows if row.get("leader")})
+        leader_names = repo.get_name_map(leaders) if leaders else {}
+        for row in rows:
+            sym = row.get("leader")
+            row["leader_name"] = leader_names.get(sym) if sym else None
+        return rows
 
     items = _WORK.run((repo.store.data_dir, "sector", scope, day), load, ttl_s=30)
     return {"date": day.isoformat(), "scope": scope, "items": items}

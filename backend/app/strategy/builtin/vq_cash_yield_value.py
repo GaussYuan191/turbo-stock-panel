@@ -58,7 +58,7 @@ class VQCashYieldValueStrategy:
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         cy = safe_feature(market, "cash_yield_ttm")
-        eligible = base_universe_mask(market) & np.isfinite(cy)
+        eligible = base_universe_mask(market) & np.isfinite(cy) & (cy > 0.0)
         score = equal_weight_rank_score(eligible, [(cy, 1)])
         return build_rotation_signal_matrix(
             market,

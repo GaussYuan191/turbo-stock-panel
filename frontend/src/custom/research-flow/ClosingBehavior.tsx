@@ -9,6 +9,7 @@ import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
 import { QK } from '@/lib/queryKeys'
 import { useChartTheme } from '@/lib/theme'
 import { actionClass, ResearchChart, SessionTools, tableClass } from './SessionTools'
+import { SortableTable } from '@/components/SortableTable'
 
 const tiers: Record<ResearchClosingTier, string> = {
   active: '主动候选', confirm: '等待确认', retreat: '撤退预警', insufficient: '证据不足',
@@ -138,7 +139,7 @@ export default function ClosingBehavior() {
         {selected && <div className="grid min-h-[28rem] flex-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(320px,2fr)] xl:items-stretch">
           <div className="relative flex min-h-[26rem] flex-col overflow-hidden rounded-card border border-border bg-surface xl:min-h-0">
             <div className="table-scroll min-h-0 flex-1 !max-h-none xl:absolute xl:inset-0">
-            <table className={`${tableClass} min-w-[580px]`}>
+            <SortableTable className={`${tableClass} min-w-[580px]`}>
               <thead><tr>{['证券', '研判', '评分', '尾盘涨跌', '末笔分钟', '分钟数'].map(label => <th key={label}>{label}</th>)}</tr></thead>
               <tbody>{visible.map(item => <tr key={item.symbol} className={item.symbol === selected.symbol ? 'bg-accent/10' : ''}>
                 <td><button type="button" className="text-accent hover:underline" aria-pressed={item.symbol === selected.symbol}
@@ -148,7 +149,7 @@ export default function ClosingBehavior() {
                 <td className={`font-mono ${priceColorClass(item.tail_return)}`}>{fmtPct(item.tail_return)}</td>
                 <td>{item.at ?? '—'}</td><td>{item.minutes}</td>
               </tr>)}</tbody>
-            </table>
+            </SortableTable>
             </div>
           </div>
           <ClosingEvidence item={selected} closed={data.mode === 'closed'} />

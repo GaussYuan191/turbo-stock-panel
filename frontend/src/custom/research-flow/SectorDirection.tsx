@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
+import { SortableTable } from '@/components/SortableTable'
 import { openStockPreview } from '@/extensions/stockPreview'
 import { api } from '@/lib/api'
 import { fmtPct, fmtVolume, priceColorClass } from '@/lib/format'
@@ -58,22 +59,31 @@ export default function SectorDirection() {
         ) :
           <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
             <div className="table-scroll min-h-0 flex-1 !max-h-none">
-            <table className={`${tableClass} min-w-[680px]`}>
+            <SortableTable className={`${tableClass} min-w-[720px]`}>
               <thead><tr>
                 <th>板块</th><th className="text-right">等权涨跌幅</th><th className="text-right">上涨 / 日线覆盖</th>
                 <th className="text-right">成交方向强度（元）</th><th className="text-right">成交额（元）</th>
                 <th className="text-right">成交额覆盖</th><th>领涨股</th>
               </tr></thead>
               <tbody>{rows.map(item => <tr key={item.name}>
-                <td className="font-medium text-foreground">{item.name}</td>
-                <td className={`text-right font-mono tabular-nums ${priceColorClass(item.change)}`}>{fmtPct(item.change)}</td>
-                <td className="text-right font-mono tabular-nums text-secondary">{item.up}/{item.covered}</td>
-                <td className={`text-right font-mono tabular-nums ${priceColorClass(item.direction)}`}>{fmtVolume(item.direction)}</td>
-                <td className="text-right font-mono tabular-nums text-foreground">{fmtVolume(item.turnover)}</td>
-                <td className="text-right font-mono tabular-nums text-secondary">{item.amount_covered}/{item.covered}</td>
-                <td><button type="button" className="text-accent hover:underline" onClick={() => openStockPreview({ symbol: item.leader })}>{item.leader}</button></td>
+                <td className="font-medium text-foreground whitespace-nowrap">{item.name}</td>
+                <td data-sort-value={item.change ?? ''} className={`text-right font-mono tabular-nums whitespace-nowrap ${priceColorClass(item.change)}`}>{fmtPct(item.change)}</td>
+                <td data-sort-value={item.covered > 0 ? item.up / item.covered : ''} className="text-right font-mono tabular-nums whitespace-nowrap text-secondary">{item.up}/{item.covered}</td>
+                <td data-sort-value={item.direction ?? ''} className={`text-right font-mono tabular-nums whitespace-nowrap ${priceColorClass(item.direction)}`}>{fmtVolume(item.direction)}</td>
+                <td data-sort-value={item.turnover ?? ''} className="text-right font-mono tabular-nums whitespace-nowrap text-foreground">{fmtVolume(item.turnover)}</td>
+                <td data-sort-value={item.covered > 0 ? item.amount_covered / item.covered : ''} className="text-right font-mono tabular-nums whitespace-nowrap text-secondary">{item.amount_covered}/{item.covered}</td>
+                <td className="whitespace-nowrap">
+                  <button
+                    type="button"
+                    className="group text-left"
+                    onClick={() => openStockPreview({ symbol: item.leader, name: item.leader_name ?? undefined })}
+                  >
+                    <div className="font-medium text-accent group-hover:underline">{item.leader_name || item.leader}</div>
+                    <div className="font-mono text-[11px] text-muted">{item.leader}</div>
+                  </button>
+                </td>
               </tr>)}</tbody>
-            </table>
+            </SortableTable>
             </div>
           </div>}
       </>}

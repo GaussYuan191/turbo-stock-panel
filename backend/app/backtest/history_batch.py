@@ -318,12 +318,49 @@ def _summarize_period(items: list[dict[str, Any]], period_key: Literal["day", "w
     }
 
 
-def _build_summary(items: list[dict[str, Any]], skipped_minute: int) -> tuple[str | None, dict[str, Any]]:
+def _prev_weekday(d: date) -> date:
+    cur = d - timedelta(days=1)
+    while cur.weekday() >= 5:
+        cur -= timedelta(days=1)
+    return cur
+
+
+def _resolve_single_day_window(service: Any, end_date: date, asset_type: str) -> tuple[date, date]:
+    """Resolve (signal_day, target_day) for single-day evaluation."""
+    store = getattr(getattr(getattr(service, "engine", None), "repo", None), "store", None)
+    data_dir = getattr(store, "data_dir", None)
+    if data_dir is not None:
+        subdir = "kline_daily_enriched" if asset_type == "stock" else "etf_daily_enriched"
+        base = data_dir / subdir
+        if base.exists():
+            dates: list[date] = []
+            try:
+                for child in base.iterdir():
+                    if child.is_dir() and child.name.startswith("date="):
+                        d = _parse_date(child.name[5:])
+                        if d is not None and d <= end_date:
+                            dates.append(d)
+            except OSError:
+                dates = []
+            dates.sort()
+            if len(dates) >= 2:
+                return dates[-2], dates[-1]
+    return _prev_weekday(end_date), end_date
+
+
+def _build_summary(
+    items: list[dict[str, Any]],
+    skipped_minute: int,
+    *,
+    single_day: bool = False,
+    signal_date: str | None = None,
+    target_date: str | None = None,
+) -> tuple[str | None, dict[str, Any]]:
     as_of_counts = Counter(
         item["as_of"] for item in items if item.get("status") == "ok" and item.get("as_of")
     )
-    as_of = None
-    if as_of_counts:
+    as_of = target_date if single_day and target_date else None
+    if as_of is None and as_of_counts:
         # Prefer the most common latest date; tie-break by newest ISO date.
         as_of = max(as_of_counts.items(), key=lambda pair: (pair[1], pair[0]))[0]
     succeeded = sum(1 for item in items if item.get("status") == "ok")
@@ -334,6 +371,9 @@ def _build_summary(items: list[dict[str, Any]], skipped_minute: int) -> tuple[st
         "failed": failed,
         "skipped_minute": skipped_minute,
         "as_of": as_of,
+        "single_day": single_day,
+        "signal_date": signal_date,
+        "target_date": target_date,
         "day": _summarize_period(items, "day"),
         "week": _summarize_period(items, "week"),
         "month": _summarize_period(items, "month"),
@@ -401,9 +441,23 @@ def run_history_batch(
         include_strategy_info=True,
     )
 
+    single_day_mode = config.start == config.end
+    signal_day: date | None = None
+    target_day: date | None = None
+    if single_day_mode:
+        signal_day, target_day = _resolve_single_day_window(service, config.end, config.asset_type)
+    signal_date_str = signal_day.isoformat() if signal_day is not None else None
+    target_date_str = target_day.isoformat() if target_day is not None else None
+
     for idx, (sid, strat, meta) in enumerate(targets):
         if cancel_event is not None and cancel_event.is_set():
-            as_of, summary = _build_summary(items, skipped_minute)
+            as_of, summary = _build_summary(
+                items,
+                skipped_minute,
+                single_day=single_day_mode,
+                signal_date=signal_date_str,
+                target_date=target_date_str,
+            )
             return _sanitize_json({
                 "run_id": run_id,
                 "config": _config_to_dict(config),
@@ -429,13 +483,13 @@ def run_history_batch(
         scfg = StrategyBacktestConfig(
             strategy_id=sid,
             symbols=config.symbols if config.symbols else None,
-            start=config.start,
-            end=config.end,
+            start=signal_day if single_day_mode and signal_day is not None else config.start,
+            end=target_day if single_day_mode and target_day is not None else config.end,
             params=None,
             overrides=None,
             matching=config.matching,
             entry_fill=config.entry_fill,
-            exit_fill=config.exit_fill,
+            exit_fill="close_t" if single_day_mode else config.exit_fill,
             fees_pct=config.fees_pct,
             commission_pct=config.commission_pct,
             stamp_tax_pct=config.stamp_tax_pct,
@@ -449,13 +503,20 @@ def run_history_batch(
             asset_type=config.asset_type,
             regime_filter=config.regime_filter,
             price_basis=config.price_basis,
+            allow_last_bar_open_entry=single_day_mode,
         )
 
         item_t0 = time.perf_counter()
         try:
             res = service.run(scfg, cancel_event=cancel_event, result_policy=result_policy)
             if res.error == "cancelled":
-                as_of, summary = _build_summary(items, skipped_minute)
+                as_of, summary = _build_summary(
+                    items,
+                    skipped_minute,
+                    single_day=single_day_mode,
+                    signal_date=signal_date_str,
+                    target_date=target_date_str,
+                )
                 return _sanitize_json({
                     "run_id": run_id,
                     "config": _config_to_dict(config),
@@ -465,7 +526,38 @@ def run_history_batch(
                     "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
                     "error": "cancelled",
                 })
-            if res.error:
+            if single_day_mode and res.error == "在指定区间内未产生买入信号":
+                item = {
+                    "strategy_id": sid,
+                    "strategy_name": name,
+                    "description": str(meta.get("description") or ""),
+                    "source": str(getattr(strat, "source", meta.get("source") or "")),
+                    "group": meta.get("group") or meta.get("category") or None,
+                    "regime_label": meta.get("regime_label") or None,
+                    "status": "ok",
+                    "error": None,
+                    "as_of": target_date_str,
+                    "period_returns": {"as_of": target_date_str, "day": None, "week": None, "month": None},
+                    "stats": {
+                        "total_return": None,
+                        "annual_return": None,
+                        "max_drawdown": None,
+                        "sharpe": None,
+                        "win_rate": None,
+                        "profit_loss_ratio": None,
+                        "total_trades": 0,
+                        "final_equity": _finite(config.initial_capital),
+                        "benchmark_return": None,
+                        "excess_return": None,
+                        "trading_days": 0,
+                    },
+                    "stock_count": 0,
+                    "holding_count": 0,
+                    "stocks": [],
+                    "trades": [],
+                    "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
+                }
+            elif res.error:
                 item = {
                     "strategy_id": sid,
                     "strategy_name": name,
@@ -565,7 +657,13 @@ def run_history_batch(
         if (idx + 1) % 8 == 0:
             gc.collect()
 
-    as_of, summary = _build_summary(items, skipped_minute)
+    as_of, summary = _build_summary(
+        items,
+        skipped_minute,
+        single_day=single_day_mode,
+        signal_date=signal_date_str,
+        target_date=target_date_str,
+    )
     return _sanitize_json({
         "run_id": run_id,
         "config": _config_to_dict(config),

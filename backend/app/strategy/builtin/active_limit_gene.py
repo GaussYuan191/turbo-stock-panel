@@ -91,15 +91,20 @@ class ActiveLimitGeneMatrixStrategy:
         return 70
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
+        ma20 = matrix_feature(market, "ma20")
+        chg = matrix_feature(market, "change_pct")
         entry = matrix_feature(market, "limit_up_count_60d") >= int(params.get("min_limit_count", 3))
-        # 当日未涨停 (休整日而非情绪顶点) 且量能收敛
-        entry &= matrix_feature(market, "change_pct") < float(params.get("max_change_pct", 7.0)) / 100.0
+        # 当日未涨停 (休整日而非情绪顶点)、未破位急跌、站上MA20且量能收敛
+        entry &= (chg >= -0.03) & (chg < float(params.get("max_change_pct", 7.0)) / 100.0)
+        entry &= market.close > ma20
         entry &= matrix_feature(market, "vol_ratio_5d") <= float(params.get("vol_ratio_max", 1.2))
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.40))
 
-        # 出场: 股性冷却 (60日涨停计数回落到阈值下)
-        exit_ = matrix_feature(market, "limit_up_count_60d") < int(params.get("min_limit_count", 3)) - 1
+        # 出场: 股性冷却或有效跌破 MA20
+        exit_ = (
+            matrix_feature(market, "limit_up_count_60d") < int(params.get("min_limit_count", 3)) - 1
+        ) | (market.close < ma20 * 0.96)
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

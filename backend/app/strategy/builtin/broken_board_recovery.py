@@ -71,16 +71,16 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = ["signal_limit_up"]
-EXIT_SIGNALS = ["signal_ma20_breakdown"]
-STOP_LOSS = -0.08
+ENTRY_SIGNALS = ["signal_broken_board_recovery"]
+EXIT_SIGNALS = ["signal_ma5_breakdown"]
+STOP_LOSS = -0.06
 TAKE_PROFIT = 0.22
-MAX_HOLD_DAYS = 10
+MAX_HOLD_DAYS = 5
 
 
 class BrokenBoardRecoveryMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"open", "close", "volume", "raw_close"})
+        return frozenset({"open", "high", "low", "close", "volume", "raw_close"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -88,10 +88,16 @@ class BrokenBoardRecoveryMatrixStrategy:
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         locked = market.limit_up_locked.astype(bool)
-        # 真实断板反包: 前2~3日曾涨停, 昨日断板休整(未封板), 今日阳线反包且未封死涨停(可买入)
+        # 真实断板反包: 前2~3日曾涨停, 昨日断板休整(未封板), 今日阳线反包昨日实体上沿且未封死涨停(可买入)
         prior_limit = shift(locked, 2).astype(bool) | shift(locked, 3).astype(bool)
         prev_broken = ~shift(locked, 1).astype(bool)
-        entry = (market.close > market.open) & (~locked)
+        prev_body_top = np.fmax(shift(market.open, 1), shift(market.close, 1))
+        entry = (
+            (market.close > market.open)
+            & (~locked)
+            & (market.close > prev_body_top)
+            & (matrix_feature(market, "close_position") >= 0.5)
+        )
         if params.get("require_limit_up", True):
             entry &= prior_limit & prev_broken
         if params.get("use_volume_filter", True):
@@ -104,16 +110,16 @@ class BrokenBoardRecoveryMatrixStrategy:
             )
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.50))
-        ma20 = matrix_feature(market, "ma20")
-        exit_ = market.close < ma20 * 0.96
+        ma5 = matrix_feature(market, "ma5")
+        exit_ = market.close < ma5 * 0.98
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
-            entry_signal_ids=("signal_limit_up",),
-            exit_signal_ids=("signal_ma20_breakdown",),
+            entry_signal_ids=("signal_broken_board_recovery",),
+            exit_signal_ids=("signal_ma5_breakdown",),
         )
 
 

@@ -1553,6 +1553,7 @@ class HistoryBatchRequest(BaseModel):
     asset_type: str = "stock"
     regime_filter: dict | None = None
     price_basis: Literal["qfq", "hfq"] = "qfq"
+    force: bool = False
 
 
 def _make_history_batch_job_key(
@@ -1609,12 +1610,44 @@ def _make_history_batch_job_key(
     return "hb_" + hashlib.md5(raw.encode()).hexdigest()[:12]
 
 
+@router.get("/history-batch/caches")
+def history_batch_caches(days: int = Query(default=7, ge=0, le=30)):
+    """列出今日及近 N 天（默认 7 天）的历史回测批量缓存记录。"""
+    from app.backtest.history_batch_cache import CACHE_RETENTION_DAYS, list_recent_caches
+
+    return {
+        "today": cn_today().isoformat(),
+        "retention_days": CACHE_RETENTION_DAYS,
+        "items": _json_safe(list_recent_caches(settings.data_dir, days=days)),
+    }
+
+
+@router.get("/history-batch/caches/{cache_key}")
+def history_batch_cache_load(cache_key: str):
+    """读取指定的历史回测缓存快照。"""
+    from app.backtest.history_batch_cache import load_cache_by_key
+
+    loaded = load_cache_by_key(settings.data_dir, cache_key)
+    if loaded is None:
+        raise HTTPException(status_code=404, detail="缓存记录不存在或已过期")
+    return _stamp_daily_data(_json_safe(loaded), None)
+
+
 @router.post("/history-batch/run")
 def history_batch_run(req: HistoryBatchRequest, request: Request):
-    """同步运行全部（或指定）日线策略的批量历史回测。"""
+    """同步运行全部（或指定）日线策略的批量历史回测（默认命中今日缓存）。"""
     from app.backtest.history_batch import HistoryBatchConfig
+    from app.backtest.history_batch_cache import (
+        history_batch_config_hash,
+        read_cache,
+        write_cache,
+    )
     from app.backtest.worker import make_worker_task, run_worker_task
     from app.services.heavy_job_limiter import shared_heavy_job_limiter
+    from app.services.strategy_fingerprint import (
+        daily_data_signature,
+        global_strategy_fingerprint,
+    )
 
     end = req.end or cn_today()
     start = _resolve_start(req, end, 90)
@@ -1641,12 +1674,47 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
         regime_filter=req.regime_filter,
         price_basis=req.price_basis,
     )
+    cache_date = cn_today().isoformat()
+    cfg_hash = history_batch_config_hash(cfg)
+    strat_fp = global_strategy_fingerprint(
+        getattr(request.app.state, "strategy_engine", None),
+        settings.data_dir,
+    )
+    data_sig = daily_data_signature(settings.data_dir, cfg.asset_type)
+    if not req.force:
+        cached = read_cache(
+            settings.data_dir,
+            cache_date=cache_date,
+            config_hash=cfg_hash,
+            strategy_fingerprint=strat_fp,
+            data_signature=data_sig,
+        )
+        if cached is not None:
+            return _stamp_daily_data(_json_safe(cached), None)
+
     task = make_worker_task("history_batch", settings.data_dir, cfg)
     admit_request(request, COOKIE_NAME)
     with shared_heavy_job_limiter.slot("normal"):
         workload.record("backtest.history_batch", "executed")
         result = run_worker_task(task)
-        return _stamp_daily_data(_json_safe(result), None)
+    if isinstance(result, dict) and not result.get("error"):
+        safe_res = _json_safe(result)
+        cache_key, cached_at = write_cache(
+            settings.data_dir,
+            cache_date=cache_date,
+            config_hash=cfg_hash,
+            strategy_fingerprint=strat_fp,
+            data_signature=data_sig,
+            result=safe_res,
+        )
+        safe_res.update({
+            "cached": False,
+            "cache_key": cache_key,
+            "cache_date": cache_date,
+            "cached_at": cached_at,
+        })
+        return _stamp_daily_data(safe_res, None)
+    return _stamp_daily_data(_json_safe(result), None)
 
 
 @router.get("/history-batch/stream")
@@ -1675,9 +1743,18 @@ async def history_batch_stream(
     force: bool = False,
     request_id: Annotated[str | None, Query(pattern=r"^[a-zA-Z0-9_-]{1,80}$")] = None,
 ):
-    """SSE 流式批量历史回测: 每完成一个策略实时推送 progress(含 item)。"""
+    """SSE 流式批量历史回测: 默认命中今日缓存秒返, 未命中每完成一个策略实时推送 progress(含 item)。"""
     from app.backtest.history_batch import HistoryBatchConfig
+    from app.backtest.history_batch_cache import (
+        history_batch_config_hash,
+        read_cache,
+        write_cache,
+    )
     from app.backtest.worker import make_worker_task, run_worker_task
+    from app.services.strategy_fingerprint import (
+        daily_data_signature,
+        global_strategy_fingerprint,
+    )
 
     try:
         end_date = date.fromisoformat(end) if end else cn_today()
@@ -1698,6 +1775,61 @@ async def history_batch_stream(
     if settings.backtest_range_guard:
         if (end_date - start_date).days + 1 > BACKTEST_MAX_SERVER_DAYS:
             guard_violated = True
+
+    cfg = HistoryBatchConfig(
+        strategy_ids=[s.strip() for s in strategy_ids.split(",") if s.strip()] if strategy_ids else None,
+        symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
+        start=start_date,
+        end=end_date,
+        matching=matching,
+        entry_fill=entry_fill,
+        exit_fill=exit_fill,
+        fees_pct=fees_pct,
+        commission_pct=commission_pct,
+        stamp_tax_pct=stamp_tax_pct,
+        slippage_bps=slippage_bps,
+        max_positions=int(max_positions),
+        max_exposure_pct=float(max_exposure_pct),
+        initial_capital=float(initial_capital),
+        position_sizing=position_sizing,
+        mode=mode,
+        holding_days=int(holding_days),
+        asset_type=asset_type,
+        regime_filter=parsed_regime,
+        price_basis=price_basis,
+    )
+    cache_date = cn_today().isoformat()
+    cfg_hash = history_batch_config_hash(cfg)
+    strat_fp = global_strategy_fingerprint(
+        getattr(request.app.state, "strategy_engine", None),
+        settings.data_dir,
+    )
+    data_sig = daily_data_signature(settings.data_dir, cfg.asset_type)
+
+    if not force and not guard_violated:
+        cached = read_cache(
+            settings.data_dir,
+            cache_date=cache_date,
+            config_hash=cfg_hash,
+            strategy_fingerprint=strat_fp,
+            data_signature=data_sig,
+        )
+        if cached is not None:
+            payload = _stamp_daily_data(_json_safe(cached), None)
+            total = len(payload.get("items") or [])
+
+            async def _cached_events():
+                prog = {
+                    "phase": "running",
+                    "stage": f"已命中今日缓存 ({cache_date})，秒加载",
+                    "done": total,
+                    "total": total,
+                    "percent": 100.0,
+                }
+                yield f"event: progress\ndata: {json.dumps(prog, ensure_ascii=False)}\n\n"
+                yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+            return StreamingResponse(_cached_events(), media_type="text/event-stream")
 
     job_key = _make_history_batch_job_key(
         strategy_ids=strategy_ids,
@@ -1738,28 +1870,6 @@ async def history_batch_stream(
             return
 
         if _claim_job_start(job):
-            cfg = HistoryBatchConfig(
-                strategy_ids=[s.strip() for s in strategy_ids.split(",") if s.strip()] if strategy_ids else None,
-                symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
-                start=start_date,
-                end=end_date,
-                matching=matching,
-                entry_fill=entry_fill,
-                exit_fill=exit_fill,
-                fees_pct=fees_pct,
-                commission_pct=commission_pct,
-                stamp_tax_pct=stamp_tax_pct,
-                slippage_bps=slippage_bps,
-                max_positions=int(max_positions),
-                max_exposure_pct=float(max_exposure_pct),
-                initial_capital=float(initial_capital),
-                position_sizing=position_sizing,
-                mode=mode,
-                holding_days=int(holding_days),
-                asset_type=asset_type,
-                regime_filter=parsed_regime,
-                price_basis=price_basis,
-            )
 
             def _run_batch():
                 from app.services.heavy_job_limiter import (
@@ -1776,6 +1886,23 @@ async def history_batch_stream(
                             lambda d: job.progress.append(d),
                             job.cancel_event,
                         )
+                    if isinstance(result, dict) and not result.get("error"):
+                        safe_res = _json_safe(result)
+                        cache_key, cached_at = write_cache(
+                            settings.data_dir,
+                            cache_date=cache_date,
+                            config_hash=cfg_hash,
+                            strategy_fingerprint=strat_fp,
+                            data_signature=data_sig,
+                            result=safe_res,
+                        )
+                        safe_res.update({
+                            "cached": False,
+                            "cache_key": cache_key,
+                            "cache_date": cache_date,
+                            "cached_at": cached_at,
+                        })
+                        result = safe_res
                     _finish_job(job, result=result)
                 except HeavyJobCancelledError:
                     _finish_job(job, error="历史回测已取消")

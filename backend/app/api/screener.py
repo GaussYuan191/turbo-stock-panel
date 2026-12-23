@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.db_safe import quote_ident
 from app.market_time import cn_today
-from app.services import screener_work, strategy_cache, strategy_pool, strategy_run_queue
+from app.services import screener_work, strategy_cache, strategy_fingerprint, strategy_pool, strategy_run_queue
 from app.services.screener import ScreenerService
 from app.services.shared_work import WorkBusyError
 from app.strategy import config as strategy_config
@@ -460,7 +460,15 @@ def _cached_with_live_quotes(request: Request) -> dict:
     return payload
 
 
-def _update_cache_strategy(data_dir, as_of: str, strategy_id: str, safe_data: dict, *, validate=None) -> None:
+def _update_cache_strategy(
+    data_dir,
+    as_of: str,
+    strategy_id: str,
+    safe_data: dict,
+    *,
+    validate=None,
+    strategy_fp: str | None = None,
+) -> None:
     """单跑后更新缓存中该策略的结果，保持缓存与最新计算一致。"""
     from app.services import strategy_cache
     cached = strategy_cache.read_cache(data_dir)
@@ -479,9 +487,16 @@ def _update_cache_strategy(data_dir, as_of: str, strategy_id: str, safe_data: di
             results[strategy_id]["warnings"] = safe_data["warnings"]
         # write_cache already merges by strategy under its lock; do not replay other
         # strategies read before a concurrent writer published a newer result.
+        fps = {strategy_id: strategy_fp} if strategy_fp else None
         try:
-            strategy_cache.write_cache(data_dir, as_of, {strategy_id: results[strategy_id]},
-                                       validate=validate, strict=validate is not None)
+            strategy_cache.write_cache(
+                data_dir,
+                as_of,
+                {strategy_id: results[strategy_id]},
+                validate=validate,
+                strict=validate is not None,
+                strategy_fingerprints=fps,
+            )
         except OSError as exc:
             raise WorkBusyError("策略结果暂时无法保存，请稍后重试") from exc
 
@@ -622,18 +637,29 @@ def run_preset(req: PresetRequest, request: Request):
         if warnings:
             safe_data["warnings"] = warnings
         screener_work.assert_current(repo, engine, req.asset_type, identity)
-        _update_cache_strategy(data_dir, str(as_of), req.strategy_id, safe_data,
-                               validate=lambda: screener_work.assert_current(repo, engine, req.asset_type, identity))
+        _update_cache_strategy(
+            data_dir,
+            str(as_of),
+            req.strategy_id,
+            safe_data,
+            validate=lambda: screener_work.assert_current(repo, engine, req.asset_type, identity),
+            strategy_fp=strategy_fingerprint.strategy_file_fingerprints(engine, data_dir).get(req.strategy_id),
+        )
 
     return _result_with_ext(safe_data, ext_values)
 
 
 def _cached_with_realtime(request: Request) -> dict:
-    """读取盘后缓存，并用监控引擎的实时结果覆盖同策略。"""
+    """读取盘后缓存，按策略指纹剔除已变更策略，并用监控引擎的实时结果覆盖同策略。"""
     data_dir = request.app.state.repo.store.data_dir
     from app.services.daily_health import assert_usable
     assert_usable(data_dir)
     cached = strategy_cache.read_cache(data_dir)
+    if cached is not None:
+        engine = getattr(request.app.state, "strategy_engine", None)
+        if engine is not None:
+            fps, mtimes = strategy_fingerprint.strategy_file_fingerprints_with_mtimes(engine, data_dir)
+            cached = strategy_cache.filter_fresh_results(cached, fps, mtimes)
     if cached is None:
         cached = {"as_of": None, "results": {}, "updated_at": None}
 
@@ -743,6 +769,10 @@ def get_cached_summary(request: Request, task_id: str | None = None):
         "results": summary,
         "today_ever_counts": ever_counts,
         "updated_at": cached.get("updated_at"),
+        "strategy_fingerprint": strategy_fingerprint.global_strategy_fingerprint(
+            getattr(request.app.state, "strategy_engine", None),
+            request.app.state.repo.store.data_dir,
+        ),
         "minute_pending": minute_pending,
         **({"task": task} if task_id else {}),
     }
@@ -947,10 +977,12 @@ def _run_all_progressive(
             # 分钟结果不落盘 (strategy_cache 为日线语义), 改经 handle 快照合入 summary
             if timeframe == "1d":
                 try:
+                    cur_fps = strategy_fingerprint.strategy_file_fingerprints(engine, data_dir)
                     strategy_cache.write_cache(
                         data_dir, str(as_of), {sid: payload},
                         validate=lambda: screener_work.assert_current(repo, engine, asset_type, identity),
                         strict=True,
+                        strategy_fingerprints={sid: cur_fps[sid]} if sid in cur_fps else None,
                     )
                 except WorkBusyError:
                     raise
@@ -963,10 +995,12 @@ def _run_all_progressive(
         # 收尾: 与旧版口径一致的整体重写 + 耗时落盘供下次排序 (分钟不落盘)
         if all_results and timeframe == "1d":
             screener_work.assert_current(repo, engine, asset_type, identity)
+            cur_fps = strategy_fingerprint.strategy_file_fingerprints(engine, data_dir)
             with contextlib.suppress(Exception):
                 strategy_cache.write_cache(
                     data_dir, str(as_of), all_results,
                     validate=lambda: screener_work.assert_current(repo, engine, asset_type, identity),
+                    strategy_fingerprints={k: cur_fps[k] for k in all_results if k in cur_fps},
                 )
         strategy_run_queue.record_run_timings(data_dir, elapsed_map)
 
@@ -1144,10 +1178,16 @@ def run_all(request: Request, body: Optional[dict] = None):
 
     # 写入策略缓存 (供页面秒加载); 分钟周期结果不落盘 (日线语义缓存)
     if results and timeframe == "1d":
+        cur_fps = strategy_fingerprint.strategy_file_fingerprints(engine, data_dir)
         try:
-            strategy_cache.write_cache(data_dir, str(as_of), results,
-                                       validate=lambda: screener_work.assert_current(repo, engine, asset_type, identity),
-                                       strict=True)
+            strategy_cache.write_cache(
+                data_dir,
+                str(as_of),
+                results,
+                validate=lambda: screener_work.assert_current(repo, engine, asset_type, identity),
+                strict=True,
+                strategy_fingerprints={k: cur_fps[k] for k in results if k in cur_fps},
+            )
         except WorkBusyError:
             raise
         except Exception as exc:  # Legacy full-detail callers still receive computed rows.

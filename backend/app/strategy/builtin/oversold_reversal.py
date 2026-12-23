@@ -14,9 +14,6 @@ from app.backtest.matrix import (
     make_signal_matrix,
     matrix_feature,
 )
-from app.backtest.matrix import (
-    valid_shift as shift,
-)
 
 META = {
     "id": "oversold_reversal",
@@ -76,8 +73,8 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = []
-EXIT_SIGNALS = []
+ENTRY_SIGNALS = ["signal_oversold_reversal"]
+EXIT_SIGNALS = ["signal_oversold_exit"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
 MAX_HOLD_DAYS = 20
@@ -85,7 +82,7 @@ MAX_HOLD_DAYS = 20
 
 class OversoldReversalMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"close"})
+        return frozenset({"low", "close"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -105,13 +102,15 @@ class OversoldReversalMatrixStrategy:
             entry &= market.close > ma5
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.50))
-        exit_ = rsi > 65.0
+        exit_ = (rsi > 65.0) | (market.close < ma5 * 0.97)
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
+            entry_signal_ids=("signal_oversold_reversal",),
+            exit_signal_ids=("signal_oversold_exit",),
         )
 
 

@@ -6,12 +6,13 @@ import type { DashboardWidgetContext } from '@/extensions/types'
 import { useChartTheme } from '@/lib/theme'
 import { type DatedValue, type IndexReading, useMarketReport } from './data'
 import { Change, changeColor, Empty, Metric, num, Section, Widget, yuan } from './shared'
+import { SortableTable } from '@/components/SortableTable'
 
 const WINDOWS = [1, 5, 20, 60, 250] as const
 
 function TrendTable({ rows }: { rows: IndexReading[] }) {
   return <div className="table-scroll">
-    <table className="w-full whitespace-nowrap text-right text-xs">
+    <SortableTable className="w-full whitespace-nowrap text-right text-xs">
       <thead className="text-muted">
         <tr>{['指数', '收盘', '当日', '5 日', '20 日', '60 日', '250 日', '年初至今', '距 250 日高点', '20 / 60 / 250 日线']
           .map((label, index) => <th key={label} className={`px-2 py-1.5 font-medium ${index === 0 ? 'text-left' : ''}`}>{label}</th>)}</tr>
@@ -31,7 +32,7 @@ function TrendTable({ rows }: { rows: IndexReading[] }) {
           </td>
         </tr>)}
       </tbody>
-    </table>
+    </SortableTable>
   </div>
 }
 

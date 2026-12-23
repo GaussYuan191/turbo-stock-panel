@@ -59,10 +59,17 @@ class VQLowLeverageStrategy:
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         debt = safe_feature(market, "debt_ratio_latest")
-        eligible = base_universe_mask(market) & np.isfinite(debt) & (debt >= 0.0)
+        pb = safe_feature(market, "pb_latest")
+        eligible = (
+            base_universe_mask(market)
+            & np.isfinite(debt)
+            & (debt >= 0.0)
+            & np.isfinite(pb)
+            & (pb > 0.0)
+        )
         score = equal_weight_rank_score(
             eligible,
-            [(debt, -1), (safe_feature(market, "vol_60d"), -1), (safe_feature(market, "pb_latest"), -1)],
+            [(debt, -1), (safe_feature(market, "vol_60d"), -1), (pb, -1)],
         )
         return build_rotation_signal_matrix(
             market,

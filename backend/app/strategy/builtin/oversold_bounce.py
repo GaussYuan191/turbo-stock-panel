@@ -71,8 +71,8 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = []
-EXIT_SIGNALS = []
+ENTRY_SIGNALS = ["signal_oversold_bounce"]
+EXIT_SIGNALS = ["signal_oversold_exit"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
 MAX_HOLD_DAYS = 20
@@ -80,7 +80,7 @@ MAX_HOLD_DAYS = 20
 
 class OversoldBounceMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"open", "close", "volume"})
+        return frozenset({"open", "low", "close", "volume"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -100,13 +100,20 @@ class OversoldBounceMatrixStrategy:
             )
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
-        exit_ = rsi > 65.0
+        prior_low_3d = np.fmin(
+            shift(market.low, 1),
+            np.fmin(shift(market.low, 2), shift(market.low, 3)),
+        )
+        ma5_lose = (market.close < ma5 * 0.97) & (shift(market.close, 1) >= shift(ma5, 1) * 0.97)
+        exit_ = (rsi > 65.0) | ma5_lose | (market.close < prior_low_3d)
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
+            entry_signal_ids=("signal_oversold_bounce",),
+            exit_signal_ids=("signal_oversold_exit",),
         )
 
 

@@ -78,8 +78,8 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = []
-EXIT_SIGNALS = ["signal_ma20_breakdown"]
+ENTRY_SIGNALS = ["signal_strong_open"]
+EXIT_SIGNALS = ["signal_ma10_breakdown"]
 STOP_LOSS = -0.08
 TAKE_PROFIT = 0.20
 MAX_HOLD_DAYS = 10
@@ -109,15 +109,16 @@ class StrongOpenMatrixStrategy:
             )
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.50))
-        ma20 = matrix_feature(market, "ma20")
-        exit_ = market.close < ma20 * 0.96
+        ma10 = matrix_feature(market, "ma10")
+        exit_ = market.close < ma10 * 0.97
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
-            exit_signal_ids=("signal_ma20_breakdown",),
+            entry_signal_ids=("signal_strong_open",),
+            exit_signal_ids=("signal_ma10_breakdown",),
         )
 
 

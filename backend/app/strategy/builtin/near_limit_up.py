@@ -14,9 +14,6 @@ from app.backtest.matrix import (
     make_signal_matrix,
     matrix_feature,
 )
-from app.backtest.matrix import (
-    valid_shift as shift,
-)
 
 META = {
     "id": "near_limit_up",
@@ -75,11 +72,11 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = []
-EXIT_SIGNALS = ["signal_ma20_breakdown"]
-STOP_LOSS = -0.10
+ENTRY_SIGNALS = ["signal_near_limit_up"]
+EXIT_SIGNALS = ["signal_ma5_breakdown"]
+STOP_LOSS = -0.07
 TAKE_PROFIT = 0.25
-MAX_HOLD_DAYS = 10
+MAX_HOLD_DAYS = 8
 
 
 class NearLimitUpMatrixStrategy:
@@ -92,8 +89,12 @@ class NearLimitUpMatrixStrategy:
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         change = matrix_feature(market, "change_pct")
-        # 排除不可买一字板
-        entry = ~((market.open == market.high) & (market.high == market.low))
+        # 排除涨停封板与一字板, 且要求收阳
+        entry = (
+            (~market.limit_up_locked.astype(bool))
+            & (~((market.open == market.high) & (market.high == market.low)))
+            & (market.close > market.open)
+        )
         if params.get("use_change_filter", True):
             entry &= change > float(params.get("min_change", 7.0)) / 100.0
         if params.get("use_limit_gap_filter", True):
@@ -104,15 +105,16 @@ class NearLimitUpMatrixStrategy:
             )
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.75))
-        ma20 = matrix_feature(market, "ma20")
-        exit_ = market.close < ma20 * 0.96
+        ma5 = matrix_feature(market, "ma5")
+        exit_ = market.close < ma5 * 0.98
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
-            exit_signal_ids=("signal_ma20_breakdown",),
+            entry_signal_ids=("signal_near_limit_up",),
+            exit_signal_ids=("signal_ma5_breakdown",),
         )
 
 

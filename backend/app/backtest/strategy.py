@@ -686,6 +686,7 @@ class StrategyBacktestConfig:
     entry_filters: EntryFilters | None = None
     filter_data_version: str | None = None
     price_basis: BacktestPriceBasis = "qfq"
+    allow_last_bar_open_entry: bool = False
     snapshot: DailySnapshotRef | None = None
 
     def __post_init__(self) -> None:
@@ -1818,6 +1819,7 @@ class StrategyBacktestService:
             position_policy_params=position_policy_params,
             minute_fill=config.minute_fill,
             asset_type=config.asset_type,
+            allow_last_bar_open_entry=config.allow_last_bar_open_entry,
         )
         t_signal = time.perf_counter()
         selection_stats: dict[str, int | bool]

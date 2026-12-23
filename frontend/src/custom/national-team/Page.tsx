@@ -10,6 +10,7 @@ import { cnToday, klineDateRange } from '@/lib/kline'
 import { QK } from '@/lib/queryKeys'
 import { etfMetrics, useNationalTeamReport, type EtfDay } from './data'
 import { TrendsChart } from './TrendsChart'
+import { SortableTable } from '@/components/SortableTable'
 
 const ARCHIVE = 'https://github.com/H-Jett/etf-radar#-数据源'
 const EARLIEST = '2016-01-01'
@@ -218,7 +219,7 @@ export function NationalTeam() {
         {holdings.data?.incomplete && <QueryStatus>部分基金的报告档案暂不可用。</QueryStatus>}
         {holdings.data && !disclosed.length && <QueryStatus>所选日期范围内暂无样本 ETF 披露记录。</QueryStatus>}
         {disclosed.length > 0 && <div className="table-scroll">
-          <table className="w-full min-w-[400px] text-left text-sm">
+          <SortableTable className="w-full min-w-[400px] text-left text-sm">
             <thead className="bg-elevated text-xs text-muted">
               <tr>
                 <th scope="col" className="px-4 py-2 font-medium">跟踪指数</th>
@@ -235,7 +236,7 @@ export function NationalTeam() {
                 <td className="px-4 py-2 text-right font-mono tabular-nums">{fixed2.format(row.ratio_pct)}%</td>
               </tr>)}
             </tbody>
-          </table>
+          </SortableTable>
         </div>}
       </section>
       <p className="text-xs leading-relaxed text-muted">

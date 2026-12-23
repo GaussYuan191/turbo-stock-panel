@@ -14,6 +14,7 @@ import { toast } from '@/components/Toast'
 import { Modal } from '@/components/Modal'
 import { QK } from '@/lib/queryKeys'
 import { notifyStrategyLibraryChanged, STRATEGY_LIBRARY_QUERY_KEYS } from '@/lib/strategyLibrary'
+import { SortableTable } from '@/components/SortableTable'
 
 /** 类别选项 — key 与后端 config_backup._CATEGORY_LABELS 一一对应 */
 export const CATEGORY_OPTIONS: { key: string; label: string; desc: string; sensitive?: boolean }[] = [
@@ -373,7 +374,7 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
             </div>
 
             <div className="table-scroll rounded-btn border border-border/60">
-              <table className="w-full text-[11px]">
+              <SortableTable className="w-full text-[11px]">
                 <thead className="bg-elevated">
                   <tr className="text-muted">
                     <th className="w-8 px-2 py-1.5 font-normal" />
@@ -407,7 +408,7 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableTable>
             </div>
 
             {inspect.conflict_files > 0 && (
@@ -461,7 +462,7 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
               导入结果
             </div>
             <div className="table-scroll rounded-btn border border-border/60">
-              <table className="w-full text-[11px]">
+              <SortableTable className="w-full text-[11px]">
                 <thead className="bg-elevated">
                   <tr className="text-muted">
                     <th className="px-2 py-1.5 text-left font-normal">类别</th>
@@ -484,7 +485,7 @@ export function SettingsBackupPanel({ mode = 'all' }: { mode?: 'all' | 'export' 
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </SortableTable>
             </div>
             {applyResult.categories.some((c) => c.failed.length > 0) && (
               <div className="space-y-1">

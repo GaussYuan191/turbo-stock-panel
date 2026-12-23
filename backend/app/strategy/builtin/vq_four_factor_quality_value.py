@@ -75,6 +75,10 @@ class VQFourFactorQualityValueStrategy:
             & (fcap >= float(params.get("min_float_cap_yi", 20.0)))
             & np.isfinite(turn20)
             & (turn20 >= float(params.get("min_turn_20d", 0.5)))
+            & np.isfinite(pb)
+            & (pb > 0.0)
+            & np.isfinite(roe)
+            & (roe > 0.0)
         )
         score = equal_weight_rank_score(
             eligible,

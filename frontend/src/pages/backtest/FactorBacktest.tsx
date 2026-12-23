@@ -16,6 +16,7 @@ import { selectableDefinitions, definitionOptionLabel } from '@/lib/definitionOp
 import { FactorICChart } from './charts/FactorICChart'
 import { FactorGroupNavChart } from './charts/FactorGroupNavChart'
 import { factorResultCandidate } from './researchCandidates'
+import { SortableTable } from '@/components/SortableTable'
 
 const formatDate = (date: Date) => date.toISOString().slice(0, 10)
 const monthsAgo = (months: number) => {
@@ -533,7 +534,7 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
             {/* 分层统计表 */}
             {result.group_stats.length > 0 && (
               <div className="rounded-card border border-border table-scroll">
-                <table className="w-full text-sm">
+                <SortableTable className="w-full text-sm">
                   <thead className="bg-elevated">
                     <tr className="text-left text-secondary">
                       <th className="px-4 py-2.5 font-medium">分组</th>
@@ -577,7 +578,7 @@ export function FactorBacktest({ initialFactorName = 'momentum_20d', autoRun = f
                       </tr>
                     )}
                   </tbody>
-                </table>
+                </SortableTable>
               </div>
             )}
 

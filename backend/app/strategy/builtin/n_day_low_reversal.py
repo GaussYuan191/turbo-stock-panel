@@ -53,7 +53,7 @@ META = {
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_n_day_low"]
-EXIT_SIGNALS = ["signal_ma20_breakdown"]
+EXIT_SIGNALS = ["signal_reversal_fail"]
 STOP_LOSS = -0.06
 TAKE_PROFIT = 0.15
 MAX_HOLD_DAYS = 15
@@ -61,7 +61,7 @@ MAX_HOLD_DAYS = 15
 
 class NDayLowReversalMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"open", "close", "volume"})
+        return frozenset({"open", "high", "low", "close", "volume"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -70,15 +70,23 @@ class NDayLowReversalMatrixStrategy:
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         entry = np.ones(market.shape, dtype=bool)
         if params.get("require_n_day_low", True):
-            entry &= market.close <= matrix_feature(market, "low_60d")
+            entry &= (market.low <= matrix_feature(market, "low_60d")) & (
+                matrix_feature(market, "close_position") >= 0.5
+            )
         if params.get("require_bullish_candle", True):
             entry &= market.close > market.open
         if params.get("use_volume_filter", True):
             entry &= matrix_feature(market, "vol_ratio_5d") >= float(
                 params.get("vol_ratio_min", 1.5)
             )
-        ma20 = matrix_feature(market, "ma20")
-        exit_ = (market.close < ma20) & (shift(market.close, 1) >= shift(ma20, 1))
+        ma5 = matrix_feature(market, "ma5")
+        rsi = matrix_feature(market, "rsi_14")
+        prior_low_3d = np.fmin(
+            shift(market.low, 1),
+            np.fmin(shift(market.low, 2), shift(market.low, 3)),
+        )
+        ma5_lose = (market.close < ma5 * 0.97) & (shift(market.close, 1) >= shift(ma5, 1) * 0.97)
+        exit_ = (market.close < prior_low_3d) | ma5_lose | (rsi > 70.0)
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
@@ -86,7 +94,7 @@ class NDayLowReversalMatrixStrategy:
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
             entry_signal_ids=("signal_n_day_low",),
-            exit_signal_ids=("signal_ma20_breakdown",),
+            exit_signal_ids=("signal_reversal_fail",),
         )
 
 

@@ -262,6 +262,29 @@ export function stopHistoryBacktest(): void {
   }
 }
 
+export function hydrateHistoryBacktestResult(
+  result: HistoryBacktestResult,
+  params?: HistoryBacktestParams | null,
+): void {
+  if (eventSource) {
+    eventSource.close()
+    eventSource = null
+  }
+  const id = ++taskSeq
+  current = {
+    id,
+    isPending: false,
+    progress: null,
+    items: result.items ?? [],
+    result,
+    error: null,
+    reconnecting: false,
+    params: params ?? current?.params ?? null,
+    queryString: '',
+  }
+  emit()
+}
+
 export function useHistoryBacktestTask(): HistoryBacktestTask | null {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
 }

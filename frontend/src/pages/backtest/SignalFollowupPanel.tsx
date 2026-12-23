@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { SignalFollowup } from '@/lib/api'
+import { SortableTable } from '@/components/SortableTable'
 
 const pct = (n?: number | null) => n == null ? '—' : (n * 100).toFixed(2) + '%'
 
@@ -22,7 +23,7 @@ export function SignalFollowupPanel({ report }: { report: SignalFollowup }) {
     </details>}
     {selected && <button type="button" onClick={() => select(undefined)} className="mt-2 inline-flex items-center gap-1 rounded-btn border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/20">已筛选 {selected.label} ×</button>}
     <div className="table-scroll mt-2 max-h-80 overflow-auto rounded-card border border-border/60">
-      <table className="w-full whitespace-nowrap text-right tabular-nums">
+      <SortableTable className="w-full whitespace-nowrap text-right tabular-nums">
         <thead className="sticky top-0 bg-elevated text-secondary"><tr>
           {['信号日与时间','标的','次日缺口','第 1 日','第 3 日','第 5 日','模拟入场 / 状态','净收益'].map(t => <th key={t} className="p-2">{t}</th>)}
         </tr></thead>
@@ -31,7 +32,7 @@ export function SignalFollowupPanel({ report }: { report: SignalFollowup }) {
           {r.periods.map((p, i) => <td key={i} className="px-2">{p.state === '完整' ? [pct(p.gain), pct(p.excess), pct(p.mae)].join(' / ') : p.state}</td>)}
           <td>{r.fill}</td><td>{pct(r.net)}</td>
         </tr>)}</tbody>
-      </table>
+      </SortableTable>
     </div>
   </details>
 }

@@ -52,6 +52,7 @@ import type { EntryFilters, ExtensionEntryCondition, MarketFilterSource } from '
 import { EntryFilterSettings } from './components/EntryFilterSettings'
 import { BacktestEvidencePanel } from './components/BacktestEvidencePanel'
 import { buildDailyNavItems, buildTradeKeyMap, buildTradesNavItems, type TradeNavItem } from './tradeNav'
+import { SortableTable } from '@/components/SortableTable'
 
 const formatDate = (date: Date) => date.toISOString().slice(0, 10)
 const monthsAgo = (months: number) => {
@@ -179,6 +180,7 @@ function FillRuleHint() {
               <div className="font-medium text-foreground mb-1.5">成交时序说明</div>
               <div className="space-y-1">
                 <div><b className="text-foreground">建仓口径</b>和<b className="text-foreground">清仓口径</b>分别控制买卖信号出现后的成交时点。</div>
+                <div><b className="text-foreground">清仓口径的「信号日收盘」</b>指卖出信号触发日收盘卖出<b className="text-foreground">已持仓标的</b>（非买入当日卖出，严格遵守 A 股 T+1）。</div>
                 <div><b className="text-foreground">信号日收盘</b>仅适用于收盘前可确认的信号；收盘后确认的信号应选择<b className="text-foreground">次日开盘</b>。</div>
                 <div><b className="text-foreground">信号触发卖出</b>仅在分钟成交开启且卖出信号支持分钟回放时可用；分钟收盘确认后按下一分钟开盘成交。</div>
                 <div>买卖信号由<b className="text-foreground">策略触发器</b>决定，这里只控制信号出现后的成交时点。</div>
@@ -1229,6 +1231,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const signalNames = useSignalNames()
   const [saved] = useState(() => storage.strategyBacktestLast.get(null))
   const [selectedStrategy, setSelectedStrategy] = useState<string | null>(saved?.selectedStrategy ?? null)
+  const [strategySearch, setStrategySearch] = useState('')
   const [strategyGroup, setStrategyGroup] = useState<StrategyGroup>('all')
   const [libraryGroup, setLibraryGroup] = useState('all')
   const [regimeFilter, setRegimeFilter] = useState<string>('all')
@@ -1432,13 +1435,26 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   [strategyGroup, strategyList, selectedStrategy, effectiveLibraryGroup])
   const regimeTabs = useMemo(() => buildRegimeTabs(baseFilteredStrategyList), [baseFilteredStrategyList])
   const activeRegimeFilter = regimeTabs?.some(tab => tab.key === regimeFilter) ? regimeFilter : 'all'
+  const trimmedStrategySearch = strategySearch.trim().toLowerCase()
   const filteredStrategyList = useMemo(() => {
-    if (activeRegimeFilter === 'all') return baseFilteredStrategyList
-    return baseFilteredStrategyList
-      .filter(st => st.regime_label === activeRegimeFilter)
-      .slice()
-      .sort(compareByValidationReturn)
-  }, [baseFilteredStrategyList, activeRegimeFilter])
+    const byRegime = activeRegimeFilter === 'all'
+      ? baseFilteredStrategyList
+      : baseFilteredStrategyList
+          .filter(st => st.regime_label === activeRegimeFilter)
+          .slice()
+          .sort(compareByValidationReturn)
+    if (!trimmedStrategySearch) return byRegime
+    return byRegime.filter(st => {
+      const haystack = [
+        st.name,
+        st.id,
+        st.description,
+        ...(st.tags ?? []),
+        st.regime_label ?? '',
+      ].join(' ').toLowerCase()
+      return haystack.includes(trimmedStrategySearch)
+    })
+  }, [baseFilteredStrategyList, activeRegimeFilter, trimmedStrategySearch])
   // 校验 localStorage 里保存的上次选中策略是否仍存在(本地开发残留的自定义策略
   // 拉新代码后会失效,导致 strategyGet 一直 404/加载中)。列表就绪后若失效,
   // 连带清除其专属的 params/overrides/result(这些是该策略的运行配置/产物,
@@ -2406,6 +2422,29 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 </select>
               </div>
             )}
+            <div className="border-b border-border/60 p-1">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={strategySearch}
+                  onChange={e => setStrategySearch(e.target.value)}
+                  placeholder="搜索策略名称 / 标签 / ID..."
+                  aria-label="搜索策略"
+                  className="w-full rounded-btn border border-border bg-base py-1 pl-6 pr-6 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                />
+                {strategySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStrategySearch('')}
+                    aria-label="清除策略搜索"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted hover:bg-elevated hover:text-foreground"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </div>
             {regimeTabs && (
               <div className="flex flex-wrap items-center gap-1 border-b border-border/60 bg-base/20 px-1 py-1" role="tablist" aria-label="市场风格筛选">
                 <button
@@ -2442,7 +2481,35 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               <span className="text-xs text-muted px-2 py-1">加载中…</span>
             )}
             {!strategies.isLoading && filteredStrategyList.length === 0 && (
-              <span className="text-xs text-muted px-2 py-1">当前分组暂无策略</span>
+              <div className="flex w-full flex-wrap items-center gap-2 px-2 py-1 text-xs text-muted">
+                <span>
+                  {trimmedStrategySearch
+                    ? `未找到匹配「${strategySearch.trim()}」的策略`
+                    : '当前分组暂无策略'}
+                </span>
+                {trimmedStrategySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStrategySearch('')}
+                    className="text-[11px] text-secondary underline hover:text-foreground"
+                  >
+                    清除
+                  </button>
+                )}
+                {trimmedStrategySearch && (strategyGroup !== 'all' || effectiveLibraryGroup !== 'all' || activeRegimeFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStrategyGroup('all')
+                      setLibraryGroup('all')
+                      setRegimeFilter('all')
+                    }}
+                    className="text-[11px] text-accent underline hover:opacity-80"
+                  >
+                    搜全部
+                  </button>
+                )}
+              </div>
             )}
             {filteredStrategyList.map(st => (
               <button
@@ -2692,8 +2759,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               onChange={e => setExitFill(e.target.value as 'close_t' | 'open_t+1' | 'signal_next_minute')}
               className={INPUT_CLS}
             >
-              <option value="close_t">信号日收盘（推荐）</option>
-              <option value="open_t+1">次日开盘</option>
+              <option value="close_t">卖出信号日收盘（T+1 已持仓尾盘卖）</option>
+              <option value="open_t+1">次日开盘（通用无前视）</option>
               {!dynamicMode && highGranularity && minuteExitTriggerSupported && !isMinuteStrategy && (
                 <option value="signal_next_minute">信号触发卖出 BETA</option>
               )}
@@ -3440,7 +3507,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 {resultTab === 'daily' && (
                   <div>
                     <div className="table-scroll">
-                    <table className="w-full min-w-[960px] text-sm text-foreground">
+                    <SortableTable className="w-full min-w-[960px] text-sm text-foreground">
                       <thead className="bg-elevated">
                         <tr className="text-left text-secondary">
                           <th className="px-3 py-2.5 font-medium w-[8.5rem]">日期</th>
@@ -3490,7 +3557,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                           </tr>
                         ))}
                       </tbody>
-                    </table>
+                    </SortableTable>
                     </div>
                     {dailyTradeRows.length > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-2 text-xs text-muted">
@@ -3525,7 +3592,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 
                 {resultTab === 'trades' && (
                   <div className="table-scroll">
-                    <table className="w-full min-w-[960px] text-sm text-foreground">
+                    <SortableTable className="w-full min-w-[960px] text-sm text-foreground">
                       <thead className="bg-elevated">
                         <tr className="text-left text-secondary">
                           <th className="px-4 py-2.5 font-medium">标的</th>
@@ -3586,7 +3653,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                           </tr>
                         ))}
                       </tbody>
-                    </table>
+                    </SortableTable>
                     {sortedTrades.length > 0 && (
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-2 text-xs text-muted">
                         <span>
@@ -3681,7 +3748,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                     </div>
 
                     <div className="table-scroll">
-                      <table className="w-full text-xs">
+                      <SortableTable className="w-full text-xs">
                         <thead className="bg-elevated">
                           <tr className="text-left text-secondary">
                             {([
@@ -3768,7 +3835,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                             )
                           })}
                         </tbody>
-                      </table>
+                      </SortableTable>
                     </div>
                   </div>
                 )}
@@ -3786,7 +3853,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                       对比盈利单与亏损单入场时的因子取值：胜单均值明显高于败单 → 该因子在本轮交易里贡献了正筛选力；反之在拖后腿。原始因子量纲不同，只看相对差异。
                     </p>
                     <div className="table-scroll">
-                      <table className="w-full text-xs">
+                      <SortableTable className="w-full text-xs">
                         <thead>
                           <tr className="border-b border-border text-[10px] text-muted">
                             <th className="px-2 py-1.5 text-left font-normal">因子</th>
@@ -3817,7 +3884,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                             )
                           })}
                         </tbody>
-                      </table>
+                      </SortableTable>
                     </div>
                   </div>
                 )}
@@ -4143,6 +4210,47 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
                 </ConfigSection>
 
                 {/* matrix/composite 的触发器由策略公式/子策略决定, 不可覆盖 */}
+                {matrixStrategy && (
+                  <ConfigSection
+                    title="内置买卖信号（只读）"
+                    hint="由矩阵策略内置算法生成，不可用触发器覆盖"
+                  >
+                    <div className="grid grid-cols-2 gap-3 text-[11px]">
+                      <div className="space-y-1.5">
+                        <div className="text-muted">入场信号</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {entrySignals.length > 0 ? entrySignals.map(sig => (
+                            <span
+                              key={sig}
+                              title={sig}
+                              className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
+                            >
+                              {cnSignal(sig, signalNames)}
+                            </span>
+                          )) : (
+                            <span className="text-muted">按策略内置规则生成</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="text-muted">出场信号</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {exitSignals.length > 0 ? exitSignals.map(sig => (
+                            <span
+                              key={sig}
+                              title={sig}
+                              className="rounded border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning"
+                            >
+                              {cnSignal(sig, signalNames)}
+                            </span>
+                          )) : (
+                            <span className="text-muted">按风控纪律 / 最长持仓出场</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </ConfigSection>
+                )}
                 {!matrixStrategy && !compositeStrategy && (
                   <>
                     <ConfigSection

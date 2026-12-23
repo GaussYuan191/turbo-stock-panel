@@ -7,6 +7,7 @@ import { api, type ExtDataConfig } from '@/lib/api'
 import { fmtPct, fmtPrice, fmtVolume, priceColorClass } from '@/lib/format'
 import { toNavItems, type NavItem } from '@/lib/listNav'
 import { boardTag } from '@/components/stock-table/primitives'
+import { SortableTable } from '@/components/SortableTable'
 
 export const AUCTION_SCAN_CONFIG_ID = 'ext_auction_scan'
 const AUCTION_SCAN_COLLECTOR_ID = 'auction_scan.market_925'
@@ -374,7 +375,7 @@ export function AuctionScanCard({
               )}
             </div>
             <div className="table-scroll">
-              <table className="w-full border-collapse text-left text-xs tabular-nums">
+              <SortableTable className="w-full border-collapse text-left text-xs tabular-nums">
                 <thead>
                   <tr className="border-b border-border/60 text-[10px] text-muted">
                     <th className="py-1.5 pr-3 font-medium">标的</th>
@@ -420,7 +421,7 @@ export function AuctionScanCard({
                     )
                   })}
                 </tbody>
-              </table>
+              </SortableTable>
             </div>
           </div>
         )}

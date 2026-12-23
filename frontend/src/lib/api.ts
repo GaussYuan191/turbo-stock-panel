@@ -596,6 +596,7 @@ export interface ScreenerStrategy {
   id: string
   name: string
   description: string
+  tags?: string[]
   source?: string
   regime_label?: string | null
   validation_summary?: StrategyValidationSummary | null
@@ -2757,9 +2758,29 @@ export interface HistoryBacktestSummary {
   failed: number
   skipped_minute: number
   as_of: string | null
+  single_day?: boolean
+  signal_date?: string | null
+  target_date?: string | null
   day: HistoryBacktestPeriodSummary
   week: HistoryBacktestPeriodSummary
   month: HistoryBacktestPeriodSummary
+}
+
+export interface HistoryBacktestCacheEntry {
+  cache_key: string
+  cache_date: string
+  cached_at: number | null
+  start: string | null
+  end: string | null
+  as_of: string | null
+  max_positions: number | null
+  asset_type: string | null
+  strategy_count: number
+  succeeded: number
+  day_avg: number | null
+  week_avg: number | null
+  month_avg: number | null
+  config: Record<string, any>
 }
 
 export interface HistoryBacktestResult {
@@ -2770,6 +2791,10 @@ export interface HistoryBacktestResult {
   items: HistoryBacktestStrategyItem[]
   elapsed_ms: number
   error: string | null
+  cached?: boolean
+  cache_key?: string | null
+  cache_date?: string | null
+  cached_at?: number | null
   daily_data_revisions?: DailyDataRevisions
 }
 
@@ -3607,6 +3632,7 @@ export interface ResearchSectorDirection {
   covered: number
   change: number
   leader: string
+  leader_name?: string | null
 }
 
 export interface ResearchBoardContext {
@@ -4945,6 +4971,12 @@ export const api = {
   },
 
   backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),
+  historyBacktestCaches: (days = 7) =>
+    request<{ today: string; retention_days: number; items: HistoryBacktestCacheEntry[] }>(
+      `/api/backtest/history-batch/caches?days=${days}`,
+    ),
+  historyBacktestCacheLoad: (cacheKey: string) =>
+    request<HistoryBacktestResult>(`/api/backtest/history-batch/caches/${encodeURIComponent(cacheKey)}`),
 
   /** 策略/因子候选 (回测报告的持久化摘要, 模拟盘对比用) */
   backtestCandidates: () =>

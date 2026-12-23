@@ -10,6 +10,7 @@ import { QK } from '@/lib/queryKeys'
 import { useChartTheme, useTheme } from '@/lib/theme'
 import { rollingReturn } from './marketMetrics'
 import { inputClass, ResearchChart, SessionTools, tableClass } from './SessionTools'
+import { SortableTable } from '@/components/SortableTable'
 
 function tileColor(change: number | null, isDark: boolean) {
   if (change == null) return isDark ? '#343946' : '#cbd5e1'
@@ -191,14 +192,14 @@ export default function IndustryHeatmap() {
         <div className="grid min-h-[22rem] flex-1 gap-4 xl:grid-cols-2 xl:items-stretch">
           {!!rows.length && <div className="flex min-h-[20rem] flex-col overflow-hidden rounded-card border border-border bg-surface">
             <div className="table-scroll min-h-0 flex-1 !max-h-none">
-            <table className={tableClass}>
+            <SortableTable className={tableClass}>
               <thead><tr><th>行业</th><th className="text-right">涨跌幅</th><th className="text-right">分钟覆盖</th><th>取值</th></tr></thead>
               <tbody>{rows.map(row => <tr key={row.name} className={row.name === industry ? 'bg-accent/10' : undefined}>
                 <td><button type="button" aria-pressed={row.name === industry} className="font-medium text-accent hover:underline" onClick={() => pick(row.name)}>{row.name}</button></td>
                 <td className={`text-right font-mono tabular-nums ${priceColorClass(row.change)}`}>{fmtPct(row.change)}</td>
                 <td className="text-right font-mono tabular-nums text-secondary">{row.minute_members}/{row.members}</td><td className="text-secondary">{row.via}</td>
               </tr>)}</tbody>
-            </table>
+            </SortableTable>
             </div>
           </div>}
           {selected && <div className="flex min-h-[20rem] flex-col overflow-hidden rounded-card border border-border bg-surface">
@@ -214,14 +215,14 @@ export default function IndustryHeatmap() {
               />
             )}
             {!!drill.data?.items.length && <div className="table-scroll min-h-0 flex-1 !max-h-none">
-            <table className={tableClass}>
+            <SortableTable className={tableClass}>
               <thead><tr><th>证券</th><th className="text-right">收盘涨跌幅</th></tr></thead>
               <tbody>{drill.data.items.map(({ symbol, name, change }) => <tr key={symbol}>
                 <td><button type="button" className="text-accent hover:underline" onClick={() => openStockPreview({ symbol, name: name ?? undefined })}>
                   {name || symbol} <span className="font-mono text-[11px] text-muted">{name ? symbol : ''}</span>
                 </button></td><td className={`text-right font-mono tabular-nums ${priceColorClass(change)}`}>{fmtPct(change)}</td>
               </tr>)}</tbody>
-            </table>
+            </SortableTable>
             </div>}
           </div>}
         </div>

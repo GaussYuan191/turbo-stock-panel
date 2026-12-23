@@ -13,7 +13,7 @@ from app.backtest.matrix import MarketDataMatrix, SignalMatrix
 META = {
     "id": "vq_price_turn_divergence",
     "name": "价换背离",
-    "description": "按近 20 日收盘价与日换手率相关系数从低到高月度轮动",
+    "description": "按近20日价换相关系数低、20日均换手低与低流通市值三因子等权月度轮动",
     "tags": ["VibeQuant", "量价信号", "背离"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],

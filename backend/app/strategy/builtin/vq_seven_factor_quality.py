@@ -66,12 +66,15 @@ class VQSevenFactorQualityStrategy:
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         raw_close = raw_close_matrix(market)
         roe = safe_feature(market, "roe_latest")
+        pb = safe_feature(market, "pb_latest")
         eligible = (
             base_universe_mask(market)
             & np.isfinite(raw_close)
             & (raw_close < float(params.get("max_price", 30.0)))
             & np.isfinite(roe)
             & (roe > 0.0)
+            & np.isfinite(pb)
+            & (pb > 0.0)
         )
         terms = [
             (roe, 1),
@@ -82,7 +85,7 @@ class VQSevenFactorQualityStrategy:
             (safe_feature(market, "revenue_yoy_latest"), 1),
             (safe_feature(market, "debt_ratio_latest"), -1),
             (safe_feature(market, "vol_60d"), -1),
-            (safe_feature(market, "pb_latest"), -1),
+            (pb, -1),
         ]
         score = equal_weight_rank_score(eligible, terms)
         return build_rotation_signal_matrix(

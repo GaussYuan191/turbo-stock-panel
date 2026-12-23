@@ -25,6 +25,7 @@ import {
   SweepParamList,
   CombosHint,
 } from './components/paramSweep'
+import { SortableTable } from '@/components/SortableTable'
 
 const TODAY = new Date().toISOString().slice(0, 10)
 const THREE_YEARS_AGO = new Date(Date.now() - 3 * 365 * 864e5).toISOString().slice(0, 10)
@@ -331,7 +332,7 @@ export function StrategyWalkForward() {
 
             {/* 每折表 */}
             <div className="table-scroll">
-              <table className="w-full text-xs">
+              <SortableTable className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-border text-secondary">
                     <th className="px-2 py-1.5 text-left">折</th>
@@ -366,7 +367,7 @@ export function StrategyWalkForward() {
                     )
                   })}
                 </tbody>
-              </table>
+              </SortableTable>
             </div>
 
             {degradation != null && degradation > 0 && (

@@ -9,6 +9,7 @@ from _tech_helpers import (
 )
 
 from app.backtest.matrix import MarketDataMatrix, SignalMatrix, make_signal_matrix, matrix_feature
+from app.backtest.matrix import valid_shift as shift
 
 META = {
     "id": "boll_breakout",
@@ -60,7 +61,7 @@ META = {
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_boll_breakout_upper"]
-EXIT_SIGNALS = ["signal_boll_breakdown_lower"]
+EXIT_SIGNALS = ["signal_ma20_breakdown"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
 MAX_HOLD_DAYS = 20
@@ -76,10 +77,10 @@ class BollBreakoutMatrixStrategy:
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         upper = matrix_feature(market, "boll_upper")
-        lower = matrix_feature(market, "boll_lower")
+        ma20 = matrix_feature(market, "ma20")
         entry = np.ones(market.shape, dtype=bool)
         if params.get("require_boll_breakout", True):
-            entry &= market.close > upper
+            entry &= (market.close > upper) & (shift(market.close, 1) <= shift(upper, 1))
         if params.get("use_volume_filter", True):
             entry &= matrix_feature(market, "vol_ratio_5d") >= float(
                 params.get("vol_ratio_min", 1.5)
@@ -87,7 +88,7 @@ class BollBreakoutMatrixStrategy:
         entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
-        exit_ = market.close < lower
+        exit_ = market.close < ma20 * 0.98
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
@@ -95,7 +96,7 @@ class BollBreakoutMatrixStrategy:
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
             entry_signal_ids=("signal_boll_breakout_upper",),
-            exit_signal_ids=("signal_boll_breakdown_lower",),
+            exit_signal_ids=("signal_ma20_breakdown",),
         )
 
 

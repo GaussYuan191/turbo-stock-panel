@@ -62,16 +62,19 @@ class VQQuarterlyDualGrowthStrategy:
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         qp = safe_feature(market, "q_profit_yoy")
         qs = safe_feature(market, "q_sales_yoy")
+        pb = safe_feature(market, "pb_latest")
         eligible = (
             base_universe_mask(market)
             & np.isfinite(qp)
             & (qp > float(params.get("min_q_profit_yoy", 25.0)))
             & np.isfinite(qs)
             & (qs > float(params.get("min_q_sales_yoy", 25.0)))
+            & np.isfinite(pb)
+            & (pb > 0.0)
         )
         score = equal_weight_rank_score(
             eligible,
-            [(qp, 1), (safe_feature(market, "vol_60d"), -1), (safe_feature(market, "pb_latest"), -1)],
+            [(qp, 1), (safe_feature(market, "vol_60d"), -1), (pb, -1)],
         )
         return build_rotation_signal_matrix(
             market,

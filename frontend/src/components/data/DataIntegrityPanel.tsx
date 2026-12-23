@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { CheckCircle2, Loader2, SearchCheck, Wrench, AlertTriangle } from 'lucide-react'
 import { api, type IntegrityAsset, type PipelineJob } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { SortableTable } from '@/components/SortableTable'
 
 const ASSETS: { id: IntegrityAsset; label: string }[] = [
   { id: 'stock', label: '股票' }, { id: 'etf', label: 'ETF' }, { id: 'index', label: '指数' },
@@ -98,7 +99,7 @@ export function DataIntegrityPanel({ hasCap, isRunning, job, defaultAssets, onSt
           {report.no_data_assets.map(a => ASSETS.find(x => x.id === a)?.label).join('、')}暂无历史日K，可先在数据页同步。
         </p>}
         {!!report.issues.length && <div className="max-h-72 table-scroll">
-          <table className="w-full text-left text-xs">
+          <SortableTable className="w-full text-left text-xs">
             <thead className="sticky top-0 bg-surface text-muted"><tr>
               <th className="px-4 py-2 font-normal">日期 / 资产</th>
               <th className="px-4 py-2 font-normal">检查结果</th>
@@ -115,7 +116,7 @@ export function DataIntegrityPanel({ hasCap, isRunning, job, defaultAssets, onSt
                 </div>}
               </td>
             </tr>)}</tbody>
-          </table>
+          </SortableTable>
           {report.issues.length > limit && <button className="w-full py-2 text-xs text-accent" onClick={() => setLimit(n => n + 50)}>继续显示问题（已显示 {limit} / {report.issues.length}）</button>}
         </div>}
         <div className="space-y-2 border-t border-border px-4 py-3">

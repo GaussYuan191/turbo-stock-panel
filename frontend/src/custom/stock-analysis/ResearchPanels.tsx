@@ -7,6 +7,7 @@ import {
   type Earnings, type EventKind, type EventStudy, type Snapshot,
 } from './research-api'
 import { ResearchJournal } from './ResearchJournal'
+import { SortableTable } from '@/components/SortableTable'
 
 const EventTrend = lazy(() => import('./EventTrend').then(module => ({ default: module.EventTrend })))
 export const BUTTON = 'shrink-0 rounded-btn border border-border bg-elevated px-2.5 py-1.5 text-xs text-foreground hover:border-accent/50 focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50'
@@ -89,7 +90,7 @@ function EarningsPanel({ symbol, enabled }: { symbol: string; enabled: boolean }
         </div>
       </div>
       {readout.history.length > 0 && <div className="table-scroll">
-        <table className="w-full min-w-[650px] text-xs">
+        <SortableTable className="w-full min-w-[650px] text-xs">
           {heads(['报告期', '正式披露', '反应日', '当日涨跌', '实际归母净利与业绩预告'])}
           <tbody>{readout.history.map(row => {
             const duplicate = row.reaction_date && readout.history.some(other => other.period !== row.period && other.reaction_date === row.reaction_date)
@@ -102,7 +103,7 @@ function EarningsPanel({ symbol, enabled }: { symbol: string; enabled: boolean }
               <td>{surprise ? `实际 ${money(surprise.actual)} · 预告 ${money(surprise.low)} 至 ${money(surprise.high)} · ${surprise.position}${surprise.ratio == null ? '' : `（较中点 ${percent(surprise.ratio)}）`}` : '—'}</td>
             </tr>
           })}</tbody>
-        </table>
+        </SortableTable>
       </div>}
       {reaction?.mean_abs != null && <p className="text-xs text-secondary">
         此前 {reaction.prior_n} 个不同反应日的平均绝对涨跌为 {percent(reaction.mean_abs, false)}
@@ -143,7 +144,7 @@ function EventPanel({ symbol, enabled }: { symbol: string; enabled: boolean }) {
       </div>}
       {study.events.length ? <>
         <div className="table-scroll">
-          <table className="w-full min-w-[685px] text-xs">
+          <SortableTable className="w-full min-w-[685px] text-xs">
             {heads([dateColumn, '事件 / 反应日', ...HORIZONS.map(([, label]) => label)])}
             <tbody>{study.events.slice(visiblePage * 12, visiblePage * 12 + 12).map(item => (
               <tr className={rowStyle} key={item.day0}>
@@ -159,7 +160,7 @@ function EventPanel({ symbol, enabled }: { symbol: string; enabled: boolean }) {
                 {HORIZONS.map(([key]) => <td key={key} className={`whitespace-nowrap font-mono ${positiveColor(item.horizons[key])}`}>{percent(item.horizons[key])}</td>)}
               </tr>
             ))}</tbody>
-          </table>
+          </SortableTable>
         </div>
         {pages > 1 && <div className="flex items-center justify-end gap-2 text-xs text-muted">
           <span>{study.events.length} 次 · 第 {visiblePage + 1}/{pages} 页</span>
@@ -167,7 +168,7 @@ function EventPanel({ symbol, enabled }: { symbol: string; enabled: boolean }) {
           <button type="button" className={BUTTON} disabled={visiblePage + 1 >= pages} onClick={() => setPage(visiblePage + 1)}>下一页</button>
         </div>}
         <div className="table-scroll">
-          <table className="w-full min-w-[620px] text-xs">
+          <SortableTable className="w-full min-w-[620px] text-xs">
             {heads(['分组', ...HORIZONS.map(([, label]) => label)])}
             <tbody>{study.summary.map(row => <tr key={row.label} className={rowStyle}>
               <td>{row.label} · {row.n} 次</td>
@@ -179,7 +180,7 @@ function EventPanel({ symbol, enabled }: { symbol: string; enabled: boolean }) {
                 </td>
               })}
             </tr>)}</tbody>
-          </table>
+          </SortableTable>
         </div>
         {study.trend && <Suspense fallback={<p className="text-xs text-muted">正在加载累计路径图…</p>}><EventTrend trend={study.trend} /></Suspense>}
       </> : <p className="text-xs text-muted">{study.gaps.length ? '本次查到的事件缺少可计算区间。' : '公开源暂无该类历史事件。'}</p>}

@@ -15,6 +15,7 @@ import { DateShortcuts } from '@/components/DateShortcuts'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { toNavItems } from '@/lib/listNav'
 import { boardTag } from '@/components/stock-table/primitives'
+import { SortableTable } from '@/components/SortableTable'
 
 const DEFAULT_ACCOUNT = '默认账户'
 const normalizeAcc = (account?: string | null) => (account ?? '').trim() || DEFAULT_ACCOUNT
@@ -197,7 +198,7 @@ export function Lots() {
               )}
               <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm">
               <div className="table-scroll min-h-0 flex-1 !max-h-none">
-                <table className="w-full text-left text-xs">
+                <SortableTable className="w-full text-left text-xs">
                   <thead>
                     <tr className="sticky top-0 border-b border-border bg-elevated text-[10px] uppercase tracking-wide text-muted">
                       <th className="px-4 py-2 font-medium">标的</th>
@@ -281,7 +282,7 @@ export function Lots() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </SortableTable>
               </div>
               </div>
             </div>

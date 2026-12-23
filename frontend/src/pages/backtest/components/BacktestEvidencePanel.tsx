@@ -1,5 +1,6 @@
 import { Download, ScanSearch } from 'lucide-react'
 import type { BacktestEvidence } from '@/lib/api'
+import { SortableTable } from '@/components/SortableTable'
 
 const STATUS_LABELS: Record<BacktestEvidence['lookahead']['status'], string> = {
   passed: '抽样未发现差异', failed: '检测到历史输出变化', partial: '部分检查未完成',
@@ -77,11 +78,11 @@ export function BacktestEvidencePanel({ evidence }: { evidence?: BacktestEvidenc
           )}
           {examples.length > 0 && (
             <div className="table-scroll">
-              <table className="w-full whitespace-nowrap text-left text-xs">
+              <SortableTable className="w-full whitespace-nowrap text-left text-xs">
                 <caption className="pb-2 text-left text-muted">差异示例（最多展示 15 条，完整抽样记录见导出报告）</caption>
                 <thead><tr className="border-b border-border text-muted">{['历史时间 / 标的', '字段', '原值 → 重算值', '检查截点'].map(label => <th key={label} className="px-2 py-2 font-medium">{label}</th>)}</tr></thead>
                 <tbody>{examples.map((row, i) => <tr key={i} className="border-b border-border/50"><td className="px-2 py-2">{row.date}<br />{row.symbol}</td><td className="px-2 py-2">{FIELD_LABELS[row.field] ?? row.field}</td><td className="px-2 py-2 font-mono">{String(row.baseline ?? '空')} → {String(row.recomputed ?? '空')}</td><td className="px-2 py-2">{row.cutoff}<br />{CHECK_LABELS[row.kind] ?? row.kind}</td></tr>)}</tbody>
-              </table>
+              </SortableTable>
             </div>
           )}
           <div className="space-y-1">

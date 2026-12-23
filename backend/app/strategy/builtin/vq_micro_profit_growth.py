@@ -15,14 +15,14 @@ from app.backtest.matrix import MarketDataMatrix, SignalMatrix
 META = {
     "id": "vq_micro_profit_growth",
     "name": "微盘盈利增长双排",
-    "description": "PE_TTM > 0, 按流通市值从低到高与净利同比增速从高到低等权每日轮动",
+    "description": "PE_TTM > 0, 按流通市值从低到高与净利同比增速从高到低等权周度轮动",
     "tags": ["VibeQuant", "质量成长", "微盘", "PIT财务"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=250),
     "params": [
         {"id": "top_n", "label": "持仓数量", "type": "int", "default": 10, "min": 1, "max": 50, "step": 1},
-        {"id": "keep_n", "label": "保留名次阈值", "type": "int", "default": 10, "min": 1, "max": 100, "step": 1},
+        {"id": "keep_n", "label": "保留名次阈值", "type": "int", "default": 20, "min": 1, "max": 100, "step": 1},
     ],
     "scoring": {},
     "order_by": "score",
@@ -71,8 +71,8 @@ class VQMicroProfitGrowthStrategy:
             eligible,
             score,
             top_n=int(params.get("top_n", 10)),
-            keep_n=int(params.get("keep_n", 10)),
-            rebalance_mode="daily",
+            keep_n=int(params.get("keep_n", 20)),
+            rebalance_mode="weekly",
             entry_signal_id="signal_vq20_entry",
             exit_signal_id="signal_vq20_exit",
         )

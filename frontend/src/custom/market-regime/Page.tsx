@@ -29,6 +29,7 @@ import { Modal } from '@/components/Modal'
 import { cn } from '@/lib/cn'
 import { PersistenceTable } from './PersistenceTable'
 import './Regime.css'
+import { SortableTable } from '@/components/SortableTable'
 
 const STATE_ORDER: RegimeState[] = ['strong', 'lean_strong', 'range', 'lean_weak', 'weak']
 
@@ -940,7 +941,7 @@ export function Regime({ phaseDate = '' }: { phaseDate?: string }) {
               border-separate 是 sticky 前提 — Chromium 在 border-collapse:collapse
               (preflight 默认) 下表格元素 sticky 失效; spacing-0 保持视觉不变。 */}
           <div className="regime-table-scroll" role="region" aria-label="阶段与主线历史记录" tabIndex={0}>
-            <table aria-label="阶段与主线" className="w-full min-w-[840px] border-separate border-spacing-0 text-left text-[12px]">
+            <SortableTable aria-label="阶段与主线" className="w-full min-w-[840px] border-separate border-spacing-0 text-left text-[12px]">
               <thead>
                 <tr className="text-[12px] text-muted">
                   <th className="sticky top-0 z-10 border-b border-border bg-surface py-1.5 pr-3 font-medium">阶段</th>
@@ -987,7 +988,7 @@ export function Regime({ phaseDate = '' }: { phaseDate?: string }) {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </SortableTable>
           </div>
         </div>
       )}
@@ -1027,7 +1028,7 @@ export function Regime({ phaseDate = '' }: { phaseDate?: string }) {
         </div>
         <h3 className="mt-4 text-xs font-semibold text-secondary">所选范围 · 榜首天数排名</h3>
         <div className="mt-2 table-scroll">
-          <table className="w-full min-w-[560px] text-left text-[12px]">
+          <SortableTable className="w-full min-w-[560px] text-left text-[12px]">
             <thead>
               <tr className="border-b border-border text-[12px] text-muted">
                 <th className="py-1.5 pr-3 font-medium">#</th>
@@ -1072,7 +1073,7 @@ export function Regime({ phaseDate = '' }: { phaseDate?: string }) {
                 </td></tr>
               )}
             </tbody>
-          </table>
+          </SortableTable>
         </div>
         {mainline.data?.membership_note && <p className="regime-membership-note">{mainline.data.membership_note}</p>}
       </div>

@@ -11,7 +11,7 @@ import { CopyPlanButton, QuickWatchlistButton, buildDipBuyPlan } from './trendAc
 import { SortableHeader, TrendKpiStrip, TrendNavigation, type SortDirection } from './trendWorkbench'
 
 type PresetId = 'all' | 'top' | 'shrink' | 'bull_ma' | 'stabilize' | 'near_ma10' | 'near_ma20' | 'unwatched'
-type DipSortKey = 'setup_score' | 'distance' | 'vol_ratio_5d' | 'stop_buffer_ma30' | 'recent_boards' | 'amount'
+type DipSortKey = 'symbol' | 'setup_score' | 'recent_boards' | 'change' | 'distance' | 'vol_ratio_5d' | 'stop_buffer_ma30' | 'amount'
 
 const PRESETS: { id: PresetId; label: string }[] = [
   { id: 'all', label: '全部' },
@@ -344,24 +344,31 @@ export default function DipBuy() {
             .includes(query)),
     )
 
-    const getVal = (item: ResearchDipCandidate): number => {
-      switch (sortKey) {
-        case 'setup_score':
-          return item.setup_score ?? -1
-        case 'distance':
-          return minMaDistance(item)
-        case 'vol_ratio_5d':
-          return item.vol_ratio_5d ?? 999
-        case 'stop_buffer_ma30':
-          return item.stop_buffer_ma30 ?? 999
-        case 'recent_boards':
-          return item.recent_boards
-        case 'amount':
-          return item.amount ?? -1
-      }
-    }
-
     return [...list].sort((a, b) => {
+      if (sortKey === 'symbol') {
+        const sa = a.name || a.symbol
+        const sb = b.name || b.symbol
+        const cmp = sa.localeCompare(sb, 'zh-CN')
+        return (sortDir === 'asc' ? cmp : -cmp) || a.symbol.localeCompare(b.symbol)
+      }
+      const getVal = (item: ResearchDipCandidate): number => {
+        switch (sortKey) {
+          case 'setup_score':
+            return item.setup_score ?? -1
+          case 'change':
+            return item.change ?? -999
+          case 'distance':
+            return minMaDistance(item)
+          case 'vol_ratio_5d':
+            return item.vol_ratio_5d ?? 999
+          case 'stop_buffer_ma30':
+            return item.stop_buffer_ma30 ?? 999
+          case 'recent_boards':
+            return item.recent_boards
+          case 'amount':
+            return item.amount ?? -1
+        }
+      }
       const av = getVal(a)
       const bv = getVal(b)
       const diff = sortDir === 'asc' ? av - bv : bv - av
@@ -378,7 +385,7 @@ export default function DipBuy() {
       setSortDir(dir => (dir === 'asc' ? 'desc' : 'asc'))
     } else {
       setSortKey(typed)
-      setSortDir(typed === 'distance' || typed === 'vol_ratio_5d' || typed === 'stop_buffer_ma30' ? 'asc' : 'desc')
+      setSortDir(typed === 'symbol' || typed === 'distance' || typed === 'vol_ratio_5d' || typed === 'stop_buffer_ma30' ? 'asc' : 'desc')
     }
   }
 
@@ -527,17 +534,17 @@ export default function DipBuy() {
                   <div className="grid min-h-[28rem] flex-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)] xl:items-stretch">
                     <div className="relative flex min-h-[26rem] flex-col overflow-hidden rounded-card border border-border bg-surface xl:min-h-0">
                       <div className="table-scroll min-h-0 flex-1 !max-h-none xl:absolute xl:inset-0">
-                      <table className={`${tableClass} min-w-[780px]`}>
+                      <table className={`${tableClass} min-w-[880px]`}>
                         <thead>
                           <tr>
-                            <th>证券</th>
+                            <SortableHeader label="证券" sortKey="symbol" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                             <SortableHeader label="质量分" sortKey="setup_score" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                             <SortableHeader label="高标" sortKey="recent_boards" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
-                            <th>收盘 / 涨跌</th>
+                            <SortableHeader label="收盘 / 涨跌" sortKey="change" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                             <SortableHeader label="贴线均线" sortKey="distance" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                             <SortableHeader label="5日量比 / 成交" sortKey="vol_ratio_5d" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                             <SortableHeader label="止损缓冲" sortKey="stop_buffer_ma30" activeKey={sortKey} sortDir={sortDir} onSort={handleSort} />
-                            <th>操作</th>
+                            <th className="whitespace-nowrap">操作</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -552,11 +559,11 @@ export default function DipBuy() {
                                 onClick={() => setSelectedSymbol(item.symbol)}
                                 className={`cursor-pointer transition-colors ${isSelected ? 'bg-elevated/70' : 'hover:bg-elevated/35'}`}
                               >
-                                <td>
-                                  <div className="flex items-center gap-1.5">
+                                <td className="min-w-[172px] whitespace-nowrap">
+                                  <div className="flex items-center gap-1.5 whitespace-nowrap">
                                     <button
                                       type="button"
-                                      className="font-medium text-accent hover:underline"
+                                      className="whitespace-nowrap font-medium text-accent hover:underline"
                                       onClick={event => {
                                         event.stopPropagation()
                                         setSelectedSymbol(item.symbol)
@@ -565,12 +572,12 @@ export default function DipBuy() {
                                       {item.name || item.symbol}
                                     </button>
                                     {isWatched && (
-                                      <span className="rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">自选</span>
+                                      <span className="shrink-0 whitespace-nowrap rounded bg-accent/10 px-1 py-0.5 text-[10px] text-accent">自选</span>
                                     )}
                                   </div>
-                                  <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
-                                    <span className="font-mono">{item.symbol}</span>
-                                    {item.industry && <span>· {item.industry}</span>}
+                                  <div className="mt-0.5 flex items-center gap-1.5 whitespace-nowrap text-xs text-muted">
+                                    <span className="shrink-0 font-mono">{item.symbol}</span>
+                                    {item.industry && <span className="shrink-0 whitespace-nowrap">· {item.industry}</span>}
                                   </div>
                                 </td>
                                 <td>

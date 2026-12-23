@@ -26,6 +26,7 @@ import {
   SweepParamList,
   CombosHint,
 } from './components/paramSweep'
+import { SortableTable } from '@/components/SortableTable'
 
 const TODAY = new Date().toISOString().slice(0, 10)
 const ONE_YEAR_AGO = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10)
@@ -323,7 +324,7 @@ export function StrategyOptimizer() {
 
             {/* ── 排名表 ── */}
             <div className="table-scroll">
-              <table className="w-full text-xs">
+              <SortableTable className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-border text-secondary">
                     <th className="px-2 py-1.5 text-left">#</th>
@@ -345,7 +346,7 @@ export function StrategyOptimizer() {
                     <ResultRow key={r.rank} row={r} k={result.k_segments} />
                   ))}
                 </tbody>
-              </table>
+              </SortableTable>
               {result.results.length > 50 && (
                 <div className="mt-2 text-center text-[11px] text-secondary">
                   仅显示前 50 组 · 共 {result.results.length} 组

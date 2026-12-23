@@ -8,6 +8,7 @@ import { cn } from '@/lib/cn'
 import { fmtPct } from '@/lib/format'
 import { MarkdownRenderer } from '@/components/financials/MarkdownRenderer'
 import { Modal } from '@/components/Modal'
+import { SortableTable } from '@/components/SortableTable'
 
 interface Props {
   onClose: () => void
@@ -365,7 +366,7 @@ export function RpsRotationDialog({ onClose, kind = 'concept' }: Props) {
                 onScroll={handleScroll}
                 className="flex-1 overflow-auto"
               >
-                <table className="min-w-full border-collapse">
+                <SortableTable className="min-w-full border-collapse">
                   {/* 表头: 日期列, 最新在最左 */}
                   <thead className="sticky top-0 z-20 bg-surface">
                     <tr>
@@ -438,7 +439,7 @@ export function RpsRotationDialog({ onClose, kind = 'concept' }: Props) {
                       </tr>
                     )}
                   </tbody>
-                </table>
+                </SortableTable>
               </div>
             )}
           </div>

@@ -9,6 +9,7 @@ import { QK } from '@/lib/queryKeys'
 import { useChartTheme } from '@/lib/theme'
 import { minuteOf, resonance } from './marketMetrics'
 import { actionClass, inputClass, ResearchChart, SessionTools, tableClass } from './SessionTools'
+import { SortableTable } from '@/components/SortableTable'
 
 const benchmarks = [
   { symbol: '000001.SH', name: '上证指数' },
@@ -256,7 +257,7 @@ export default function MarketResonance() {
         </div>}
         {visible.length ? <div className="flex min-h-[22rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
           <div className="table-scroll min-h-0 flex-1 !max-h-none">
-          <table className={`${tableClass} min-w-[840px]`}>
+          <SortableTable className={`${tableClass} min-w-[840px]`}>
             <thead><tr>{['行业', '共同样本', '相关系数', '同向率', '分钟超额', '近 30 分钟相关', '领先 / 滞后', '日线涨幅',
               '上涨 / 日线覆盖', '行业分钟证据'].map((title, idx) => <th key={title} className={idx >= 1 && idx <= 5 || idx === 7 ? 'text-right' : undefined}>{title}</th>)}</tr></thead>
             <tbody>{visible.map(row => <tr key={row.name} className={selected?.name === row.name ? 'bg-accent/10' : ''}>
@@ -269,7 +270,7 @@ export default function MarketResonance() {
               <td className="text-secondary">{useIndices ? (row.prices.size ? `${row.prices.size} 根` : '待补采') :
                 row.minute_members ? `${row.sampled ? '样本 ' : ''}${row.minute_members}/${row.members} 只` : '待补采'}</td>
             </tr>)}</tbody>
-          </table>
+          </SortableTable>
           </div>
         </div> : (
           <DataRecoveryHint

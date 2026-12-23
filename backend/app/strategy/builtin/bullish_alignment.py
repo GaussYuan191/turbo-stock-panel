@@ -64,7 +64,7 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = ["signal_ma_golden_5_20", "signal_ma_golden_20_60"]
+ENTRY_SIGNALS = ["signal_bullish_alignment"]
 EXIT_SIGNALS = ["signal_ma_dead_5_20", "signal_ma20_breakdown"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
@@ -90,6 +90,7 @@ class BullishAlignmentMatrixStrategy:
         if params.get("require_positive_momentum", True):
             entry &= matrix_feature(market, "momentum_20d") > 0
         entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        entry &= market.close <= ma20 * 1.12
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         ma_dead = (ma5 < ma20) & (shift(ma5, 1) >= shift(ma20, 1))
@@ -101,7 +102,7 @@ class BullishAlignmentMatrixStrategy:
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(ma_dead, 0, np.where(ma20_breakdown, 1, -1)).astype(np.int16),
-            entry_signal_ids=("signal_ma_golden_5_20", "signal_ma_golden_20_60"),
+            entry_signal_ids=("signal_bullish_alignment",),
             exit_signal_ids=("signal_ma_dead_5_20", "signal_ma20_breakdown"),
         )
 

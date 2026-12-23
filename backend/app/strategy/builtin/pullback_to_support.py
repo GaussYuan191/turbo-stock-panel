@@ -14,9 +14,6 @@ from app.backtest.matrix import (
     make_signal_matrix,
     matrix_feature,
 )
-from app.backtest.matrix import (
-    valid_shift as shift,
-)
 
 META = {
     "id": "pullback_to_support",
@@ -83,7 +80,7 @@ META = {
 }
 
 EXECUTION_BACKEND = "matrix_native"
-ENTRY_SIGNALS = ["signal_ma_golden_5_20"]
+ENTRY_SIGNALS = ["signal_pullback_to_support"]
 EXIT_SIGNALS = ["signal_ma20_breakdown"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
@@ -123,7 +120,7 @@ class PullbackToSupportMatrixStrategy:
             exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
-            entry_signal_ids=("signal_ma_golden_5_20",),
+            entry_signal_ids=("signal_pullback_to_support",),
             exit_signal_ids=("signal_ma20_breakdown",),
         )
 

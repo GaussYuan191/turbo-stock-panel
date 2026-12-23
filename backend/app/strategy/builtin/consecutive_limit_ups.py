@@ -55,15 +55,15 @@ META = {
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_limit_up"]
-EXIT_SIGNALS = []
-STOP_LOSS = -0.10
+EXIT_SIGNALS = ["signal_limit_up_break"]
+STOP_LOSS = -0.06
 TAKE_PROFIT = 0.25
-MAX_HOLD_DAYS = 8
+MAX_HOLD_DAYS = 5
 
 
 class ConsecutiveLimitUpsMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"open", "high", "low", "consecutive_limit_ups", "raw_close"})
+        return frozenset({"open", "high", "low", "close", "consecutive_limit_ups", "raw_close"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -81,11 +81,18 @@ class ConsecutiveLimitUpsMatrixStrategy:
             )
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.75))
+        ma5 = matrix_feature(market, "ma5")
+        exit_ = (~market.limit_up_locked.astype(bool)) & (
+            (market.close < market.open) | (market.close < ma5)
+        )
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),
+            exit=exit_.astype(np.uint8),
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
+            exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
             entry_signal_ids=("signal_limit_up",),
+            exit_signal_ids=("signal_limit_up_break",),
         )
 
 

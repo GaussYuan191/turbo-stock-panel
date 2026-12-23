@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import type { EngineResearchReport } from '@/lib/engineJobTypes'
 import { Button, ErrorNotice, inputClass } from './ui'
 import { decimalLabel, downloadFile, downloadReport, list, priceLabel, record, text } from './viewModel'
+import { SortableTable } from '@/components/SortableTable'
 
 function Metrics({ value }: { value: unknown }) {
   const metrics = record(value)
@@ -107,7 +108,7 @@ function Study({ summary }: { summary: Record<string, unknown> }) {
         )}
       </div>
       <div className="relative max-w-full rounded-btn border border-border table-scroll">
-        <table className="w-full text-left text-sm">
+        <SortableTable className="w-full text-left text-sm">
           <caption className="sr-only">当前窗口的训练候选结果</caption>
           <thead className="bg-base text-secondary">
             <tr>
@@ -156,7 +157,7 @@ function Study({ summary }: { summary: Record<string, unknown> }) {
               )
             })}
           </tbody>
-        </table>
+        </SortableTable>
       </div>
       {training.length > 25 && (
         <div className="flex items-center justify-between gap-3 text-sm">

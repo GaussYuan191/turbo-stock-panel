@@ -20,6 +20,7 @@ import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
 import { useDataStatus, useQuoteStatus } from '@/lib/useSharedQueries'
+import { SortableTable } from '@/components/SortableTable'
 
 /**
  * 异动监控 — 全时段异动中心, 按交易时间线分三个 tab:
@@ -460,7 +461,7 @@ function IntradayView({ onPreview }: {
 
       {/* 主表 */}
       <div className="min-h-0 flex-1 overflow-auto rounded-card border border-border bg-surface">
-        <table className="w-full min-w-[900px] text-xs">
+        <SortableTable className="w-full min-w-[900px] text-xs">
           <thead className="sticky top-0 z-10 bg-surface">
             <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted">
               <th className="w-10 px-2 py-2 text-right">#</th>
@@ -526,7 +527,7 @@ function IntradayView({ onPreview }: {
               ))
             )}
           </tbody>
-        </table>
+        </SortableTable>
       </div>
     </div>
   )
@@ -910,7 +911,7 @@ function DeviationView({ onPreview }: {
 
           {/* 主表: 剩余空间内滚动 (页面本身不滚动) */}
           <div className="min-h-0 flex-1 overflow-auto rounded-card border border-border bg-surface">
-            <table className="w-full min-w-[860px] text-xs">
+            <SortableTable className="w-full min-w-[860px] text-xs">
               <thead className="sticky top-0 z-10 bg-surface">
                 <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted">
                   <th className="w-10 px-2 py-2 text-right">#</th>
@@ -995,7 +996,7 @@ function DeviationView({ onPreview }: {
                   ))
                 )}
               </tbody>
-            </table>
+            </SortableTable>
           </div>
         </>
       )}

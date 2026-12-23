@@ -24,6 +24,7 @@ import {
   type ValuedHolding,
 } from './portfolioValuation'
 import { isTrendRisk, scoreDelta, TrendBadge, TrendNavigation, useTrendWorkbench } from './trendWorkbench'
+import { SortableTable } from '@/components/SortableTable'
 
 const COLOR_KEYS = Object.keys(ACCOUNT_COLOR_MAP)
 
@@ -570,7 +571,7 @@ export default function PortfolioOverview() {
         ) : (
           <div className="flex min-h-[24rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
             <div className="table-scroll min-h-0 flex-1 !max-h-none">
-            <table className="w-full min-w-[1080px] text-xs">
+            <SortableTable className="w-full min-w-[1080px] text-xs">
               <thead className="border-b border-border bg-elevated text-secondary">
                 <tr>
                   {(activeAccount === '__ALL__' && viewScope === 'split'
@@ -666,7 +667,7 @@ export default function PortfolioOverview() {
                   )
                 })}
               </tbody>
-            </table>
+            </SortableTable>
             </div>
           </div>
         )}

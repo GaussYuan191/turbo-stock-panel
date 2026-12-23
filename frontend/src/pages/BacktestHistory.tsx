@@ -16,10 +16,12 @@ import {
   Search,
   SlidersHorizontal,
   Square,
+  X,
 } from 'lucide-react'
 import {
   api,
   REGIME_STATE_LABELS,
+  type HistoryBacktestCacheEntry,
   type HistoryBacktestStockItem,
   type HistoryBacktestStrategyItem,
   type StrategyBacktestTrade,
@@ -28,9 +30,13 @@ import { QK } from '@/lib/queryKeys'
 import { PageHeader } from '@/components/PageHeader'
 import { DatePicker } from '@/components/DatePicker'
 import { EmptyState } from '@/components/EmptyState'
-import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
+import { useDataStatus } from '@/lib/useSharedQueries'
+import { TradeKlineModal } from '@/pages/backtest/components/TradeKlineModal'
+import { PicksSymbolKlineModal } from '@/pages/backtest/components/PicksSymbolKlineModal'
+import { buildTradeKeyMap, buildTradesNavItems, type TradeNavItem } from '@/pages/backtest/tradeNav'
 import {
+  hydrateHistoryBacktestResult,
   startHistoryBacktest,
   stopHistoryBacktest,
   useHistoryBacktestTask,
@@ -38,10 +44,12 @@ import {
 import { periodStartBoundary } from '@/lib/periodReturns'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
 import { cn } from '@/lib/cn'
+import { SortableTable } from '@/components/SortableTable'
 import { regimeBadgeCls, regimeShortLabel } from '@/lib/strategyRegime'
 import { toNavItems } from '@/lib/listNav'
 
 type SortKey =
+  | 'name'
   | 'day'
   | 'week'
   | 'month'
@@ -75,10 +83,22 @@ function isoDate(d: Date): string {
   return `${y}-${m}-${day}`
 }
 
+function daysAgoIso(n: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() - n)
+  return isoDate(d)
+}
+
 function monthsAgoIso(n: number): string {
   const d = new Date()
   d.setMonth(d.getMonth() - n)
   return isoDate(d)
+}
+
+function fmtCacheTime(ts: number | null | undefined): string {
+  if (!ts || !Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 function yearStartIso(): string {
@@ -174,7 +194,7 @@ export function BacktestHistory() {
 
   // Condition state (default matches StrategyBacktest, max_positions = 5)
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
-  const [start, setStart] = useState(() => monthsAgoIso(3))
+  const [start, setStart] = useState(() => todayIso())
   const [end, setEnd] = useState(() => todayIso())
   const [maxPositions, setMaxPositions] = useState('5')
   const [initialCapital, setInitialCapital] = useState('1000000')
@@ -194,17 +214,24 @@ export function BacktestHistory() {
   const [selectedStrategyIds, setSelectedStrategyIds] = useState<string[]>([])
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [strategyPickerOpen, setStrategyPickerOpen] = useState(false)
+  const [pickerSearch, setPickerSearch] = useState('')
 
   // Table / detail UI state
   const [search, setSearch] = useState('')
   const [rowFilter, setRowFilter] = useState<RowFilter>('all')
-  const [sortKey, setSortKey] = useState<SortKey>('month')
+  const [sortKey, setSortKey] = useState<SortKey>('day')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [selectedStrategyId, setSelectedStrategyId] = useState<string | null>(null)
   const [detailPeriod, setDetailPeriod] = useState<DetailPeriod>('all')
   const [detailTab, setDetailTab] = useState<DetailTab>('stocks')
   const [stockSearch, setStockSearch] = useState('')
-  const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
+  const [chartOverlay, setChartOverlay] = useState<
+    | { kind: 'trade'; trade: StrategyBacktestTrade }
+    | { kind: 'symbol'; symbol: string }
+    | null
+  >(null)
+
+  const dataStatus = useDataStatus({ staleTime: 5 * 60_000 })
 
   const strategiesQuery = useQuery({
     queryKey: QK.screenerStrategies(assetType, '1d'),
@@ -215,6 +242,45 @@ export function BacktestHistory() {
     () => (strategiesQuery.data?.presets ?? []).filter(s => s.execution_backend !== 'minute_filter'),
     [strategiesQuery.data],
   )
+  const filteredPickerStrategies = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase()
+    if (!q) return availableStrategies
+    return availableStrategies.filter(s =>
+      [s.name, s.id, s.description, ...(s.tags ?? [])].join(' ').toLowerCase().includes(q),
+    )
+  }, [availableStrategies, pickerSearch])
+
+  const cachesQuery = useQuery({
+    queryKey: ['history-backtest-caches'],
+    queryFn: () => api.historyBacktestCaches(7),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  })
+  const recentCaches = cachesQuery.data?.items ?? []
+
+  // Refresh cache list when a run finishes
+  const prevPendingRef = useRef(isPending)
+  useEffect(() => {
+    if (prevPendingRef.current && !isPending && task?.result && !task.error) {
+      void cachesQuery.refetch()
+    }
+    prevPendingRef.current = isPending
+  }, [isPending, task?.result, task?.error, cachesQuery])
+
+  const handleLoadCache = async (entry: HistoryBacktestCacheEntry) => {
+    try {
+      const loaded = await api.historyBacktestCacheLoad(entry.cache_key)
+      const cfg = (loaded.config ?? {}) as Record<string, any>
+      if (cfg.asset_type === 'stock' || cfg.asset_type === 'etf') setAssetType(cfg.asset_type)
+      if (typeof cfg.start === 'string') setStart(cfg.start)
+      if (typeof cfg.end === 'string') setEnd(cfg.end)
+      if (cfg.max_positions != null) setMaxPositions(String(cfg.max_positions))
+      if (cfg.initial_capital != null) setInitialCapital(String(cfg.initial_capital))
+      if (cfg.entry_fill === 'open_t+1' || cfg.entry_fill === 'close_t') setEntryFill(cfg.entry_fill)
+      if (cfg.exit_fill === 'open_t+1' || cfg.exit_fill === 'close_t') setExitFill(cfg.exit_fill)
+      hydrateHistoryBacktestResult(loaded)
+    } catch { /* ignore */ }
+  }
 
   const buildParams = (force = false) => {
     const cleanSymbols = symbolsInput
@@ -257,8 +323,8 @@ export function BacktestHistory() {
 
   const handleResetDefaults = () => {
     setAssetType('stock')
-    setStart(monthsAgoIso(3))
-    setEnd(todayIso())
+    setStart(latestDataDate)
+    setEnd(latestDataDate)
     setMaxPositions('5')
     setInitialCapital('1000000')
     setEntryFill('open_t+1')
@@ -297,6 +363,9 @@ export function BacktestHistory() {
     [task],
   )
   const asOf = task?.result?.as_of ?? liveItems.find(it => it.as_of)?.as_of ?? null
+  const latestDataDate = (assetType === 'stock'
+    ? dataStatus.data?.enriched?.latest_date
+    : dataStatus.data?.etf_enriched?.latest_date) || asOf || todayIso()
 
   const summaryStats = useMemo(() => ({
     day: summarizePeriod(liveItems, 'day'),
@@ -310,6 +379,7 @@ export function BacktestHistory() {
   const getSortValue = (item: HistoryBacktestStrategyItem, key: SortKey): number => {
     if (item.status !== 'ok') return Number.NEGATIVE_INFINITY
     switch (key) {
+      case 'name': return 0
       case 'day': return item.period_returns?.day?.return ?? Number.NEGATIVE_INFINITY
       case 'week': return item.period_returns?.week?.return ?? Number.NEGATIVE_INFINITY
       case 'month': return item.period_returns?.month?.return ?? Number.NEGATIVE_INFINITY
@@ -324,7 +394,7 @@ export function BacktestHistory() {
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase()
     const list = liveItems.filter(item => {
-      if (q && !`${item.strategy_name} ${item.strategy_id} ${item.description}`.toLowerCase().includes(q)) {
+      if (q && !`${item.strategy_name} ${item.strategy_id} ${item.description} ${item.regime_label ?? ''}`.toLowerCase().includes(q)) {
         return false
       }
       if (rowFilter === 'day_pos') return (item.period_returns?.day?.return ?? 0) > 0
@@ -335,6 +405,9 @@ export function BacktestHistory() {
     })
     const factor = sortDir === 'asc' ? 1 : -1
     list.sort((a, b) => {
+      if (sortKey === 'name') {
+        return a.strategy_name.localeCompare(b.strategy_name, 'zh-CN') * factor
+      }
       const va = getSortValue(a, sortKey)
       const vb = getSortValue(b, sortKey)
       if (va === vb) return a.strategy_name.localeCompare(b.strategy_name, 'zh-CN')
@@ -470,14 +543,25 @@ export function BacktestHistory() {
                 停止
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => handleRun(true)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent/90"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                开始回测
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleRun(true)}
+                  title="跳过今日缓存，重新计算"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-border bg-surface px-2.5 text-xs text-secondary transition-colors hover:border-accent/40 hover:text-foreground"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  强制重算
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRun(false)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent/90"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  开始回测
+                </button>
+              </>
             )}
           </div>
         )}
@@ -522,21 +606,32 @@ export function BacktestHistory() {
               <label className="text-[11px] text-muted">快捷区间</label>
               <div className="flex flex-wrap items-center gap-1">
                 {[
-                  { label: '近1月', fn: () => { setStart(monthsAgoIso(1)); setEnd(todayIso()) } },
-                  { label: '近3月', fn: () => { setStart(monthsAgoIso(3)); setEnd(todayIso()) } },
-                  { label: '近6月', fn: () => { setStart(monthsAgoIso(6)); setEnd(todayIso()) } },
-                  { label: '近1年', fn: () => { setStart(monthsAgoIso(12)); setEnd(todayIso()) } },
-                  { label: '今年以来', fn: () => { setStart(yearStartIso()); setEnd(todayIso()) } },
-                ].map(p => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    onClick={p.fn}
-                    className="h-8 rounded-btn border border-border bg-base px-2 text-[11px] text-secondary transition-colors hover:border-accent/40 hover:text-accent"
-                  >
-                    {p.label}
-                  </button>
-                ))}
+                  { label: '当天', s: latestDataDate, e: latestDataDate, title: '按上一交易日策略信号建仓，展示当日收盘收益' },
+                  { label: '近1周', s: daysAgoIso(7), e: todayIso() },
+                  { label: '近1月', s: monthsAgoIso(1), e: todayIso() },
+                  { label: '近3月', s: monthsAgoIso(3), e: todayIso() },
+                  { label: '近6月', s: monthsAgoIso(6), e: todayIso() },
+                  { label: '近1年', s: monthsAgoIso(12), e: todayIso() },
+                  { label: '今年以来', s: yearStartIso(), e: todayIso() },
+                ].map(p => {
+                  const active = p.label === '当天' ? start === end : (start === p.s && end === p.e)
+                  return (
+                    <button
+                      key={p.label}
+                      type="button"
+                      title={'title' in p ? p.title : undefined}
+                      onClick={() => { setStart(p.s); setEnd(p.e) }}
+                      className={cn(
+                        'h-8 rounded-btn border px-2 text-[11px] transition-colors',
+                        active
+                          ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                          : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-accent',
+                      )}
+                    >
+                      {p.label}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
@@ -597,8 +692,34 @@ export function BacktestHistory() {
 
           {strategyPickerOpen && (
             <div className="rounded-btn border border-border/70 bg-base/50 p-2.5 space-y-2">
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <span className="font-medium text-foreground">勾选要参与批量回测的策略（不勾选默认全部）</span>
+                <div className="relative w-full sm:w-52">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+                  <input
+                    type="text"
+                    value={pickerSearch}
+                    onChange={e => setPickerSearch(e.target.value)}
+                    placeholder="搜索策略名称 / 标签 / ID..."
+                    aria-label="搜索待选策略"
+                    className="h-6 w-full rounded-btn border border-border bg-base pl-6 pr-6 text-[11px] text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
+                  />
+                  {pickerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPickerSearch('')}
+                      aria-label="清除待选策略搜索"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted hover:bg-elevated hover:text-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+                <span className="text-muted tabular-nums">
+                  {pickerSearch.trim()
+                    ? `匹配 ${filteredPickerStrategies.length}/${availableStrategies.length}`
+                    : `共 ${availableStrategies.length}`}
+                </span>
                 <button
                   type="button"
                   onClick={() => setSelectedStrategyIds([])}
@@ -615,7 +736,11 @@ export function BacktestHistory() {
                 </button>
               </div>
               <div className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                {availableStrategies.map(s => {
+                {filteredPickerStrategies.length === 0 ? (
+                  <div className="col-span-full py-3 text-center text-[11px] text-muted">
+                    未找到匹配「{pickerSearch.trim()}」的策略
+                  </div>
+                ) : filteredPickerStrategies.map(s => {
                   const checked = selectedStrategyIds.includes(s.id)
                   return (
                     <label
@@ -649,17 +774,20 @@ export function BacktestHistory() {
                 <label className="text-[11px] text-muted">建仓成交</label>
                 <select value={entryFill} onChange={e => setEntryFill(e.target.value as 'open_t+1' | 'close_t')}
                   className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground">
-                  <option value="open_t+1">次日开盘 (open_t+1)</option>
-                  <option value="close_t">当日收盘 (close_t)</option>
+                  <option value="open_t+1">信号次日开盘 (open_t+1)</option>
+                  <option value="close_t">买入信号日收盘 (close_t)</option>
                 </select>
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] text-muted">清仓成交</label>
                 <select value={exitFill} onChange={e => setExitFill(e.target.value as 'open_t+1' | 'close_t')}
                   className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground">
-                  <option value="open_t+1">次日开盘 (open_t+1)</option>
-                  <option value="close_t">当日收盘 (close_t)</option>
+                  <option value="open_t+1">信号次日开盘 (open_t+1)</option>
+                  <option value="close_t">卖出信号日收盘 (close_t, T+1已持仓)</option>
                 </select>
+              </div>
+              <div className="col-span-full text-[11px] text-muted">
+                成交口径基于各策略的买/卖信号日：默认统一采用「信号次日开盘 (open_t+1)」以避免盘后选股与截面轮动策略的前视偏差；选择「信号日收盘」时仍严格遵守 A 股 T+1（不会买入当日卖出）。
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] text-muted">佣金 (万分之)</label>
@@ -748,6 +876,59 @@ export function BacktestHistory() {
           )}
         </section>
 
+        {start === end && (
+          <div className="rounded-card border border-accent/30 bg-accent/5 px-3 py-1.5 text-[11px] text-secondary">
+            <span className="font-medium text-accent">「当天」口径：</span>
+            按上一交易日策略信号建仓（<span className="font-mono">open_t+1</span> 为当日开盘买入、<span className="font-mono">close_t</span> 为前日收盘买入），统一按当日收盘核算收益。
+          </div>
+        )}
+
+        {/* Recent 7-day cache bar */}
+        {(task?.result?.cache_date || recentCaches.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-card border border-border/70 bg-surface/60 px-3 py-1.5 text-[11px]">
+            <span className="text-muted shrink-0">缓存记录（今日 / 近一周）：</span>
+            {task?.result?.cached && task.result.cache_date && (
+              <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-400 shrink-0">
+                {task.result.cache_date === todayIso() ? '命中今日缓存' : `已加载 ${task.result.cache_date}`}
+                {task.result.cached_at ? ` · ${fmtCacheTime(task.result.cached_at)}` : ''}
+              </span>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              {recentCaches.slice(0, 8).map(entry => {
+                const isCurrent = task?.result?.cache_key === entry.cache_key
+                const dayLabel = entry.cache_date === todayIso() ? '今日' : entry.cache_date.slice(5)
+                const rangeLabel = entry.start && entry.end
+                  ? (entry.start === entry.end ? `当天 ${entry.end.slice(5)}` : `${entry.start.slice(5)}~${entry.end.slice(5)}`)
+                  : '—'
+                return (
+                  <button
+                    key={entry.cache_key}
+                    type="button"
+                    onClick={() => void handleLoadCache(entry)}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono transition-colors',
+                      isCurrent
+                        ? 'border-accent/50 bg-accent/15 text-accent font-medium'
+                        : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-foreground',
+                    )}
+                    title={`点击秒加载缓存 ${entry.cache_date} (${entry.start} ~ ${entry.end}, ${entry.succeeded}/${entry.strategy_count}策略)`}
+                  >
+                    <span>{dayLabel}</span>
+                    <span className="text-muted">·</span>
+                    <span>{rangeLabel}</span>
+                    {entry.max_positions != null && (
+                      <>
+                        <span className="text-muted">·</span>
+                        <span>{entry.max_positions}仓</span>
+                      </>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Live progress banner */}
         {isPending && (
           <div role="status" aria-live="polite" className="rounded-card border border-accent/40 bg-accent/10 px-4 py-2.5 space-y-2">
@@ -804,7 +985,10 @@ export function BacktestHistory() {
                 )}
               </div>
               <div className="text-[11px] text-secondary">
-                统计截止：{asOf ?? '—'}{summaryStats.skippedMinute > 0 ? ` · 跳过分钟策略 ${summaryStats.skippedMinute}` : ''}
+                {task?.result?.summary?.single_day && task.result.summary.signal_date
+                  ? `信号日 ${task.result.summary.signal_date} → 交易日 ${asOf ?? end}`
+                  : `统计截止：${asOf ?? '—'}`}
+                {summaryStats.skippedMinute > 0 ? ` · 跳过分钟策略 ${summaryStats.skippedMinute}` : ''}
               </div>
             </div>
 
@@ -897,7 +1081,11 @@ export function BacktestHistory() {
               <table className="w-full min-w-[920px] border-collapse text-xs">
                 <thead className="sticky top-0 z-10 bg-surface border-b border-border text-[11px] text-muted">
                   <tr>
-                    <th className="px-3 py-2 text-left font-medium">策略</th>
+                    <th className="px-3 py-2 text-left font-medium">
+                      <button type="button" onClick={() => toggleSort('name')} className="inline-flex items-center gap-1 hover:text-foreground">
+                        策略 <SortIcon col="name" />
+                      </button>
+                    </th>
                     <th className="px-2 py-2 text-right font-medium">
                       <button type="button" onClick={() => toggleSort('day')} className="inline-flex items-center gap-1 hover:text-foreground">
                         当天收益 <SortIcon col="day" />
@@ -1123,7 +1311,7 @@ export function BacktestHistory() {
 
             {detailTab === 'stocks' ? (
               <div className="overflow-x-auto max-h-96 overflow-y-auto">
-                <table className="w-full min-w-[780px] border-collapse text-xs">
+                <SortableTable className="w-full min-w-[780px] border-collapse text-xs">
                   <thead className="sticky top-0 z-10 bg-surface border-b border-border text-[11px] text-muted">
                     <tr>
                       <th className="px-3 py-2 text-left font-medium">标的</th>
@@ -1146,7 +1334,14 @@ export function BacktestHistory() {
                       detailStocks.map(st => (
                         <tr
                           key={st.symbol}
-                          onClick={() => setPreviewSymbol(st.symbol)}
+                          onClick={() => {
+                            const symTrades = detailTrades.filter(t => t.symbol === st.symbol)
+                            if (symTrades.length === 1) {
+                              setChartOverlay({ kind: 'trade', trade: symTrades[0] })
+                            } else {
+                              setChartOverlay({ kind: 'symbol', symbol: st.symbol })
+                            }
+                          }}
                           className="cursor-pointer transition-colors hover:bg-elevated/60"
                         >
                           <td className="px-3 py-2">
@@ -1188,11 +1383,11 @@ export function BacktestHistory() {
                       ))
                     )}
                   </tbody>
-                </table>
+                </SortableTable>
               </div>
             ) : (
               <div className="overflow-x-auto max-h-96 overflow-y-auto">
-                <table className="w-full min-w-[780px] border-collapse text-xs">
+                <SortableTable className="w-full min-w-[780px] border-collapse text-xs">
                   <thead className="sticky top-0 z-10 bg-surface border-b border-border text-[11px] text-muted">
                     <tr>
                       <th className="px-3 py-2 text-left font-medium">标的</th>
@@ -1222,7 +1417,7 @@ export function BacktestHistory() {
                         return (
                           <tr
                             key={`${t.symbol}-${t.entry_date}-${idx}`}
-                            onClick={() => setPreviewSymbol(t.symbol)}
+                            onClick={() => setChartOverlay({ kind: 'trade', trade: t })}
                             className="cursor-pointer transition-colors hover:bg-elevated/60"
                           >
                             <td className="px-3 py-2">
@@ -1230,10 +1425,16 @@ export function BacktestHistory() {
                               <span className="ml-1.5 font-mono text-[10px] text-muted">{t.symbol}</span>
                             </td>
                             <td className="px-2 py-2 font-mono tabular-nums text-[11px]">
-                              {t.entry_date} <span className="text-muted">@{fmtPrice(t.entry_price)}</span>
+                              <div>{t.entry_date} <span className="text-muted">@{fmtPrice(t.entry_price)}</span></div>
+                              {t.entry_signal_date && (
+                                <div className="text-[10px] text-muted">信号 {t.entry_signal_date}</div>
+                              )}
                             </td>
                             <td className="px-2 py-2 font-mono tabular-nums text-[11px]">
-                              {t.exit_date} <span className="text-muted">@{fmtPrice(t.exit_price)}</span>
+                              <div>{t.exit_date} <span className="text-muted">@{fmtPrice(t.exit_price)}</span></div>
+                              {t.exit_signal_date && (
+                                <div className="text-[10px] text-muted">信号 {t.exit_signal_date}</div>
+                              )}
                             </td>
                             <td className="px-2 py-2 text-right font-mono tabular-nums text-secondary">
                               {t.position_pct != null ? `${(t.position_pct * 100).toFixed(1)}%` : '—'}
@@ -1257,21 +1458,55 @@ export function BacktestHistory() {
                       })
                     )}
                   </tbody>
-                </table>
+                </SortableTable>
               </div>
             )}
           </section>
         )}
       </main>
 
-      {previewSymbol && (
-        <StockPreviewDialog
-          symbol={previewSymbol}
-          onClose={() => setPreviewSymbol(null)}
-          navList={toNavItems(detailStocks)}
-          onNavigate={setPreviewSymbol}
-        />
-      )}
+      {(() => {
+        const filteredTrades = detailTrades.filter(t => {
+          const q = stockSearch.trim().toLowerCase()
+          return !q || `${t.symbol} ${t.name ?? ''}`.toLowerCase().includes(q)
+        })
+        const tradeKeyMap = buildTradeKeyMap(filteredTrades)
+        const tradeNavItems = buildTradesNavItems(filteredTrades, tradeKeyMap)
+        const selectedTrade = chartOverlay?.kind === 'trade' ? chartOverlay.trade : null
+        const activeTradeKey = selectedTrade ? (tradeKeyMap.get(selectedTrade) ?? null) : null
+        const picksSymbol = chartOverlay?.kind === 'symbol' ? chartOverlay.symbol : null
+        const modalPeriodStart = task?.result?.summary?.signal_date || start
+        const modalPeriodEnd = asOf ?? end
+        const adaptedResult = selectedStrategy
+          ? ({
+              trades: detailTrades,
+              per_symbol_stats: detailStocks,
+              config: task?.result?.config ?? {},
+            } as any)
+          : null
+        return (
+          <>
+            <TradeKlineModal
+              trade={selectedTrade}
+              priceBasis={priceBasis}
+              assetType={assetType}
+              navItems={tradeNavItems}
+              currentKey={activeTradeKey}
+              onNavigate={(item: TradeNavItem) => setChartOverlay({ kind: 'trade', trade: item.trade })}
+              onClose={() => setChartOverlay(null)}
+            />
+            <PicksSymbolKlineModal
+              symbol={picksSymbol}
+              result={adaptedResult}
+              periodStart={modalPeriodStart}
+              periodEnd={modalPeriodEnd}
+              navList={toNavItems(detailStocks)}
+              onNavigate={(sym) => setChartOverlay({ kind: 'symbol', symbol: sym })}
+              onClose={() => setChartOverlay(null)}
+            />
+          </>
+        )
+      })()}
     </div>
   )
 }

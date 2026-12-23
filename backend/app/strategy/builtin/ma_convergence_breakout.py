@@ -81,7 +81,7 @@ META = {
 
 EXECUTION_BACKEND = "matrix_native"
 ENTRY_SIGNALS = ["signal_ma_convergence_breakout"]
-EXIT_SIGNALS = ["signal_ma10_lose"]
+EXIT_SIGNALS = ["signal_ma20_breakdown"]
 STOP_LOSS = -0.10
 TAKE_PROFIT = 0.25
 MAX_HOLD_DAYS = 20
@@ -126,7 +126,7 @@ class MAConvergenceBreakoutMatrixStrategy:
             entry_signal_code=np.where(entry, 0, -1).astype(np.int16),
             exit_signal_code=np.where(exit_, 0, -1).astype(np.int16),
             entry_signal_ids=("signal_ma_convergence_breakout",),
-            exit_signal_ids=("signal_ma10_lose",),
+            exit_signal_ids=("signal_ma20_breakdown",),
         )
 
 

@@ -14,6 +14,7 @@ import { DataRecoveryHint } from '@/components/DataRecoveryHint'
 import { PageHeader } from '@/components/PageHeader'
 import { api, type AnalysisColumn, type ExtDataConfig, type ExtDataField } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { SortableTable } from '@/components/SortableTable'
 
 interface DimensionAnalysisProps {
   menuId?: string
@@ -403,7 +404,7 @@ export function ExtDimensionAnalysis({
                 </div>
 
                 <div className="table-scroll">
-                  <table className="min-w-full text-left text-xs">
+                  <SortableTable className="min-w-full text-left text-xs">
                     <thead className="bg-elevated/50 text-[11px] text-muted">
                       <tr>
                         {displayColumns.map(col => (
@@ -436,7 +437,7 @@ export function ExtDimensionAnalysis({
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </SortableTable>
                 </div>
 
                 {tableRows.length > 300 && (

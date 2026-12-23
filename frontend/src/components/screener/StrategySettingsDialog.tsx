@@ -11,6 +11,8 @@ import { toast } from '@/components/Toast'
 import { BUILTIN_COLUMNS } from '@/lib/watchlist-columns'
 import { color } from '@/lib/colors'
 import { SignalPicker } from './SignalPicker'
+import { cnSignal } from '@/lib/signals'
+import { useCustomSignalNames } from '@/lib/useCustomSignalNames'
 import { SignalTriggerActions } from '@/components/signals/SignalTriggerActions'
 import { ConditionEditor } from '@/components/signals/ConditionEditor'
 import { Modal } from '@/components/Modal'
@@ -339,6 +341,7 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
   // 当前分区页 + 未保存改动基线
   const [page, setPage] = useState<SettingsPage>('screen')
   const [baseline, setBaseline] = useState<Snapshot | null>(null)
+  const customSignalNames = useCustomSignalNames()
 
   // 辅助：更新 basicFilter 某个 key
   const setBF = useCallback((key: string, value: any) => {
@@ -476,8 +479,10 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
         trailing_take_profit_activate: ttpActivate,
         trailing_take_profit_drawdown: ttpDrawdown,
         max_hold_days: maxHoldDays,
-        entry_signals: entrySignals,
-        exit_signals: exitSignals,
+        ...(detail?.execution_backend !== 'matrix_native' && detail?.execution_backend !== 'composite' ? {
+          entry_signals: entrySignals,
+          exit_signals: exitSignals,
+        } : {}),
         display_limit: displayLimit,
         // 叠加条件: 仅支持的策略类型随保存提交 (composite/minute 后端会拒绝);
         // 含「前N日」偏移 (leftDays/rightDays), 与信号库同一套条件结构
@@ -813,31 +818,71 @@ export function StrategySettingsDialog({ strategyId, onClose, onSaved, onAiModif
                         </div>
                       </Card>
 
-                      <div className="grid grid-cols-2 items-start gap-3">
-                        <Card
-                          icon={TrendingUp}
-                          title="入场触发器"
-                          accent="text-accent"
-                          extra={<SignalTriggerActions kind="entry" signals={entrySignals} onChange={setEntrySignals} buttonClassName="rounded-md border border-border bg-base p-1 text-muted transition-colors cursor-pointer" iconClassName="h-3 w-3" />}
-                        >
-                          <div className="space-y-2">
-                            <SignalPicker signals={entrySignals} onChange={setEntrySignals} kind="entry" options={{ variant: 'dialog' }} />
-                            <div className="text-[10px] leading-4 text-muted/70">任一入场点满足即进入候选。</div>
+                      {isMatrixBackend || isComposite ? (
+                        <div className="space-y-2.5">
+                          <div className="grid grid-cols-2 items-start gap-3">
+                            <Card icon={TrendingUp} title="内置入场信号" accent="text-accent">
+                              <div className="flex flex-wrap gap-1.5">
+                                {entrySignals.length > 0 ? entrySignals.map(sig => (
+                                  <span
+                                    key={sig}
+                                    title={sig}
+                                    className="rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent"
+                                  >
+                                    {cnSignal(sig, customSignalNames)}
+                                  </span>
+                                )) : (
+                                  <span className="text-[11px] text-muted">按策略内置规则生成</span>
+                                )}
+                              </div>
+                            </Card>
+                            <Card icon={TrendingUp} title="内置出场信号" accent="text-warning">
+                              <div className="flex flex-wrap gap-1.5">
+                                {exitSignals.length > 0 ? exitSignals.map(sig => (
+                                  <span
+                                    key={sig}
+                                    title={sig}
+                                    className="rounded border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning"
+                                  >
+                                    {cnSignal(sig, customSignalNames)}
+                                  </span>
+                                )) : (
+                                  <span className="text-[11px] text-muted">按上方风控纪律 / 最长持仓出场</span>
+                                )}
+                              </div>
+                            </Card>
                           </div>
-                        </Card>
+                          <p className="text-[11px] leading-5 text-muted/80">
+                            矩阵原生 / 叠加策略的买卖信号由策略内置公式（compute_signals）生成，不支持通过信号库触发器覆盖；如需调整风控或过滤，可修改上方止损 / 止盈 / 最长持仓，或在「策略条件」中调整参数与叠加条件。
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 items-start gap-3">
+                          <Card
+                            icon={TrendingUp}
+                            title="入场触发器"
+                            accent="text-accent"
+                            extra={<SignalTriggerActions kind="entry" signals={entrySignals} onChange={setEntrySignals} buttonClassName="rounded-md border border-border bg-base p-1 text-muted transition-colors cursor-pointer" iconClassName="h-3 w-3" />}
+                          >
+                            <div className="space-y-2">
+                              <SignalPicker signals={entrySignals} onChange={setEntrySignals} kind="entry" options={{ variant: 'dialog' }} />
+                              <div className="text-[10px] leading-4 text-muted/70">任一入场点满足即进入候选。</div>
+                            </div>
+                          </Card>
 
-                        <Card
-                          icon={TrendingUp}
-                          title="出场触发器"
-                          accent="text-warning"
-                          extra={<SignalTriggerActions kind="exit" signals={exitSignals} onChange={setExitSignals} buttonClassName="rounded-md border border-border bg-base p-1 text-muted transition-colors cursor-pointer" iconClassName="h-3 w-3" />}
-                        >
-                          <div className="space-y-2">
-                            <SignalPicker signals={exitSignals} onChange={setExitSignals} kind="exit" options={{ variant: 'dialog' }} />
-                            <div className="text-[10px] leading-4 text-muted/70">任一出场点满足即触发出场。</div>
-                          </div>
-                        </Card>
-                      </div>
+                          <Card
+                            icon={TrendingUp}
+                            title="出场触发器"
+                            accent="text-warning"
+                            extra={<SignalTriggerActions kind="exit" signals={exitSignals} onChange={setExitSignals} buttonClassName="rounded-md border border-border bg-base p-1 text-muted transition-colors cursor-pointer" iconClassName="h-3 w-3" />}
+                          >
+                            <div className="space-y-2">
+                              <SignalPicker signals={exitSignals} onChange={setExitSignals} kind="exit" options={{ variant: 'dialog' }} />
+                              <div className="text-[10px] leading-4 text-muted/70">任一出场点满足即触发出场。</div>
+                            </div>
+                          </Card>
+                        </div>
+                      )}
                     </div>
                   </div>
 

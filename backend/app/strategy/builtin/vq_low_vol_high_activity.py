@@ -15,7 +15,7 @@ from app.backtest.matrix import MarketDataMatrix, SignalMatrix
 META = {
     "id": "vq_low_vol_high_activity",
     "name": "低波高活跃二十股",
-    "description": "240日波动率最低30%且7日前换手率最高30%, 按15日均量高与60/120日低波标准分合成",
+    "description": "240日波动率最低40%且7日前换手率处于30%~75%分位, 按60/120日低波与低流通市值标准分合成",
     "tags": ["VibeQuant", "低波与风控", "高活跃"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],

@@ -13,6 +13,9 @@ from app.backtest.matrix import (
     make_signal_matrix,
     matrix_feature,
 )
+from app.backtest.matrix import (
+    valid_shift as shift,
+)
 
 META = {
     "id": "long_lower_shadow_reversal",
@@ -94,7 +97,12 @@ class LongLowerShadowReversalMatrixStrategy:
 
         ma5 = matrix_feature(market, "ma5")
         rsi = matrix_feature(market, "rsi_14")
-        exit_ = (market.close < ma5 * 0.96) | (rsi > 70.0)
+        prior_low_3d = np.fmin(
+            shift(market.low, 1),
+            np.fmin(shift(market.low, 2), shift(market.low, 3)),
+        )
+        ma5_cross_down = (market.close < ma5 * 0.97) & (shift(market.close, 1) >= shift(ma5, 1) * 0.97)
+        exit_ = (market.close < prior_low_3d) | ma5_cross_down | (rsi > 70.0)
         return make_signal_matrix(
             market.shape,
             entry=entry.astype(np.uint8),

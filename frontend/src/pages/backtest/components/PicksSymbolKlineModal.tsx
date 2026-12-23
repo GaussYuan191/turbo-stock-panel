@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import { StockPanel } from '@/components/StockPanel'
 import { NavPager, NavWrapToast } from '@/components/NavPager'
 import type { ChartMarker } from '@/components/EChartsCandlestick'
+import type { ChartRange } from '@/lib/chart-types'
 import type { StrategyBacktestResult, StrategyBacktestTrade } from '@/lib/api'
 import { navItemKey, type NavItem } from '@/lib/listNav'
 import { useListNav } from '@/lib/useListNav'
@@ -24,6 +25,20 @@ interface Props {
   /** 切标的回调: 收到目标 symbol/name, 由调用方更新选中状态 */
   onNavigate?: (symbol: string, name?: string) => void
   onClose: () => void
+}
+
+function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return date
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+
+function dayDiff(start: string, end: string): number {
+  const a = new Date(`${start}T00:00:00Z`).getTime()
+  const b = new Date(`${end}T00:00:00Z`).getTime()
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 999
+  return Math.round((b - a) / 86_400_000)
 }
 
 /** 「策略分析」行的标的级K线弹窗 (单笔回放见 TradeKlineModal) */
@@ -94,8 +109,23 @@ export function PicksSymbolKlineModal({ symbol, result, periodStart, periodEnd, 
     return out.sort((a, b) => a.date.localeCompare(b.date))
   }, [trades])
 
+  const ranges = useMemo<ChartRange[]>(() =>
+    trades.map(t => ({
+      start: String(t.entry_date).slice(0, 10),
+      end: String(t.exit_date).slice(0, 10),
+      label: '持仓区间',
+      color: 'rgba(59,130,246,0.08)',
+    })),
+  [trades])
+
   const tag = symbol ? boardTag(symbol) : ''
-  const dateRange = useMemo(() => ({ start: periodStart, end: periodEnd }), [periodStart, periodEnd])
+  const dateRange = useMemo(() => {
+    if (!periodStart || !periodEnd) return { start: periodStart, end: periodEnd }
+    if (dayDiff(periodStart, periodEnd) < 45) {
+      return { start: addDays(periodStart, -30), end: addDays(periodEnd, 15) }
+    }
+    return { start: periodStart, end: periodEnd }
+  }, [periodStart, periodEnd])
 
   return (
     <AnimatePresence>
@@ -178,9 +208,11 @@ export function PicksSymbolKlineModal({ symbol, result, periodStart, periodEnd, 
             <div className="flex-1 overflow-auto p-4">
               <StockPanel
                 symbol={symbol}
+                renderer="lightweight"
                 height={520}
                 dateRange={dateRange}
                 markers={markers}
+                ranges={ranges}
                 showLimitMarkers={false}
                 showMarkerToggle={false}
                 showIntraday={false}
