@@ -36,7 +36,7 @@ from app.data_providers.minute_normalizer import (
 from app.data_providers.minute_stream import iter_minute_frames
 from app.indicators.pipeline import filter_halt_days
 from app.market_time import CN_TZ, cn_now, cn_today
-from app.parquet import parquet_glob, scan_daily_parquet
+from app.parquet import parquet_glob
 from app.services import minute_adjust, preferences
 from app.services.shared_work import SharedWork, WorkBusyError
 from app.tickflow.capabilities import Cap, CapabilitySet
@@ -488,13 +488,8 @@ def _persist_daily_chunks(chunks, repo: KlineRepository) -> int:
                 .sort("date", maintain_order=True)
             )
             for incoming in incoming_month.partition_by("date"):
-                dt = incoming["date"][0]
-                ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
-                target_dir = repo.store.data_dir / "kline_daily" / f"date={ds}"
                 merged = incoming.unique(subset=["symbol", "date"], keep="last")
-                repo.append_daily(merged)
-                for part in target_dir.glob("part-stream-*.parquet"):
-                    part.unlink(missing_ok=True)
+                repo.append_daily(merged, fold_stream_shards=True)
     finally:
         shutil.rmtree(root, ignore_errors=True)
         with contextlib.suppress(OSError):

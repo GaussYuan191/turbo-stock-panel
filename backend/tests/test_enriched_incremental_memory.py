@@ -60,26 +60,30 @@ def test_incremental_batches_preserve_values_and_generation(sample, tmp_path, mo
             out.parent.mkdir(parents=True)
             frame.write_parquet(out)
     monkeypatch.setattr(pipeline, "_load_recent_history", lambda *args, **kwargs: pl.DataFrame())
-    original_compute = pipeline.compute_enriched
+    original_compute = pipeline.compute_enriched_storage
+
+    batch_symbols = []
 
     def bounded_compute(frame, **kwargs):
+        batch_symbols.extend(frame["symbol"].unique().to_list())
         assert frame["symbol"].n_unique() <= 2, "incremental wide compute must be batched"
         return original_compute(frame, **kwargs)
 
-    monkeypatch.setattr(pipeline, "compute_enriched", bounded_compute)
+    monkeypatch.setattr(pipeline, "compute_enriched_storage", bounded_compute)
     generation = get_enriched_generation(tmp_path)
     symbols = raw["symbol"].unique().to_list() if adjustment_only else None
     written = pipeline.run_pipeline(tmp_path, symbols=symbols, new_dates_only=True)
     actual = pl.read_parquet(str(tmp_path / "kline_daily_enriched/**/*.parquet"))
     if adjustment_only:
         actual = actual.select(expected.columns)
+    assert sorted(batch_symbols) == sorted(raw["symbol"].unique().to_list())
     assert written > 0
     assert_frame_equal(actual.sort("symbol", "date"), expected, check_exact=True)
     assert get_enriched_generation(tmp_path) != generation
 
 
 def test_failed_compute_batch_publishes_no_partial_new_dates(sample, tmp_path, monkeypatch):
-    original_compute = pipeline.compute_enriched
+    original_compute = pipeline.compute_enriched_storage
     calls = 0
 
     def fail_second(frame, **kwargs):
@@ -89,7 +93,7 @@ def test_failed_compute_batch_publishes_no_partial_new_dates(sample, tmp_path, m
             raise RuntimeError("batch failed")
         return original_compute(frame, **kwargs)
 
-    monkeypatch.setattr(pipeline, "compute_enriched", fail_second)
+    monkeypatch.setattr(pipeline, "compute_enriched_storage", fail_second)
     monkeypatch.setattr(pipeline, "_load_recent_history", lambda *args, **kwargs: pl.DataFrame())
     generation = get_enriched_generation(tmp_path)
     with pytest.raises(RuntimeError, match="batch failed"):

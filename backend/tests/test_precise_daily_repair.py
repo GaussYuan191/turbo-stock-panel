@@ -200,6 +200,8 @@ def test_repair_requests_full_beijing_day_through_tickflow_adapter(env, monkeypa
         return {A: {"timestamp": [ts], "open": [10.0], "high": [11.0], "low": [9.0],
                     "close": [10.0], "volume": [100.0], "amount": [1000.0]}}
 
+    # Explicitly select the adapter under test; the standard distribution defaults to public_cn.
+    monkeypatch.setattr(kline_sync.preferences, "get_daily_data_provider", lambda: "tickflow")
     monkeypatch.setattr(kline_sync, "iter_daily_frames", REAL_ITER_DAILY_FRAMES)
     monkeypatch.setattr(kline_sync, "get_client", lambda: SimpleNamespace(klines=SimpleNamespace(batch=batch)))
     monkeypatch.setattr(kline_sync, "resolve_limit", lambda *a, **kw: SimpleNamespace(batch=100, rpm=None))
@@ -582,11 +584,11 @@ def test_realtime_matrix_rebuilds_history_after_daily_repair_revision(monkeypatc
     from app.strategy.engine import StrategyDataContext, StrategyEngine
 
     engine = StrategyEngine(strategy_dirs=[])
-    strategy = SimpleNamespace(meta={}, execution_backend="matrix_native",
-                               matrix_strategy=SimpleNamespace(required_warmup_bars=lambda params: 2))
+    strategy = SimpleNamespace(meta={}, basic_filter={}, execution_backend="matrix_native",
+                               matrix_strategy=SimpleNamespace(required_fields=lambda: frozenset({"close"}),
+                                                               required_warmup_bars=lambda params: 2))
     monkeypatch.setattr(engine, "get", lambda sid: strategy)
     monkeypatch.setattr(engine, "resolve_params", lambda *args: {})
-    monkeypatch.setattr(engine, "_matrix_field_columns", lambda *args: {"close"})
     current = frame(TODAY, (A,), (30.0,))
     old_history = pl.concat([frame(BAD_DAY, (A,), (10.0,)), frame(BAD_DAY + timedelta(days=1), (A,), (20.0,))])
     corrected = pl.concat([frame(BAD_DAY, (A,), (5.0,)), frame(BAD_DAY + timedelta(days=1), (A,), (7.0,))])

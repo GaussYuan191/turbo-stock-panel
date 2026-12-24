@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 from app.data_providers.base import ProviderRequestError
-
-logger = logging.getLogger(__name__)
 
 _REFERER = "https://finance.sina.com.cn/"
 _CATALOGS = {
@@ -94,26 +91,19 @@ def get_memberships(get, kind: str) -> list[dict]:
     names = {}
     memberships = defaultdict(set)
 
-    def load_board(board: tuple[str, str]) -> dict[str, str] | None:
+    def load_board(board: tuple[str, str]) -> dict[str, str]:
         code, _ = board
         try:
             return _members(get, code)
         except _OverlappingPagesError:
             # 分页重叠可能同时漏标的，反向重新取该板块，而不是对缺损结果去重。
-            try:
-                return _members(get, code, ascending=False)
-            except ProviderRequestError as exc:
-                logger.warning("新浪板块 %s 反向重试失败，已跳过: %s", code, exc)
-                return None
-        except ProviderRequestError as exc:
-            logger.warning("新浪板块 %s 成分异常，已跳过: %s", code, exc)
-            return None
+            # Partial snapshots carry no coverage metadata. Propagate failures so
+            # the collector cannot publish an incomplete board list as complete.
+            return _members(get, code, ascending=False)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = pool.map(load_board, boards)
         for (_, label), members in zip(boards, results, strict=True):
-            if not members:
-                continue
             for symbol, name in members.items():
                 memberships[symbol].add(label)
                 if name:

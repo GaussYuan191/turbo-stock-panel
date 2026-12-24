@@ -170,6 +170,32 @@ def test_sync_merges_partition_holding_a_realtime_snapshot_with_quote_ts(monkeyp
     assert stored["close"].to_list() == [10.5, 10.8]
 
 
+def test_legacy_shard_survives_failed_publication_and_is_safe_to_retry(monkeypatch, repo):
+    day = date(2020, 1, 2)
+    part = repo.store.data_dir / "kline_daily" / f"date={day}"
+    part.mkdir(parents=True)
+    shard, current = part / "part-stream-0.parquet", part / "part.parquet"
+    pl.concat([_daily("000001.SZ", day), _daily("000002.SZ", day)]).write_parquet(shard)
+    _daily("000002.SZ", day).with_columns(close=pl.lit(12.0)).write_parquet(current)
+    old_files = {p: p.read_bytes() for p in (shard, current)}
+    incoming = _daily("000003.SZ", day)
+
+    def fail_publish(*_args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(repo, "_atomic_write_parquet", fail_publish)
+        with pytest.raises(OSError, match="disk full"):
+            repo.append_daily(incoming, fold_stream_shards=True)
+    assert all(path.read_bytes() == data for path, data in old_files.items())
+
+    repo.append_daily(incoming, fold_stream_shards=True)
+    assert not shard.exists()
+    assert pl.read_parquet(current).select("symbol", "close").rows() == [
+        ("000001.SZ", 10.5), ("000002.SZ", 12.0), ("000003.SZ", 10.5),
+    ]
+
+
 def test_sync_discards_staging_when_streaming_fails(monkeypatch, repo):
     provider = _StreamingProvider(
         [_daily("000001.SZ", date(2020, 1, 2))], error=RuntimeError("network lost")

@@ -218,7 +218,8 @@ def test_desktop_recovers_before_backend_reads_keys_and_preferences(installed, m
     monkeypatch.setattr(desktop, "_wait_for_server", lambda port, timeout, done_event: done_event.wait(1))
     seen = []
 
-    def backend(port, ready):
+    def backend(bound_listener, ready, shutdown):
+        assert bound_listener is listener and not shutdown.is_set()
         seen.append((secrets_store.get_ai_key(), preferences.load().get("onboarding_completed")))
         ready.set()
 
@@ -250,7 +251,8 @@ def test_saved_access_password_is_restored_before_env_bootstrap(installed, monke
     monkeypatch.setattr(desktop, "_wait_for_server", lambda port, timeout, done_event: done_event.wait(1))
     seen = []
 
-    def backend(port, ready):
+    def backend(bound_listener, ready, shutdown):
+        assert bound_listener is listener and not shutdown.is_set()
         seen.append(auth.bootstrap_from_env())
         ready.set()
 

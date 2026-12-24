@@ -1105,7 +1105,9 @@ class PullScheduler:
                 # 避免每次重启立即重拉数百次接口。
                 interval = _interval_seconds(pull)
                 last_run_raw = pull.last_run
-                if last_run_raw:
+                # A gate skip is not a completed pull. Re-entering the trading
+                # window must not postpone the first eligible collection.
+                if last_run_raw and pull.last_status != "skipped":
                     try:
                         last_dt = datetime.fromisoformat(last_run_raw.replace("Z", "+00:00"))
                         if last_dt.tzinfo is None:

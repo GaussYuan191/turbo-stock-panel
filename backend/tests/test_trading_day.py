@@ -19,7 +19,9 @@ CN = timezone(timedelta(hours=8))
 
 
 @pytest.fixture(autouse=True)
-def _clean_cache():
+def _clean_cache(monkeypatch):
+    # These cases exercise the fuyao → tickflow fallback chain, not public_cn over the network.
+    monkeypatch.setattr(trading_day.preferences, "get_realtime_data_provider", lambda: "tickflow")
     reset_cache()
     yield
     reset_cache()

@@ -145,10 +145,11 @@ def test_lifespan_degrades_instead_of_failing_when_lock_held(
 
 
 @pytest.mark.parametrize("acquired", [False, True])
-def test_application_only_recovers_runs_when_it_owns_lock(tmp_path, monkeypatch, acquired):
+@pytest.mark.parametrize("namespace", ["mining", "guardian"])
+def test_application_only_recovers_runs_when_it_owns_lock(tmp_path, monkeypatch, acquired, namespace):
     from app.services.mining_jobs import MiningRunStore
 
-    store = MiningRunStore(tmp_path)
+    store = MiningRunStore(tmp_path, namespace=namespace)
     store.create({}, "fixture", run_id="existing_run")
     store.transition_status("existing_run", "running")
     manifest = store.runs_root / "existing_run" / "manifest.json"
@@ -160,12 +161,16 @@ def test_application_only_recovers_runs_when_it_owns_lock(tmp_path, monkeypatch,
     def stop(**kwargs):
         raise StopAfterManagerInitializationError
 
-    monkeypatch.setattr(main_module, "DataStore", lambda: SimpleNamespace(data_dir=tmp_path))
+    def deferred_store(*, defer_database):
+        assert defer_database is True
+        return SimpleNamespace(data_dir=tmp_path)
+
+    monkeypatch.setattr(main_module, "DataStore", deferred_store)
     monkeypatch.setattr(main_module, "KlineRepository", lambda _: SimpleNamespace(refresh_cache=stop))
     monkeypatch.setattr(main_module.settings, "backtest_matrix_disk_cache_enabled", False)
     monkeypatch.setattr("app.services.auth.bootstrap_from_env", lambda: None)
     monkeypatch.setattr("app.strategy.custom_signals.seed_if_empty", lambda _: 0)
-    monkeypatch.setattr("app.factors.store.load_into_registry", lambda _: 0)
+    monkeypatch.setattr("app.factors.store.load_runtime_registry", lambda _: [])
     app = SimpleNamespace(state=SimpleNamespace(mining_lock_acquired=acquired))
 
     async def exercise():

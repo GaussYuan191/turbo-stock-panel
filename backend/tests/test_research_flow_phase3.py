@@ -109,7 +109,6 @@ def test_persisted_window_works_without_live_history_and_rejects_changed_generat
     pl.DataFrame({"date": [DAY], "consecutive_limit_ups": pl.Series([3], dtype=pl.UInt32)}).write_parquet(part / "part.parquet")
     repo = KlineRepository.__new__(KlineRepository)
     repo.store = SimpleNamespace(data_dir=tmp_path)
-    repo._assert_daily_usable = lambda **kwargs: None
     versions = iter((1, 1, 1, 2))
     repo.get_enriched_generation_snapshot = lambda _: SimpleNamespace(through=lambda end: next(versions))
     columns = ["date", "consecutive_limit_ups"]
