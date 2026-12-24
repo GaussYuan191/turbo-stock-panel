@@ -42,7 +42,7 @@ function SnapshotBacktest({ jobId, nodeId }: { jobId: string; nodeId: string }) 
           <ArrowLeft aria-hidden="true" className="size-4" />返回数据快照
         </Link>}
       />
-      <main className="min-h-0 flex-1 p-3 lg:p-4">
+      <section className="min-h-0 flex-1 p-3 lg:p-4">
         {snapshot.isFetching && !data ? (
           <p role="status" className="p-3 text-sm text-secondary">正在读取固定数据快照…</p>
         ) : snapshot.error || !data?.backtest ? (
@@ -55,7 +55,7 @@ function SnapshotBacktest({ jobId, nodeId }: { jobId: string; nodeId: string }) 
             ref: { job_id: jobId, node_id: nodeId, snapshot_id: data.snapshot_id },
           }} />
         )}
-      </main>
+      </section>
     </div>
   )
 }
@@ -153,7 +153,7 @@ export function Backtest() {
         )}
       />
 
-      <main className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4">
+      <section className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4">
         <p role="note" aria-label="回测说明" className="mb-3 flex items-start gap-2 rounded-btn border border-border/60 bg-surface px-3 py-2 text-xs leading-5 text-secondary">
           <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
           <span>
@@ -168,7 +168,7 @@ export function Backtest() {
           />
         )}
         {activeTab === 'robustness' && <RobustnessValidation />}
-      </main>
+      </section>
 
       {candidatesOpen && (
         <ResearchCandidatesDialog

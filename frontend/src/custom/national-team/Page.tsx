@@ -71,7 +71,7 @@ export function NationalTeam() {
 
   return <div className="min-w-0 pb-6">
     <PageHeader title="国家队持仓" subtitle="基金报告与样本 ETF 日频跟踪" className="max-md:pl-16" />
-    <main className="space-y-4 px-3 pt-4 sm:px-5">
+    <section className="space-y-4 px-3 pt-4 sm:px-5">
       <form className={`${panel} flex flex-wrap items-center gap-x-3 gap-y-2 p-3`} onSubmit={event => {
         event.preventDefault()
         if (valid) setRange(draft)
@@ -243,6 +243,6 @@ export function NationalTeam() {
         ETF 档案汇集沪深交易所份额、东方财富收盘价和基金定期报告持有人数据。指数日K来自本工作台行情。
         {' '}<a href={ARCHIVE} target="_blank" rel="noreferrer" className="text-accent hover:underline">数据来源</a>
       </p>
-    </main>
+    </section>
   </div>
 }

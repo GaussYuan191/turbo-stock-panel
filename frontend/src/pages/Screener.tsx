@@ -5,7 +5,7 @@ import { motion } from 'framer-motion'
 import { ScanSearch, Search, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal } from 'lucide-react'
 import { api, genRuleId, type ScreenerStrategy, type ScreenerResult, type ScreenerResultSummary } from '@/lib/api'
 import { useMinuteBatchQuery } from '@/lib/useMinuteBatchQuery'
-import { fetchDailyBatchChunked } from '@/lib/klineBatchChunked'
+import { fetchDailyBatchIncremental } from '@/lib/klineBatchChunked'
 import { DEFAULT_STRATEGY_NOTIFY_EVENTS } from '@/lib/strategyMonitorEvents'
 import { toast } from '@/components/Toast'
 import { useDataStatus, usePreferences, useCapabilities, useQuoteStatus } from '@/lib/useSharedQueries'
@@ -78,7 +78,7 @@ export function Screener() {
   const [showDefaultParams, setShowDefaultParams] = useState(false)
   const [showComposite, setShowComposite] = useState(false)
   const strategyPool = useStrategyPool()
-  const { pool, addToPool, removeFromPool, prune, metaMap, groups, handleStrategyDeleted } = strategyPool
+  const { pool, addToPool, removeFromPool, prune, metaMap, groups, handleStrategyDeleted, isLoading: poolLoading } = strategyPool
   const [cardSize, setCardSize] = useState<CardSize>(loadCardSize)
   // 日k蜡烛图显示开关（仅当 candle 列可见时才有意义；持久化）
   const [dailyKChartVisible, setDailyKChartVisible] = useState<boolean>(() => storage.screenerCandle.get(true))
@@ -399,7 +399,11 @@ export function Screener() {
     staleTime: isOffHours ? Infinity : 30_000,
     gcTime: 6 * 60 * 60_000,
     refetchOnWindowFocus: !isOffHours,
-    refetchInterval: q => preparationInterval(q.state.data?.status) || (q.state.status === 'error' ? 30_000 : (isOffHours ? false : 60_000)),
+    refetchInterval: q => {
+      const status = q.state.data?.status
+      if (status === 'ready') return false
+      return preparationInterval(status) || (q.state.status === 'error' ? 30_000 : (isOffHours ? false : 60_000))
+    },
     retry: false,
   })
   const preparedAsOf = preparation.data?.status === 'ready' ? preparation.data.as_of : null
@@ -724,7 +728,7 @@ export function Screener() {
   const klineBatch = useQuery({
     queryKey: QK.screenerKlineBatch(`${resultSymbolsKey}|${candleDays}`),
     // 后端单次 symbols 上限 400, 千级行结果按 300/块分块拉取合并
-    queryFn: () => fetchDailyBatchChunked(dailyKSymbols, candleDays),
+    queryFn: () => fetchDailyBatchIncremental(dailyKSymbols, candleDays),
     enabled: dailyKVisible && dailyKSymbols.length > 0,
     staleTime: 5 * 60_000,
     placeholderData: previousData => previousData,
@@ -1202,7 +1206,7 @@ export function Screener() {
               <Layers className="h-3.5 w-3.5" />
               策略库
               <span className="ml-0.5 min-w-[28px] h-4 flex items-center justify-center rounded-full bg-accent/15 text-accent text-[10px] font-bold">
-                {visiblePool.length}/{strategyPresets.length}
+                {poolLoading || strategies.isLoading ? '…' : `${visiblePool.length}/${strategyPresets.length}`}
               </span>
             </button>
             {/* 创建叠加策略 */}
@@ -1266,8 +1270,8 @@ export function Screener() {
         {/* 策略卡片 */}
         {cardSize !== 'hidden' && (
         <section>
-          {strategies.isLoading && <div className="text-sm text-muted">加载中…</div>}
-          {!strategies.isLoading && strategies.isError && (
+          {(strategies.isLoading || poolLoading) && <div className="text-sm text-muted">加载中…</div>}
+          {!strategies.isLoading && !poolLoading && strategies.isError && (
             <div className="flex flex-col items-center gap-2 py-4 text-center border border-dashed border-danger/40 rounded-btn">
               <span className="text-sm text-secondary">策略列表加载失败，请重试；策略池配置本身不受影响。</span>
               <button
@@ -1280,7 +1284,7 @@ export function Screener() {
               </button>
             </div>
           )}
-          {!strategies.isLoading && !strategies.isError && displayPool.length === 0 && (
+          {!strategies.isLoading && !poolLoading && !strategies.isError && displayPool.length === 0 && (
             <div className="py-4 text-center border border-dashed border-border rounded-btn">
               <div className="text-sm text-muted">
                 {pool.length === 0
@@ -1619,7 +1623,7 @@ export function Screener() {
             </motion.div>
           )}
 
-          {!showAll && !result && !run.isPending && (
+          {!showAll && !result && !run.isPending && !poolLoading && !strategies.isLoading && (
             <div className="flex flex-col items-center justify-center py-16 gap-4">
               <div className="w-16 h-16 rounded-2xl bg-accent/5 border border-border flex items-center justify-center">
                 <ScanSearch className="h-7 w-7 text-accent/40" />

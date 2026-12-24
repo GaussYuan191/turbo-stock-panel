@@ -295,7 +295,7 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
         </aside>
 
         {/* Right Reader Workspace */}
-        <main className="min-w-0 flex-1 overflow-y-auto px-5 py-5 lg:px-8 lg:py-6">
+        <section className="min-w-0 flex-1 overflow-y-auto px-5 py-5 lg:px-8 lg:py-6">
           <div className="mx-auto max-w-4xl space-y-5">
             {/* Article Header */}
             <header className="space-y-3 border-b border-border pb-4">
@@ -527,7 +527,7 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
               ) : <div />}
             </footer>
           </div>
-        </main>
+        </section>
       </div>
     </div>
   )

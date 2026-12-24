@@ -224,7 +224,7 @@ export function useStrategyPool() {
     groupNames,
     metaMap,
     archivedIds,
-    isLoading: snapshot.isLoading,
+    isLoading: snapshot.isPending || snapshot.isLoading,
     isError: snapshot.isError,
     addToPool,
     removeFromPool,

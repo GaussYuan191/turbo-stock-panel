@@ -86,6 +86,11 @@ async function bootstrap() {
     applyPageZoom(getPageZoom())
     applyTheme(getTheme())
   })
+  // 并行预取首屏核心接口, 与扩展模块加载重叠, 缩短首屏瀑布流等待。
+  void queryClient.prefetchQuery({ queryKey: QK.preferences, queryFn: api.preferences, staleTime: 30_000 }).catch(() => undefined)
+  void queryClient.prefetchQuery({ queryKey: QK.quoteStatus, queryFn: api.quoteStatus }).catch(() => undefined)
+  void queryClient.prefetchQuery({ queryKey: QK.strategyPool, queryFn: ({ signal }) => api.strategyPoolSnapshot(signal), staleTime: 30_000 }).catch(() => undefined)
+  void queryClient.prefetchQuery({ queryKey: QK.version, queryFn: api.version, staleTime: Infinity }).catch(() => undefined)
   await initializeFrontendExtensions()
   // 页面插件能力桥: 共享 api/QK/cn/format 和宿主 UI 操作，不复制弹窗状态。
   installTspExtBridge({ api, QK, cn, format, ui: stockPreviewUi })

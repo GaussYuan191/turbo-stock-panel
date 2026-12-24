@@ -534,7 +534,7 @@ export function Layout() {
   const { data: pipelineJobs } = useQuery({
     queryKey: QK.pipelineJobs,
     queryFn: () => api.pipelineJobs(1),
-    refetchInterval: (query) => (query.state.data?.active_id ? 2000 : 15000),
+    refetchInterval: (query) => (query.state.data?.active_id ? 2000 : 60_000),
   })
   const isDataSyncing = !!pipelineJobs?.active_id
 
@@ -586,7 +586,7 @@ export function Layout() {
   const { data: sidebarIndexQuotes } = useQuery({
     queryKey: [...QK.indexQuotes, 'sidebar', 'core'] as const,
     queryFn: () => api.indexQuotes(sidebarIndexes.map(p => p.symbol)),
-    enabled: sidebarIndexes.length > 0,
+    enabled: sidebarIndexes.length > 0 && !railMode && quoteStatus?.mode !== 'watchlist',
     placeholderData: (prev) => prev,
   })
 
@@ -639,12 +639,12 @@ export function Layout() {
         ? '关闭实时行情'
         : '开启实时行情'
 
-  // 轮询触发记录总数 → 更新监控中心徽标 (每 15 秒; 后台标签页由 SSE 事件驱动, 不轮询)。
-  // 非交易时段无新告警, 降为 2 分钟兜底
+  // 监控中心徽标: SSE strategy_alert 主动失效刷新; 仅断线或兜底低频轮询
+  const sseConnected = streamStatus === 'connected'
   const alertsTotalQuery = useQuery({
     queryKey: ['alerts-total'],
     queryFn: () => api.alertsList({ days: 7, limit: 1 }),
-    refetchInterval: () => (isTrading ? 15000 : 120000),
+    refetchInterval: () => (sseConnected ? 120_000 : (isTrading ? 15_000 : 120_000)),
     select: (data) => data.total,
   })
   // 只在拿到真实总数时同步徽标 (避免 data=undefined 时传 0 重置 lastSeen)

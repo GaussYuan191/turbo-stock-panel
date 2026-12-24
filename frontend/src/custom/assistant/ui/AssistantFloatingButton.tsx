@@ -33,9 +33,21 @@ function clampPos(pos: BallPos): BallPos {
   // innerWidth/Height 是视觉像素, pos 是布局坐标 (style.left) —
   // 边界须除以 zoom 换算, 否则 90% 缩放下右/下边缘约 10% 区域拖不进去。
   const z = pageZoom()
-  const maxX = Math.max(0, window.innerWidth / z - SIZE)
+  const vw = window.innerWidth / z
+  const maxX = Math.max(0, vw - SIZE)
   const maxY = Math.max(0, window.innerHeight / z - SIZE)
-  return { x: Math.min(Math.max(pos.x, 0), maxX), y: Math.min(Math.max(pos.y, 0), maxY) }
+  const EDGE_PAD = 8
+  const minX = Math.min(EDGE_PAD, maxX)
+  const hiX = Math.max(minX, maxX - EDGE_PAD)
+  const minY = Math.min(EDGE_PAD, maxY)
+  const hiY = Math.max(minY, maxY - EDGE_PAD)
+  let x = Math.min(Math.max(pos.x, minX), hiX)
+  const y = Math.min(Math.max(pos.y, minY), hiY)
+  // 桌面端避开左下角侧栏底部「设置」入口区域, 防止历史坐标遮挡点击。
+  if (vw >= 1024 && x < 252 && y > maxY - 64) {
+    x = Math.min(Math.max(256, minX), hiX)
+  }
+  return { x, y }
 }
 
 function loadPos(): BallPos {
@@ -44,12 +56,16 @@ function loadPos(): BallPos {
     if (raw) {
       const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown }
       if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        return clampPos({ x: parsed.x, y: parsed.y })
+        const clamped = clampPos({ x: parsed.x, y: parsed.y })
+        if (clamped.x !== parsed.x || clamped.y !== parsed.y) {
+          savePos(clamped)
+        }
+        return clamped
       }
     }
   } catch { /* 存储不可用时用默认位置 */ }
   const z = pageZoom()
-  return { x: window.innerWidth / z - SIZE - 24, y: window.innerHeight / z - SIZE - 152 }
+  return clampPos({ x: window.innerWidth / z - SIZE - 24, y: window.innerHeight / z - SIZE - 152 })
 }
 
 function savePos(pos: BallPos) {

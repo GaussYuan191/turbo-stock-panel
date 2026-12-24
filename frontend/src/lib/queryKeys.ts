@@ -295,7 +295,6 @@ export const SSE_INVALIDATE_PREFIXES = [
   // 旧设置里的 'watchlist' 单开关由 useQuoteStream 兼容读取。
   'watchlist-quotes',
   'watchlist-enriched',
-  'quote-status',
   'index-quotes',
   'overview-market',
   'limit-ladder',

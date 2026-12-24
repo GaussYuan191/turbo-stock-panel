@@ -2249,7 +2249,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       return v >= 80 && v <= 480 ? v : 128
     } catch { return 128 }
   })
+  const strategyListMaxHInitRef = useRef(strategyListMaxH)
   useEffect(() => {
+    if (strategyListMaxH === strategyListMaxHInitRef.current) return
+    strategyListMaxHInitRef.current = strategyListMaxH
     try { setUiPref('bt_strategy_list_maxh', String(strategyListMaxH)) } catch { /* 私有模式等 */ }
   }, [strategyListMaxH])
   const listResize = useRef<{ startY: number; startH: number } | null>(null)

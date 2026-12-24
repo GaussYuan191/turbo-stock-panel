@@ -567,7 +567,7 @@ export function BacktestHistory() {
         )}
       />
 
-      <main className="min-h-0 flex-1 space-y-3 p-3 lg:p-4">
+      <section className="min-h-0 flex-1 space-y-3 p-3 lg:p-4">
         <DailyResultStaleNotice result={task?.result} assetType={assetType} />
 
         {/* Freely editable conditions panel */}
@@ -1463,7 +1463,7 @@ export function BacktestHistory() {
             )}
           </section>
         )}
-      </main>
+      </section>
 
       {(() => {
         const filteredTrades = detailTrades.filter(t => {

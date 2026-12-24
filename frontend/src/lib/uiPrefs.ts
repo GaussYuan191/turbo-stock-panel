@@ -162,8 +162,16 @@ async function _doHydrate(): Promise<void> {
         continue
       }
       if (local !== null) {
-        // 本地优先: 用户本次会话改过的值不能被启动时的旧副本盖掉
-        upstream[spec.remote] = toRemote(spec, local)
+        // 仅在本地值与后端副本真实不同时才回写，避免每次刷新都无意义重写 preferences.json
+        const nextVal = toRemote(spec, local)
+        const remoteVal = remote[spec.remote]
+        const same = spec.remote in remote && (
+          remoteVal === nextVal
+          || JSON.stringify(remoteVal) === JSON.stringify(nextVal)
+        )
+        if (!same) {
+          upstream[spec.remote] = nextVal
+        }
         continue
       }
       if (spec.remote in remote) {

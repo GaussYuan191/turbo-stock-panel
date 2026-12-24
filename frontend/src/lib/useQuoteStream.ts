@@ -71,7 +71,8 @@ export function useQuoteStream(
   sseRefreshPages: Record<string, boolean> | undefined,
   onAlert?: (alerts: StrategyAlertEvent[]) => void,
 ) {
-  useDataVersions()
+  const streamStatus = useQuoteStreamStatus()
+  useDataVersions(streamStatus === 'connected')
   const qc = useQueryClient()
   const esRef = useRef<EventSource | null>(null)
   const retryRef = useRef<ReturnType<typeof setTimeout>>()
@@ -192,8 +193,6 @@ export function useQuoteStream(
         if (pages) {
           // 只 invalidate 开启的页面对应的 prefix
           const activePrefixes = SSE_INVALIDATE_PREFIXES.filter((p) => {
-            // 'quote-status' 始终刷新 (全局状态)
-            if (p === 'quote-status') return true
             // 兼容旧配置: 'watchlist' 拆成两个精确前缀后, 未单独设置时沿用旧 'watchlist' 开关
             if (
               (p === 'watchlist-quotes' || p === 'watchlist-enriched') &&
@@ -244,7 +243,16 @@ export function useQuoteStream(
         qc.invalidateQueries({ queryKey: QK.dataStatus })
       })
 
-      es.addEventListener('data_updated', () => {
+      es.addEventListener('data_updated', (e: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(e.data) as { versions?: Record<string, string> }
+          if (parsed?.versions && typeof parsed.versions === 'object') {
+            qc.setQueryData(QK.dataVersions, { versions: parsed.versions })
+            return
+          }
+        } catch {
+          // 载荷缺失或解析失败时回退 HTTP 拉取
+        }
         void qc.invalidateQueries({ queryKey: QK.dataVersions })
       })
 

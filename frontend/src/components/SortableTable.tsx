@@ -111,7 +111,7 @@ export function SortableTable({
       return children
     }
 
-    return topNodes.map(node => {
+    return topNodes.map((node, nodeIdx) => {
       if (!isValidElement(node)) return node
 
       if (node.type === 'thead') {
@@ -119,6 +119,7 @@ export function SortableTable({
         const headerRow = headRows[0] as ReactElement<Record<string, any>>
         const ths = flattenChildren(headerRow.props.children)
         const nextThs = ths.map((th, idx) => {
+          const thKey = isValidElement(th) && th.key != null ? th.key : `st-th-${idx}`
           if (!isValidElement(th) || th.type !== 'th') return th
           const tp = th.props as Record<string, any>
           const text = extractReactText(tp.children).trim()
@@ -131,7 +132,7 @@ export function SortableTable({
             || NON_SORTABLE_LABELS.test(text)
             || hasInteractiveControl(tp.children)
 
-          if (blocked) return th
+          if (blocked) return cloneElement(th, { key: thKey })
 
           const active = sort?.column === idx
           const ariaSort = active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'
@@ -143,6 +144,7 @@ export function SortableTable({
 
           return cloneElement(th, {
             ...tp,
+            key: thKey,
             'aria-sort': ariaSort,
             className: `${cls} cursor-pointer select-none transition-colors hover:text-foreground`.trim(),
             onClick: (e: unknown) => {
@@ -160,7 +162,11 @@ export function SortableTable({
         })
 
         return cloneElement(theadEl, {
-          children: cloneElement(headerRow, { children: nextThs }),
+          key: theadEl.key ?? `st-sec-${nodeIdx}`,
+          children: cloneElement(headerRow, {
+            key: headerRow.key ?? 'st-head-row',
+            children: nextThs,
+          }),
         })
       }
 
@@ -184,11 +190,14 @@ export function SortableTable({
         })
 
         return cloneElement(tbodyEl, {
-          children: indexed.map(item => item.row),
+          key: tbodyEl.key ?? `st-sec-${nodeIdx}`,
+          children: indexed.map(item =>
+            item.row.key != null ? item.row : cloneElement(item.row, { key: `st-row-${item.origIdx}` }),
+          ),
         })
       }
 
-      return node
+      return node.key != null ? node : cloneElement(node as ReactElement<Record<string, any>>, { key: `st-sec-${nodeIdx}` })
     })
   }, [children, sort, disableAutoSort])
 

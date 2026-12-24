@@ -117,7 +117,7 @@ export function Factors() {
         )}
       />
 
-      <main className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4 xl:overflow-hidden">
+      <section className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4 xl:overflow-hidden">
         {activeTab === 'discover' && (
           <FactorDiscovery focusFactor={focusFactor} initialView={discoverView} />
         )}
@@ -164,7 +164,7 @@ export function Factors() {
             onEdit={factorId => patchParams({ tab: 'create', mode: 'editor', edit: factorId, focus: null, view: null })}
           />
         )}
-      </main>
+      </section>
 
       {candidatesOpen && (
         <ResearchCandidatesDialog

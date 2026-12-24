@@ -154,7 +154,7 @@ export function KlineTrainingPage() {
         }
       />
 
-      <main className="mx-auto flex w-full max-w-[1360px] flex-1 flex-col gap-5 overflow-y-auto px-4 py-5 sm:px-6">
+      <section className="mx-auto flex w-full max-w-[1360px] flex-1 flex-col gap-5 overflow-y-auto px-4 py-5 sm:px-6">
         {/* Overview KPI Strip */}
         <section className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           <div className="rounded-card border border-border bg-surface p-4">
@@ -439,7 +439,7 @@ export function KlineTrainingPage() {
             </div>
           )}
         </section>
-      </main>
+      </section>
 
       <CreateTrainingModal
         open={createOpen}

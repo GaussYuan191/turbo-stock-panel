@@ -84,7 +84,11 @@ export function Dashboard() {
     queryKey: QK.overviewPrepare(selectedDate),
     queryFn: () => api.overviewPrepare(selectedDate),
     staleTime: 60_000,
-    refetchInterval: q => preparationInterval(q.state.data?.status) || (q.state.status === 'error' ? 30_000 : 60_000),
+    refetchInterval: q => {
+      const status = q.state.data?.status
+      if (status === 'ready') return false
+      return preparationInterval(status) || (q.state.status === 'error' ? 30_000 : false)
+    },
     retry: false,
   })
   const snapshot = overview.data

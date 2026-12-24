@@ -389,7 +389,7 @@ export function MonitorWidget({ onStockClick, activeSymbol, monitorHref }: {
   const alerts = useQuery({
     queryKey: QK.alerts(),
     queryFn: () => api.alertsList({ days: 7, limit: 10 }),
-    refetchInterval: 10000,
+    refetchInterval: 60_000,
   })
   const events: AlertEvent[] = alerts.data?.alerts ?? []
   // 板块告警进入监控中心，不参与个股切换。

@@ -5,7 +5,7 @@ import { DAILY_DATA_QUERY_PREFIXES, MINUTE_DATA_QUERY_PREFIXES, QK } from './que
 import { useDocumentVisible } from './refreshPolicy'
 
 /** SSE 通知与低频只读版本校准共用出口，行情关闭时仍接收补齐结果。 */
-export function useDataVersions() {
+export function useDataVersions(sseConnected = false) {
   const client = useQueryClient()
   const visible = useDocumentVisible()
   const query = useQuery({
@@ -13,7 +13,7 @@ export function useDataVersions() {
     queryFn: api.dataVersions,
     enabled: visible,
     staleTime: 10_000,
-    refetchInterval: visible ? 30_000 : false,
+    refetchInterval: visible && !sseConnected ? 30_000 : false,
     retry: false,
   })
   const previous = useRef<Record<string, string> | undefined>(undefined)
