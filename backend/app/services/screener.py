@@ -362,13 +362,36 @@ class ScreenerService:
                      "amount", "raw_close", "raw_high", "raw_low", "turnover_rate"]
 
         try:
-            lf = (
-                scan_enriched_parquet(parquet_glob(enriched_dir))
-                .filter((pl.col("date") >= start) & (pl.col("date") <= target_date))
-                .sort(["symbol", "date"])
-            )
-            available = [c for c in read_cols if c in lf.collect_schema().names()]
-            df_hist = lf.select(available).collect()
+            df_hist = None
+            if self.asset_type == "stock" and hasattr(self.repo, "read_store"):
+                df_hist = self.repo.read_store.read_enriched(
+                    start,
+                    target_date,
+                    columns=read_cols,
+                    generation=self.repo.get_matrix_data_generation("stock"),
+                )
+            if df_hist is None:
+                # 仅枚举目标窗口内的分区文件, 避免每次扫描全部 2179 个日期目录
+                part_files: list[str] = []
+                start_s = start.isoformat()
+                end_s = target_date.isoformat()
+                for p in sorted(enriched_dir.glob("date=*")):
+                    if not p.is_dir():
+                        continue
+                    d_str = p.name[5:]
+                    if start_s <= d_str <= end_s:
+                        fp = p / "part.parquet"
+                        if fp.is_file():
+                            part_files.append(str(fp))
+                if not part_files:
+                    return pl.DataFrame()
+                lf = (
+                    scan_enriched_parquet(part_files)
+                    .filter((pl.col("date") >= start) & (pl.col("date") <= target_date))
+                    .sort(["symbol", "date"])
+                )
+                available = [c for c in read_cols if c in lf.collect_schema().names()]
+                df_hist = lf.select(available).collect()
         except Exception as e:  # noqa: BLE001
             logger.warning("load_enriched_history failed: %s", e)
             return pl.DataFrame()
@@ -410,13 +433,12 @@ class ScreenerService:
                     target_date, lookback_days, elapsed, len(df_full))
 
         _history_cache[cache_key] = (now, df_full)
-        # TTL 先清一轮; 仍超上限时按最旧无条件淘汰 — 否则两分钟内出现 >10 个
-        # 不同 (asset_type, date, lookback) 键时全部新鲜、零逐出, 数 GB 宽帧驻留
-        if len(_history_cache) > 10:
+        # TTL 先清一轮; 仍超上限 (2 份) 时按最旧淘汰, 防止宽帧多副本占满内存
+        if len(_history_cache) > 2:
             expired = [k for k, (ts, _) in _history_cache.items() if now - ts > _HISTORY_CACHE_TTL]
             for k in expired:
                 del _history_cache[k]
-            while len(_history_cache) > 10:
+            while len(_history_cache) > 2:
                 oldest = min(_history_cache, key=lambda k: _history_cache[k][0])
                 del _history_cache[oldest]
 

@@ -491,11 +491,6 @@ def _persist_daily_chunks(chunks, repo: KlineRepository) -> int:
                 dt = incoming["date"][0]
                 ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
                 target_dir = repo.store.data_dir / "kline_daily" / f"date={ds}"
-                existing = sorted(target_dir.glob("*.parquet"))
-                if existing:
-                    # 当天分区可能混有实时快照的 quote_ts 列，按存储 schema 合并。
-                    base = scan_daily_parquet(existing, glob=False).collect(engine="streaming")
-                    incoming = pl.concat([base, incoming], how="diagonal_relaxed")
                 merged = incoming.unique(subset=["symbol", "date"], keep="last")
                 repo.append_daily(merged)
                 for part in target_dir.glob("part-stream-*.parquet"):

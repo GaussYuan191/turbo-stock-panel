@@ -12,6 +12,7 @@ import numpy as np
 from app.backtest.matrix import (
     MarketDataMatrix,
     SignalMatrix,
+    active_eval_time_index,
     build_basic_filter_mask,
     make_signal_matrix,
     matrix_feature,
@@ -157,23 +158,38 @@ def rebalance_dates_mask(
     return mask
 
 
+def _eval_time_range(total_rows: int) -> range:
+    """选股单日模式仅计算 target_time 一行; 回测模式计算完整 [0, T)。"""
+    t_only = active_eval_time_index()
+    if t_only is not None and 0 <= t_only < total_rows:
+        return range(t_only, t_only + 1)
+    return range(total_rows)
+
+
 def _row_average_percentiles(vals: np.ndarray, direction: int) -> np.ndarray:
-    """对一维有效数组计算平均并列名次百分位 (0, 1], 方向越大越靠前。"""
+    """对一维有效数组计算平均并列名次百分位 (0, 1], 方向越大越靠前。
+
+    使用向量化 NumPy 边界检测替代纯 Python while 循环，数值结果完全一致。
+    """
     count = vals.size
     if count == 0:
         return np.empty(0, dtype=np.float64)
+    if count == 1:
+        return np.ones(1, dtype=np.float64)
     key = vals if direction >= 0 else -vals
     order = np.argsort(key, kind="stable")
     sorted_key = key[order]
+    diff = np.empty(count, dtype=bool)
+    diff[0] = True
+    diff[1:] = sorted_key[1:] != sorted_key[:-1]
+    starts = np.flatnonzero(diff)
+    ends = np.empty_like(starts)
+    ends[:-1] = starts[1:]
+    ends[-1] = count
+    group_avg = (starts + 1 + ends) * 0.5
+    avg_ranks = np.repeat(group_avg, ends - starts)
     ranks = np.empty(count, dtype=np.float64)
-    start = 0
-    while start < count:
-        end = start + 1
-        while end < count and sorted_key[end] == sorted_key[start]:
-            end += 1
-        avg_rank = (start + 1 + end) * 0.5
-        ranks[order[start:end]] = avg_rank
-        start = end
+    ranks[order] = avg_ranks
     return ranks / float(count)
 
 
@@ -184,7 +200,7 @@ def cross_section_percentile(
 ) -> np.ndarray:
     """逐日截面平均并列名次百分位 (0, 1]; 无效样本保持 NaN。"""
     out = np.full(values.shape, np.nan, dtype=np.float64)
-    for t in range(values.shape[0]):
+    for t in _eval_time_range(values.shape[0]):
         idx = np.flatnonzero(mask[t] & np.isfinite(values[t]))
         if idx.size == 0:
             continue
@@ -195,7 +211,7 @@ def cross_section_percentile(
 def cross_section_zscore(values: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """逐日截面总体标准分 (std==0 时返回 0.0); 无效样本保持 NaN。"""
     out = np.full(values.shape, np.nan, dtype=np.float64)
-    for t in range(values.shape[0]):
+    for t in _eval_time_range(values.shape[0]):
         idx = np.flatnonzero(mask[t] & np.isfinite(values[t]))
         if idx.size == 0:
             continue
@@ -220,7 +236,7 @@ def apply_shortlist_mask(
     """逐日按指定因子截断前 limit 只股票作为候选短名单。"""
     cap = max(1, int(limit))
     out = np.zeros(eligible.shape, dtype=bool)
-    for t in range(eligible.shape[0]):
+    for t in _eval_time_range(eligible.shape[0]):
         idx = np.flatnonzero(eligible[t] & np.isfinite(values[t]))
         if idx.size == 0:
             continue
@@ -299,7 +315,7 @@ def build_rotation_signal_matrix(
     entry = np.zeros(market.shape, dtype=np.uint8)
     exit_ = np.zeros(market.shape, dtype=np.uint8)
 
-    for t in range(market.shape[0]):
+    for t in _eval_time_range(market.shape[0]):
         is_reb = bool(reb_mask[t]) if t < reb_mask.size else True
         idx = np.flatnonzero(valid[t])
         top_entry = np.empty(0, dtype=np.int64)

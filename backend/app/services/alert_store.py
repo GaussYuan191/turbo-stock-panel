@@ -27,6 +27,40 @@ PRUNE_EVERY = 20
 
 _lock = threading.Lock()
 _write_count = 0
+# (path) -> (mtime_ns, size, parsed_events_desc) — 避免每次轮询全文件扫描两次
+_read_cache: dict[Path, tuple[int, int, list[dict]]] = {}
+
+
+def _invalidate_cache_locked(p: Path) -> None:
+    _read_cache.pop(p, None)
+
+
+def _load_events_locked(p: Path) -> list[dict]:
+    """(调用方需持锁) 按 mtime+size 缓存已解析并按 ts 倒序的告警列表。"""
+    if not p.exists():
+        _read_cache.pop(p, None)
+        return []
+    try:
+        st = p.stat()
+    except OSError:
+        _read_cache.pop(p, None)
+        return []
+    cached = _read_cache.get(p)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    events: list[dict] = []
+    with p.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except Exception:
+                continue
+    events.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    _read_cache[p] = (st.st_mtime_ns, st.st_size, events)
+    return events
 
 
 def _path(data_dir: Path) -> Path:
@@ -47,6 +81,7 @@ def append(data_dir: Path, event: dict) -> None:
         if _write_count >= PRUNE_EVERY:
             _write_count = 0
             _prune_locked(p)
+        _invalidate_cache_locked(p)
     _publish_events([event])
 
 
@@ -64,6 +99,7 @@ def append_many(data_dir: Path, events: list[dict]) -> None:
         if _write_count >= PRUNE_EVERY:
             _write_count = 0
             _prune_locked(p)
+        _invalidate_cache_locked(p)
     _publish_events(events)
 
 
@@ -94,40 +130,32 @@ def list_recent(
     """
     import time
     cutoff = (time.time() - days * 86400) * 1000  # 毫秒
-    out: list[dict] = []
     p = _path(data_dir)
-    if not p.exists():
-        return []
     try:
-        with _lock, p.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                except Exception:
-                    continue
-                if ev.get("ts", 0) < cutoff:
-                    continue
-                if source and ev.get("source") != source:
-                    continue
-                if type and ev.get("type") != type:
-                    continue
-                event_symbol = ev.get("symbol") or ""
-                if symbol and symbol not in (event_symbol, event_symbol.partition(".")[0]):
-                    continue
-                if trade_date and (ev.get("monitor_signal") or {}).get("signal_time", "")[:10] != trade_date:
-                    continue
-                if watch_role and watch_role not in (ev.get("watch_roles") or ()):
-                    continue
-                out.append(ev)
+        with _lock:
+            events = _load_events_locked(p)
     except Exception as e:
         logger.warning("alert_store read failed: %s", e)
         return []
-    # 时间倒序 + 截断
-    out.sort(key=lambda x: x.get("ts", 0), reverse=True)
-    return out[:limit]
+    out: list[dict] = []
+    for ev in events:
+        if ev.get("ts", 0) < cutoff:
+            continue
+        if source and ev.get("source") != source:
+            continue
+        if type and ev.get("type") != type:
+            continue
+        event_symbol = ev.get("symbol") or ""
+        if symbol and symbol not in (event_symbol, event_symbol.partition(".")[0]):
+            continue
+        if trade_date and (ev.get("monitor_signal") or {}).get("signal_time", "")[:10] != trade_date:
+            continue
+        if watch_role and watch_role not in (ev.get("watch_roles") or ()):
+            continue
+        out.append(ev)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def clear(data_dir: Path) -> int:
@@ -143,6 +171,7 @@ def clear(data_dir: Path) -> int:
         except Exception:
             pass
         p.write_text("", encoding="utf-8")
+        _invalidate_cache_locked(p)
         return count
 
 
@@ -184,17 +213,16 @@ def delete_one(data_dir: Path, ts: int) -> bool:
         except Exception as e:
             logger.warning("alert_store delete_one write failed: %s", e)
             return False
+        _invalidate_cache_locked(p)
         return True
 
 
 def count(data_dir: Path) -> int:
-    """返回当前记录总数。持锁读, 防与整文件重写并发。"""
+    """返回当前记录总数。复用 mtime 内存缓存, O(1)。"""
     p = _path(data_dir)
-    if not p.exists():
-        return 0
     try:
-        with _lock, p.open("r", encoding="utf-8") as f:
-            return sum(1 for line in f if line.strip())
+        with _lock:
+            return len(_load_events_locked(p))
     except Exception:
         return 0
 
@@ -232,3 +260,4 @@ def _prune_locked(p: Path) -> None:
                 f.write(json.dumps(ev, ensure_ascii=False) + "\n")
     except Exception as e:
         logger.warning("alert_store prune write failed: %s", e)
+    _invalidate_cache_locked(p)

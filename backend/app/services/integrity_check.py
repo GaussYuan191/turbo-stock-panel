@@ -26,10 +26,24 @@ def _report_path(root: Path) -> Path:
     return root / "user_data" / "integrity_report.json"
 
 
+_report_cache: dict[Path, tuple[int, int, dict | None]] = {}
+
+
 def latest_report(root: Path) -> dict | None:
+    path = _report_path(root)
     try:
-        value = json.loads(_report_path(root).read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) and value.get("version") == 1 else None
+        st = path.stat()
+    except OSError:
+        _report_cache.pop(path, None)
+        return None
+    cached = _report_cache.get(path)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        report = value if isinstance(value, dict) and value.get("version") == 1 else None
+        _report_cache[path] = (st.st_mtime_ns, st.st_size, report)
+        return report
     except (OSError, ValueError):
         return None
 
@@ -38,6 +52,7 @@ def _save(root: Path, report: dict) -> None:
     path = _report_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(report, ensure_ascii=False))
+    _report_cache.pop(path, None)
 
 
 def _repairable(issue: data_integrity.IntegrityIssue) -> bool:

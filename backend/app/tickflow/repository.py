@@ -174,6 +174,9 @@ class DataStore:
         with startup_phase(logger, "DuckDB connection"):
             db = duckdb.connect(database=":memory:")
         try:
+            limit = os.environ.get("TICK_DUCKDB_MEMORY_LIMIT", "512MB").strip() or "512MB"
+            db.execute(f"SET memory_limit='{limit.replace(chr(39), '')}'")
+            db.execute("SET threads=4")
             with startup_phase(logger, "DuckDB view registration"):
                 self._register_views(db)
         except BaseException:
@@ -397,6 +400,10 @@ class KlineRepository:
         self._index_inst_glob = parquet_glob(store.data_dir / "instruments_index")
         self._etf_inst_glob = parquet_glob(store.data_dir / "instruments_etf")
 
+        from app.tickflow.read_store import ReadStore
+
+        self.read_store = ReadStore(store.data_dir)
+
     @property
     def db(self) -> duckdb.DuckDBPyConnection:
         return self.store.db
@@ -532,6 +539,9 @@ class KlineRepository:
                         cb()
                     except Exception:  # noqa: BLE001
                         logger.warning("enriched warmup callback failed", exc_info=True)
+                import gc
+
+                gc.collect()
 
         self._warmup_thread = threading.Thread(
             target=_warmup, name="enriched-warmup", daemon=True,
@@ -672,19 +682,22 @@ class KlineRepository:
                 from datetime import timedelta
 
                 from app.indicators.pipeline import compute_enriched_history_window
-                start_full = latest - timedelta(days=300)
+                start_full = latest - timedelta(days=180)
                 read_cols = [c for c in ["symbol", "date", "open", "high", "low", "close",
                                          "volume", "amount", "quote_ts", "raw_close", "raw_high", "raw_low"]
                              if c in df_latest.columns]
-                lf = (
-                    scan_enriched_parquet(self._enriched_glob)
-                    .filter(pl.col("date") >= start_full)
-                    .sort(["symbol", "date"])
-                )
-
                 step = time.perf_counter()
                 logger.info("enriched refresh step start: collect history from %s", start_full)
-                df_hist = guarded_collect(lf.select(read_cols), priority="background")
+                df_hist = self.read_store.read_enriched(
+                    start_full, latest, columns=read_cols, generation=refresh_generation,
+                )
+                if df_hist is None:
+                    lf = (
+                        scan_enriched_parquet(self._enriched_glob)
+                        .filter(pl.col("date") >= start_full)
+                        .sort(["symbol", "date"])
+                    )
+                    df_hist = guarded_collect(lf.select(read_cols), priority="background")
                 logger.info("enriched refresh step done: collect history rows=%d (%.2fs)", len(df_hist), time.perf_counter() - step)
                 if not df_hist.is_empty():
                     instruments = self.get_instruments()
@@ -2114,6 +2127,13 @@ class KlineRepository:
 
     def _scan_daily_symbol(self, symbol: str, start: date, end: date, columns: list[str] | None) -> pl.DataFrame:
         try:
+            gen = self.get_matrix_data_generation("stock")
+            fast = self.read_store.read_enriched(start, end, symbols=[symbol], columns=columns, generation=gen)
+            if fast is not None:
+                return fast
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             lf = scan_enriched_parquet(self._enriched_glob,
                                  cast_options=pl.ScanCastOptions(integer_cast="allow-float")).filter(
                 (pl.col("symbol") == symbol)
@@ -2130,6 +2150,13 @@ class KlineRepository:
             return pl.DataFrame()
 
     def _scan_daily_batch(self, symbols: list[str], start: date, end: date, columns: list[str] | None) -> pl.DataFrame:
+        try:
+            gen = self.get_matrix_data_generation("stock")
+            fast = self.read_store.read_enriched(start, end, symbols=symbols, columns=columns, generation=gen)
+            if fast is not None:
+                return fast
+        except Exception:  # noqa: BLE001
+            pass
         try:
             lf = scan_enriched_parquet(self._enriched_glob,
                                  cast_options=pl.ScanCastOptions(integer_cast="allow-float")).filter(
@@ -2148,6 +2175,14 @@ class KlineRepository:
 
     def _scan_index_daily_symbol(self, symbol: str, start: date, end: date, columns: list[str] | None) -> pl.DataFrame:
         try:
+            fast = self.read_store.read_compact_table(
+                "kline_index_enriched", start=start, end=end, symbols=[symbol], columns=columns
+            )
+            if fast is not None:
+                return fast
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             lf = scan_enriched_parquet(self._index_enriched_glob,
                                  cast_options=pl.ScanCastOptions(integer_cast="allow-float")).filter(
                 (pl.col("symbol") == symbol)
@@ -2164,6 +2199,14 @@ class KlineRepository:
             return pl.DataFrame()
 
     def _scan_etf_daily_symbol(self, symbol: str, start: date, end: date, columns: list[str] | None) -> pl.DataFrame:
+        try:
+            fast = self.read_store.read_compact_table(
+                "kline_etf_enriched", start=start, end=end, symbols=[symbol], columns=columns
+            )
+            if fast is not None:
+                return fast
+        except Exception:  # noqa: BLE001
+            pass
         try:
             lf = scan_enriched_parquet(self._etf_enriched_glob,
                                  cast_options=pl.ScanCastOptions(integer_cast="allow-float")).filter(
@@ -2246,8 +2289,32 @@ class KlineRepository:
         except Exception:  # noqa: BLE001
             return None
 
+    def _partition_date_bounds(self, subdir: str) -> tuple[date | None, date | None]:
+        root = self.store.data_dir / subdir
+        if not root.is_dir():
+            return None, None
+        earliest: date | None = None
+        latest: date | None = None
+        for partition in root.glob("date=*"):
+            if not partition.is_dir():
+                continue
+            try:
+                value = date.fromisoformat(partition.name.removeprefix("date="))
+            except ValueError:
+                continue
+            if not any(partition.glob("*.parquet")):
+                continue
+            if earliest is None or value < earliest:
+                earliest = value
+            if latest is None or value > latest:
+                latest = value
+        return earliest, latest
+
     def earliest_daily_date(self) -> date | None:
-        """本地日K数据的最早日期。"""
+        """本地日K数据的最早日期 (O(1) 分区目录扫描, 不唤醒 DuckDB)。"""
+        earliest, _ = self._partition_date_bounds("kline_daily")
+        if earliest is not None:
+            return earliest
         try:
             res = self.execute_one(
                 "SELECT min(date) FROM kline_daily",
@@ -2296,7 +2363,10 @@ class KlineRepository:
         return out
 
     def latest_daily_date(self) -> date | None:
-        """本地日K数据的最新日期。"""
+        """本地日K数据的最新日期 (O(1) 分区目录扫描, 不唤醒 DuckDB)。"""
+        _, latest = self._partition_date_bounds("kline_daily")
+        if latest is not None:
+            return latest
         try:
             res = self.execute_one(
                 "SELECT max(date) FROM kline_daily",
@@ -2353,6 +2423,9 @@ class KlineRepository:
             return []
 
     def _latest_enriched_date_duckdb(self) -> date | None:
+        _, latest = self._partition_date_bounds("kline_daily_enriched")
+        if latest is not None:
+            return latest
         try:
             res = self.execute_one(
                 "SELECT max(date) FROM kline_enriched",
@@ -2624,9 +2697,11 @@ class KlineRepository:
                          "_enriched_history_start", "_enriched_history_generation", "_enriched_history_snapshot", "_live_agg_cache",
                          "_live_agg_cache_date", "_live_agg_check_date"):
                 setattr(self, name, None)
+            self.read_store.invalidate("kline_daily_enriched")
         elif asset_type in {"etf", "index"}:
             for suffix in ("enriched_cache", "enriched_cache_date", "live_agg_cache", "live_agg_cache_date"):
                 setattr(self, f"_{asset_type}_{suffix}", None)
+            self.read_store.invalidate(enriched_dirname(asset_type))
 
     def append_enriched_asset(self, asset_type: str, df: pl.DataFrame) -> None:
         """按资产类型写入 enriched；stock/index 保持旧目录兼容。"""
@@ -2740,12 +2815,19 @@ class KlineRepository:
             if generation_asset is not None
             else None
         )
-        for date_df in df.partition_by("date"):
-            dt = date_df["date"][0]
-            ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
-            out = base / f"date={ds}" / "part.parquet"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            self._optimistic_upsert_partition(out, date_df, publication)
+        try:
+            for date_df in df.partition_by("date"):
+                dt = date_df["date"][0]
+                ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
+                out = base / f"date={ds}" / "part.parquet"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                self._optimistic_upsert_partition(out, date_df, publication, commit=False)
+            if publication is not None:
+                publication.commit()
+        except BaseException:
+            if publication is not None:
+                publication.abandon()
+            raise
 
     @staticmethod
     def _partition_fingerprint(path: Path) -> tuple[int, int] | None:
@@ -2763,6 +2845,7 @@ class KlineRepository:
         publication: EnrichedPublication | None,
         *,
         retries: int = 3,
+        commit: bool = True,
     ) -> None:
         """单分区 merge-upsert: polars 读/合并/排序在 _write_lock 外, 锁内只做
         指纹校验 + 原子替换 + commit。
@@ -2786,12 +2869,12 @@ class KlineRepository:
             with self._write_lock:
                 if self._partition_fingerprint(out) != base_fp:
                     continue  # 基底被并发写入者改过, 出锁重读重算
-                self._write_partition_locked(out, merged, existing, publication)
+                self._write_partition_locked(out, merged, existing, publication, commit=commit)
             return
         # 乐观重试耗尽 (罕见: 高频并发写同一分区): 退回锁内全量模式保证正确性
         with self._write_lock:
             existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
-            self._write_partition_locked(out, _merge(existing), existing, publication)
+            self._write_partition_locked(out, _merge(existing), existing, publication, commit=commit)
 
     def _write_partition_locked(
         self,
@@ -2799,25 +2882,25 @@ class KlineRepository:
         merged: pl.DataFrame,
         existing: pl.DataFrame,
         publication: EnrichedPublication | None,
+        *,
+        commit: bool = True,
     ) -> None:
-        """锁内的纯文件阶段: 无变化跳过; 否则原子替换 + 提交 generation。"""
+        """锁内的纯文件阶段: 无变化跳过; 否则原子替换, 按 commit 参数决定是否立即提交 generation。"""
         if not existing.is_empty() and existing.equals(merged):
-            if publication is not None:
-                publication.commit()  # 未写入时为无害空提交
+            if publication is not None and commit:
+                publication.commit()
             return
         if publication is None:
             self._atomic_write_parquet(merged, out)
-        else:
-            # 写/提交失败必须结束发布会话, 否则一次瞬时失败会把 publishing
-            # 标记挂到心跳超时, 期间所有读写都报"正在发布"。abandon 按是否
-            # 已有分区落盘决定: 未写入 → 恢复 ready; 已写入 → 保持 fail-closed
-            # (磁盘可能已换新内容, 不能沿用旧 generation 放行缓存)。
+        elif commit:
             try:
                 publication.write_parquet(merged, out)
                 publication.commit()
             except BaseException:
                 publication.abandon()
                 raise
+        else:
+            publication.write_parquet(merged, out)
 
     def merge_live_daily_asset(self, asset_type: str, df: pl.DataFrame) -> None:
         """按 symbol 合并当天指定资产日K分区。用于少量自选实时，不覆盖全市场。"""

@@ -121,7 +121,7 @@ def _gzip_payload(request: Request, payload: dict, *, pref_key: str) -> dict | R
             raw = _dump(payload)
         if len(raw) > 1024:
             return Response(
-                content=gzip.compress(raw, 6),
+                content=gzip.compress(raw, 4),
                 media_type="application/json",
                 headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
             )
@@ -134,7 +134,7 @@ def _gzip_raw(request: Request, raw: bytes, *, pref_key: str) -> Response:
     """已序列化 JSON bytes 的传输压缩: 规则与 _gzip_payload 一致 (偏好/阈值/level)。"""
     if _compress_on(pref_key) and _client_accepts_gzip(request) and len(raw) > 1024:
         return Response(
-            content=gzip.compress(raw, 6),
+            content=gzip.compress(raw, 4),
             media_type="application/json",
             headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
         )

@@ -1097,6 +1097,44 @@ def _select_storage_cols(df: pl.DataFrame) -> pl.DataFrame:
     return df.select(cols)
 
 
+_STORAGE_LIMIT_OUTPUTS = frozenset(
+    {"turnover_rate", "consecutive_limit_ups", "consecutive_limit_downs"}
+)
+
+
+def compute_enriched_storage(
+    raw: pl.DataFrame,
+    factors: pl.DataFrame | None = None,
+    instruments: pl.DataFrame | None = None,
+    historical_shares: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """仅计算 ENRICHED_STORAGE_COLS 所需的复权与涨跌停连板列, 跳过全部宽指标与信号。
+
+    与 ``_select_storage_cols(compute_enriched(...))`` 数学严格等价。
+    """
+    if raw.is_empty():
+        return _select_storage_cols(raw)
+    raw = filter_halt_days(raw)
+    if raw.is_empty():
+        return _select_storage_cols(raw)
+    raw = raw.with_columns(
+        pl.col("close").alias("raw_close"),
+        pl.col("high").alias("raw_high"),
+        pl.col("low").alias("raw_low"),
+    )
+    if factors is not None and not factors.is_empty():
+        raw = _apply_adj_factor(raw, factors)
+    df = raw.sort(["symbol", "date"])
+    if instruments is not None and not instruments.is_empty():
+        df = compute_limit_signals(
+            df,
+            instruments,
+            needed=set(_STORAGE_LIMIT_OUTPUTS),
+            historical_shares=historical_shares,
+        )
+    return _select_storage_cols(df)
+
+
 # ================================================================
 # 异动偏离列 (deviate_3d/10d/30d)
 #
@@ -1161,15 +1199,25 @@ def load_benchmark_momentum(data_dir: Path) -> pl.DataFrame | None:
                 if sym not in bench_of:
                     wanted.append(sym)
                     bench_of[sym] = bench_key
-        lf = scan_daily_parquet(
-            index_glob, cast_options=pl.ScanCastOptions(integer_cast="allow-float")
+        from app.tickflow.read_store import ReadStore
+
+        df_idx = ReadStore(Path(data_dir)).read_compact_table(
+            "kline_index_daily",
+            symbols=wanted,
+            columns=["symbol", "date", "close"],
         )
-        df_idx = (
-            lf.filter(pl.col("symbol").is_in(wanted))
-            .select(["symbol", "date", "close"])
-            .sort(["symbol", "date"])
-            .collect()
-        )
+        if df_idx is None:
+            lf = scan_daily_parquet(
+                index_glob, cast_options=pl.ScanCastOptions(integer_cast="allow-float")
+            )
+            df_idx = (
+                lf.filter(pl.col("symbol").is_in(wanted))
+                .select(["symbol", "date", "close"])
+                .sort(["symbol", "date"])
+                .collect()
+            )
+        else:
+            df_idx = df_idx.sort(["symbol", "date"])
         if not df_idx.is_empty():
             available = set(df_idx["symbol"].to_list())
             picked = [s for s in wanted if s in available]
@@ -1494,7 +1542,7 @@ def _compute_storage_batches(
     parts = []
     for start in range(0, len(symbols), batch_size):
         batch = symbols[start:start + batch_size]
-        part = compute_enriched(
+        part = compute_enriched_storage(
             raw.filter(pl.col("symbol").is_in(batch)),
             factors=factors.filter(pl.col("symbol").is_in(batch)) if not factors.is_empty() else factors,
             instruments=(instruments.filter(pl.col("symbol").is_in(batch))
@@ -1504,7 +1552,7 @@ def _compute_storage_batches(
         )
         # 下一批开始前释放宽表; 分区发布仍在所有计算批次成功之后。
         if not part.is_empty():
-            parts.append(_select_storage_cols(part))
+            parts.append(part)
         del part
     if not parts:
         return _select_storage_cols(raw.head(0))
@@ -1537,6 +1585,7 @@ def recompute_daily_symbols(
     batch_size = max(1, min(preferences.get_enriched_batch_size(), 200))
     publication = EnrichedPublication(root, asset_type, recover=True,
                                      claim_wait_s=_PUBLICATION_CLAIM_WAIT_S, purpose="daily_repair")
+    output_parts: list[pl.DataFrame] = []
     written = 0
     total = (len(selected) + batch_size - 1) // batch_size
     try:
@@ -1556,17 +1605,21 @@ def recompute_daily_symbols(
                         "已加入自检报告，请到 数据→自检/修补 处理后重试"
                     )
                 raise ValueError("原始日K未通过校验或在检查期间发生变化，请重新自检或完成当日日K同步后重试，未发布指标")
-            enriched = compute_enriched(
+            output = compute_enriched_storage(
                 raw,
                 factors=factors.filter(pl.col("symbol").is_in(batch)) if not factors.is_empty() else factors,
                 instruments=instruments.filter(pl.col("symbol").is_in(batch)) if not instruments.is_empty() else instruments,
                 historical_shares=shares.filter(pl.col("symbol").is_in(batch)) if not shares.is_empty() else shares,
-            )
-            output = _select_storage_cols(enriched.filter(pl.col("date") >= start))
-            written += repo.replace_enriched_rows(asset_type, output, start=start, symbols=batch, publication=publication)
+            ).filter(pl.col("date") >= start)
+            if not output.is_empty():
+                output_parts.append(output)
             publication.heartbeat()
             if on_batch_done:
                 on_batch_done(offset // batch_size + 1, total)
+        combined = pl.concat(output_parts, how="diagonal_relaxed") if output_parts else pl.DataFrame()
+        written = repo.replace_enriched_rows(
+            asset_type, combined, start=start, symbols=selected, publication=publication
+        )
         publication.commit()
     except BaseException:
         publication.abandon()

@@ -9,7 +9,9 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+import orjson
 
 from app import __version__
 from app.api import (
@@ -124,9 +126,9 @@ async def _application_lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001
         logger.warning("auth bootstrap failed: %s", e)
 
-    # 数据层
+    # 数据层 (惰性初始化 DuckDB, 避免启动阻塞扫描全部 Parquet footer)
     with startup_phase(logger, "data store initialization"):
-        store = DataStore()
+        store = DataStore(defer_database=True)
     with startup_phase(logger, "repository initialization"):
         repo = KlineRepository(store)
     app.state.datastore = store
@@ -190,7 +192,12 @@ async def _application_lifespan(app: FastAPI):
             logger.warning("enriched generation requires a full rebuild: %s", exc)
     # 指标异步预热标志: enriched 缓存在后台线程构建, 完成后置 True
     app.state.indicators_ready = False
-    repo._on_warmup_done = lambda: setattr(app.state, "indicators_ready", True)  # noqa: SLF001
+
+    def _on_warmup_done() -> None:
+        app.state.indicators_ready = True
+        repo.read_store.ensure_fresh_async(repo)
+
+    repo._on_warmup_done = _on_warmup_done  # noqa: SLF001
 
     # Polars 缓存预热 — enriched 的重计算 (107万行 compute_indicators) 推后台,
     # instruments/index/ETF 仍同步 (毫秒级)。应用立即 ready, 指标算完后自动替换。
@@ -612,11 +619,39 @@ async def lifespan(app: FastAPI):
             mining_process_lock.release()
 
 
+def _safe_orjson_dumps(content) -> bytes:
+    """Fast JSON serialization via orjson, falling back to stdlib json on NaN/Inf/unknown types."""
+    import json
+    from fastapi.encoders import jsonable_encoder
+
+    try:
+        return orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS)
+    except (TypeError, ValueError):
+        encoded = jsonable_encoder(content)
+        try:
+            return orjson.dumps(encoded, option=orjson.OPT_NON_STR_KEYS)
+        except (TypeError, ValueError):
+            return json.dumps(
+                encoded,
+                ensure_ascii=False,
+                allow_nan=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+
+
+class SafeORJSONResponse(Response):
+    media_type = "application/json"
+
+    def render(self, content) -> bytes:
+        return _safe_orjson_dumps(content)
+
+
 app = FastAPI(
     title="Turbo Stock Panel",
     version=__version__,
     description="A 股策略 + 回测面板 — TickFlow 适配",
     lifespan=lifespan,
+    default_response_class=SafeORJSONResponse,
 )
 
 @app.exception_handler(WorkBusyError)
@@ -742,6 +777,10 @@ async def auth_middleware(request: Request, call_next):
     # 未登录: 401(前端跳登录页)
     return JSONResponse(status_code=401, content={"detail": "未登录或会话已过期"})
 
+
+# 响应 gzip 压缩 (level 4: 体积与 level 6 接近，CPU 低 2~3 倍);
+# 已自带 Content-Encoding 的响应 (如 kline.py 手动压缩) 由 GZipMiddleware 自动跳过。
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
 
 if _CORS_ALLOW_ORIGINS:
     app.add_middleware(

@@ -439,6 +439,75 @@ def _build_dividend_table(data_dir: Path) -> pl.DataFrame | None:
     )
 
 
+def _fill_fundamental_segments_fallback(
+    sym_idx: np.ndarray,
+    start_pos: np.ndarray,
+    end_pos: np.ndarray,
+    vals_2d: np.ndarray,
+    out_k_t_n: np.ndarray,
+) -> None:
+    n_cols = vals_2d.shape[1]
+    for r in range(sym_idx.shape[0]):
+        s = int(start_pos[r])
+        e = int(end_pos[r])
+        if e <= s:
+            continue
+        si = int(sym_idx[r])
+        for k in range(n_cols):
+            out_k_t_n[k, s:e, si] = vals_2d[r, k]
+
+
+try:
+    from numba import njit as _numba_njit
+except ImportError:  # pragma: no cover — macOS Intel 等无 numba 平台回退纯 NumPy
+    _fill_fundamental_segments = _fill_fundamental_segments_fallback
+else:
+    @_numba_njit(cache=True)
+    def _fill_fundamental_segments(
+        sym_idx: np.ndarray,
+        start_pos: np.ndarray,
+        end_pos: np.ndarray,
+        vals_2d: np.ndarray,
+        out_k_t_n: np.ndarray,
+    ) -> None:
+        n_cols = vals_2d.shape[1]
+        for r in range(sym_idx.shape[0]):
+            s = start_pos[r]
+            e = end_pos[r]
+            if e <= s:
+                continue
+            si = sym_idx[r]
+            for k in range(n_cols):
+                v = vals_2d[r, k]
+                for t in range(s, e):
+                    out_k_t_n[k, t, si] = v
+
+
+def _snapshot_ipc_path(data_dir: Path, sig: tuple) -> Path:
+    import hashlib
+    import json
+
+    fp = hashlib.sha256(json.dumps(sig, default=str).encode("utf-8")).hexdigest()[:16]
+    cache_dir = data_dir / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir / f"fundamentals_snapshot_v1_{fp}.ipc"
+
+
+def _write_snapshot_ipc(data_dir: Path, path: Path, snapshot: pl.DataFrame) -> None:
+    import os
+
+    tmp = path.with_name(f"{path.name}.tmp")
+    try:
+        snapshot.write_ipc(tmp, compression="uncompressed")
+        os.replace(tmp, path)
+        for old in path.parent.glob("fundamentals_snapshot_v1_*.ipc"):
+            if old != path:
+                old.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.debug("写入财务快照 IPC 缓存失败: %s", exc)
+        tmp.unlink(missing_ok=True)
+
+
 def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
     """读取财务指标快照并按公告日点时合并三表 TTM/单季同比; 文件缺失返回 None。
 
@@ -462,6 +531,17 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
     with _CACHE_LOCK:
         if cache_key in _SNAPSHOT_CACHE:
             return _SNAPSHOT_CACHE[cache_key]
+
+    ipc_path = _snapshot_ipc_path(data_dir, sig)
+    if ipc_path.is_file():
+        try:
+            snapshot = pl.read_ipc(ipc_path)
+            with _CACHE_LOCK:
+                _SNAPSHOT_CACHE.clear()
+                _SNAPSHOT_CACHE[cache_key] = snapshot
+            return snapshot
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            logger.debug("读取财务快照 IPC 缓存失败，重建: %s", exc)
 
     try:
         frame = pl.read_parquet(metrics_path, glob=False)
@@ -566,6 +646,7 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
         )
         snapshot = merged
 
+    _write_snapshot_ipc(data_dir, ipc_path, snapshot)
     with _CACHE_LOCK:
         _SNAPSHOT_CACHE.clear()
         _SNAPSHOT_CACHE[cache_key] = snapshot
@@ -713,27 +794,57 @@ def build_fundamental_matrices(
     labels = market.timestamp_labels
     label_dates = np.array([label[:10] for label in labels], dtype="datetime64[D]")
 
-    raw_columns = {
-        col: np.full(shape, np.nan, dtype=np.float32)
-        for col in columns
-    }
-    announce_text = snapshot["announce_date"].cast(pl.Utf8).str.slice(0, 10)
-    for row_index, symbol in enumerate(snapshot["symbol"].to_list()):
-        column_index = asset_index.get(symbol)
-        if column_index is None:
-            continue
-        announce = announce_text[row_index]
-        if announce is None:
-            continue
-        # 公告日之后 (严格大于) 的首个时间行索引
-        start = int(np.searchsorted(label_dates, np.datetime64(announce, "D"), side="right"))
-        if start >= shape[0]:
-            continue
-        for column, target in raw_columns.items():
-            value = snapshot[column][row_index]
-            numeric = float("nan") if value is None else float(value)
-            # 新一期该指标为空时必须覆盖旧值为 NaN, 防止同一行混用两期报告。
-            target[start:, column_index] = numeric if np.isfinite(numeric) else np.nan
+    s_sub = snapshot.filter(pl.col("symbol").is_in(list(asset_index)))
+    raw_columns: dict[str, np.ndarray]
+    if s_sub.is_empty() or shape[0] == 0 or shape[1] == 0:
+        raw_columns = {
+            col: np.full(shape, np.nan, dtype=np.float32)
+            for col in columns
+        }
+    else:
+        s_sub = s_sub.with_columns([
+            pl.col("announce_date").cast(pl.Utf8).str.slice(0, 10).str.to_date(strict=False).alias("_ann_dt"),
+            pl.arange(0, s_sub.height, eager=False).alias("_orig_ord"),
+        ]).filter(pl.col("_ann_dt").is_not_null())
+        if s_sub.is_empty():
+            raw_columns = {
+                col: np.full(shape, np.nan, dtype=np.float32)
+                for col in columns
+            }
+        else:
+            # 稳定排序按 (symbol, announce_date, 原始行序) 保留与逐行覆盖完全一致的语义
+            s_sub = s_sub.sort(["symbol", "_ann_dt", "_orig_ord"])
+            ann_np = s_sub["_ann_dt"].to_numpy().astype("datetime64[D]")
+            sym_idx = s_sub["symbol"].replace_strict(asset_index).to_numpy().astype(np.int64)
+            start_pos = np.searchsorted(label_dates, ann_np, side="right").astype(np.int64)
+            valid = start_pos < shape[0]
+            if not np.any(valid):
+                raw_columns = {
+                    col: np.full(shape, np.nan, dtype=np.float32)
+                    for col in columns
+                }
+            else:
+                sym_idx = sym_idx[valid]
+                start_pos = start_pos[valid]
+                n_rows = sym_idx.size
+                is_last = np.empty(n_rows, dtype=bool)
+                is_last[:-1] = sym_idx[:-1] != sym_idx[1:]
+                is_last[-1] = True
+                end_pos = np.where(is_last, shape[0], np.roll(start_pos, -1)).astype(np.int64)
+                vals_2d = np.ascontiguousarray(
+                    s_sub.select([
+                        pl.when(pl.col(c).cast(pl.Float64).is_finite())
+                        .then(pl.col(c).cast(pl.Float64))
+                        .otherwise(None)
+                        .cast(pl.Float32)
+                        .alias(c)
+                        for c in columns
+                    ]).to_numpy()[valid],
+                    dtype=np.float32,
+                )
+                out_k_t_n = np.full((len(columns), shape[0], shape[1]), np.nan, dtype=np.float32)
+                _fill_fundamental_segments(sym_idx, start_pos, end_pos, vals_2d, out_k_t_n)
+                raw_columns = {col: out_k_t_n[idx] for idx, col in enumerate(columns)}
 
     quote = market.fields.get("raw_close", market.close)
     total_shares = _broadcast_shares(market.fields.get("total_shares"), shape)

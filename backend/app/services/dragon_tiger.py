@@ -18,6 +18,9 @@ import contextlib
 import json
 import logging
 import re
+import threading
+import time
+from collections import OrderedDict
 from datetime import date as date_cls
 from pathlib import Path
 from typing import ClassVar
@@ -28,6 +31,13 @@ logger = logging.getLogger(__name__)
 
 _BOARDS = ("all", "org", "hot_money")
 _DATE_DIR_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})$")
+_MEM_CACHE_LOCK = threading.Lock()
+_HIST_MEM_CACHE: OrderedDict[tuple[str, str], dict] = OrderedDict()
+_HIST_MEM_MAX = 64
+_TODAY_SWR_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_TODAY_FRESH_S = 120.0
+_TODAY_STALE_S = 600.0
+_TODAY_REFRESHING: set[tuple[str, str]] = set()
 
 
 def _local_trading_days(data_dir: Path) -> list[date_cls]:
@@ -376,11 +386,64 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
     trade_date = resolve_trade_date(data_dir, target)
     today = cn_today()
 
-    # 历史日缓存优先 (纯本地, 不触发插件注册表加载)
+    # 历史日缓存优先 (内存 LRU + 纯本地文件, 不触发插件注册表加载)
     if trade_date is not None and trade_date < today:
+        hkey = (str(data_dir), trade_date.isoformat())
+        with _MEM_CACHE_LOCK:
+            mem_hit = _HIST_MEM_CACHE.get(hkey)
+            if mem_hit is not None:
+                _HIST_MEM_CACHE.move_to_end(hkey)
+                return mem_hit
         cached = _load_cache(_cache_path(data_dir, trade_date))
         if cached is not None:
+            with _MEM_CACHE_LOCK:
+                _HIST_MEM_CACHE[hkey] = cached
+                _HIST_MEM_CACHE.move_to_end(hkey)
+                while len(_HIST_MEM_CACHE) > _HIST_MEM_MAX:
+                    _HIST_MEM_CACHE.popitem(last=False)
             return cached
+    else:
+        tkey = (str(data_dir), trade_date.isoformat() if trade_date is not None else "latest")
+        now_mono = time.monotonic()
+        with _MEM_CACHE_LOCK:
+            entry = _TODAY_SWR_CACHE.get(tkey)
+            if entry is not None:
+                age = now_mono - entry[0]
+                if age < _TODAY_FRESH_S:
+                    return entry[1]
+                if age < _TODAY_STALE_S:
+                    if tkey not in _TODAY_REFRESHING:
+                        _TODAY_REFRESHING.add(tkey)
+
+                        def _bg_refresh() -> None:
+                            try:
+                                fresh = _fetch_dragon_tiger_uncached(data_dir, trade_date, today)
+                                with _MEM_CACHE_LOCK:
+                                    _TODAY_SWR_CACHE[tkey] = (time.monotonic(), fresh)
+                            finally:
+                                with _MEM_CACHE_LOCK:
+                                    _TODAY_REFRESHING.discard(tkey)
+
+                        threading.Thread(target=_bg_refresh, name="dragon-tiger-swr", daemon=True).start()
+                    return entry[1]
+
+    result = _fetch_dragon_tiger_uncached(data_dir, trade_date, today)
+    if trade_date is not None and trade_date < today and result.get("state") == "ok":
+        hkey = (str(data_dir), trade_date.isoformat())
+        with _MEM_CACHE_LOCK:
+            _HIST_MEM_CACHE[hkey] = result
+            _HIST_MEM_CACHE.move_to_end(hkey)
+            while len(_HIST_MEM_CACHE) > _HIST_MEM_MAX:
+                _HIST_MEM_CACHE.popitem(last=False)
+    elif trade_date is None or trade_date >= today:
+        tkey = (str(data_dir), trade_date.isoformat() if trade_date is not None else "latest")
+        if result.get("state") in {"ok", "fallback_prev", "source_unavailable"}:
+            with _MEM_CACHE_LOCK:
+                _TODAY_SWR_CACHE[tkey] = (time.monotonic(), result)
+    return result
+
+
+def _fetch_dragon_tiger_uncached(data_dir: Path, trade_date: date_cls | None, today: date_cls) -> dict:
 
     provider = _provider()
     if provider is None:

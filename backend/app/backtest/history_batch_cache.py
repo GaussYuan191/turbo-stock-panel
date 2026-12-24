@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,10 +19,11 @@ logger = logging.getLogger(__name__)
 
 CACHE_DIR_NAME = "history_batch_cache"
 CACHE_RETENTION_DAYS = 7
+_MAX_MEM_ENTRIES = 4
 _CACHE_KEY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_[a-f0-9]{12}$")
 
 _lock = threading.Lock()
-_mem_cache: dict[str, tuple[int, int, dict[str, Any]]] = {}
+_mem_cache: OrderedDict[str, tuple[int, int, dict[str, Any]]] = OrderedDict()
 
 
 def _cache_dir(data_dir: Path) -> Path:
@@ -30,6 +32,17 @@ def _cache_dir(data_dir: Path) -> Path:
 
 def _cache_path(data_dir: Path, cache_key: str) -> Path:
     return _cache_dir(data_dir) / f"{cache_key}.json"
+
+
+def _meta_path(path: Path) -> Path:
+    return path.with_name(f"{path.stem}.meta.json")
+
+
+def _remember_mem_unlocked(key: str, mtime_ns: int, size: int, entry: dict[str, Any]) -> None:
+    _mem_cache[key] = (mtime_ns, size, entry)
+    _mem_cache.move_to_end(key)
+    while len(_mem_cache) > _MAX_MEM_ENTRIES:
+        _mem_cache.popitem(last=False)
 
 
 def _is_valid_cache_key(cache_key: str) -> bool:
@@ -71,7 +84,7 @@ def make_cache_key(cache_date: str, config_hash: str) -> str:
     return f"{cache_date}_{config_hash}"
 
 
-def _read_entry_unlocked(path: Path) -> dict[str, Any] | None:
+def _read_entry_unlocked(path: Path, *, cache_in_memory: bool = True) -> dict[str, Any] | None:
     key = str(path)
     try:
         st = path.stat()
@@ -80,6 +93,7 @@ def _read_entry_unlocked(path: Path) -> dict[str, Any] | None:
         return None
     hit = _mem_cache.get(key)
     if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        _mem_cache.move_to_end(key)
         return hit[2]
     try:
         text = path.read_text(encoding="utf-8")
@@ -91,7 +105,8 @@ def _read_entry_unlocked(path: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(entry, dict):
         return None
-    _mem_cache[key] = (st.st_mtime_ns, st.st_size, entry)
+    if cache_in_memory:
+        _remember_mem_unlocked(key, st.st_mtime_ns, st.st_size, entry)
     return entry
 
 
@@ -133,10 +148,16 @@ def _prune_old_caches_unlocked(base: Path, *, today: date, retention_days: int) 
     cutoff = (today - timedelta(days=retention_days)).isoformat()
     try:
         for file in base.glob("*.json"):
+            if file.name.endswith(".meta.json"):
+                prefix = file.name[:10]
+                if len(prefix) == 10 and prefix[4] == "-" and prefix[7] == "-" and prefix < cutoff:
+                    file.unlink(missing_ok=True)
+                continue
             prefix = file.stem[:10]
             if len(prefix) == 10 and prefix[4] == "-" and prefix[7] == "-" and prefix < cutoff:
                 _mem_cache.pop(str(file), None)
                 file.unlink(missing_ok=True)
+                _meta_path(file).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -190,9 +211,22 @@ def write_cache(
         tmp = path.with_name(f"{path.name}.tmp")
         tmp.write_text(json.dumps(entry, ensure_ascii=False, default=str), encoding="utf-8")
         os.replace(tmp, path)
+        meta_entry = {
+            "cache_key": cache_key,
+            "cache_date": cache_date,
+            "cached_at": cached_at,
+            "summary_meta": entry["summary_meta"],
+        }
+        meta_file = _meta_path(path)
+        meta_tmp = meta_file.with_name(f"{meta_file.name}.tmp")
+        try:
+            meta_tmp.write_text(json.dumps(meta_entry, ensure_ascii=False, default=str), encoding="utf-8")
+            os.replace(meta_tmp, meta_file)
+        except OSError:
+            meta_tmp.unlink(missing_ok=True)
         try:
             st = path.stat()
-            _mem_cache[str(path)] = (st.st_mtime_ns, st.st_size, entry)
+            _remember_mem_unlocked(str(path), st.st_mtime_ns, st.st_size, entry)
         except OSError:
             pass
         _prune_old_caches_unlocked(base, today=today or cn_today(), retention_days=retention_days)
@@ -214,12 +248,24 @@ def list_recent_caches(
     entries: list[dict[str, Any]] = []
     with _lock:
         for file in base.glob("*.json"):
+            if file.name.endswith(".meta.json"):
+                continue
             if not _is_valid_cache_key(file.stem):
                 continue
             prefix = file.stem[:10]
             if prefix < cutoff:
                 continue
-            entry = _read_entry_unlocked(file)
+            entry: dict[str, Any] | None = None
+            meta_file = _meta_path(file)
+            if meta_file.is_file():
+                try:
+                    loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        entry = loaded
+                except (OSError, ValueError):
+                    entry = None
+            if entry is None:
+                entry = _read_entry_unlocked(file, cache_in_memory=False)
             if entry is None:
                 continue
             meta = entry.get("summary_meta") or {}

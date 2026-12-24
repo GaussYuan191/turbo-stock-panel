@@ -449,67 +449,94 @@ def run_history_batch(
     signal_date_str = signal_day.isoformat() if signal_day is not None else None
     target_date_str = target_day.isoformat() if target_day is not None else None
 
-    for idx, (sid, strat, meta) in enumerate(targets):
-        if cancel_event is not None and cancel_event.is_set():
-            as_of, summary = _build_summary(
-                items,
-                skipped_minute,
-                single_day=single_day_mode,
-                signal_date=signal_date_str,
-                target_date=target_date_str,
-            )
-            return _sanitize_json({
-                "run_id": run_id,
-                "config": _config_to_dict(config),
-                "as_of": as_of,
-                "summary": summary,
-                "items": items,
-                "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
-                "error": "cancelled",
-            })
-
-        name = str(meta.get("name") or sid)
-        if progress_cb is not None:
-            progress_cb({
-                "phase": "running",
-                "stage": f"正在回测 ({idx + 1}/{total}): {name}",
-                "done": idx,
-                "total": total,
-                "percent": round((idx / total) * 100.0, 1) if total else 100.0,
-                "strategy_id": sid,
-                "strategy_name": name,
-            })
-
-        scfg = StrategyBacktestConfig(
-            strategy_id=sid,
-            symbols=config.symbols if config.symbols else None,
-            start=signal_day if single_day_mode and signal_day is not None else config.start,
-            end=target_day if single_day_mode and target_day is not None else config.end,
-            params=None,
-            overrides=None,
-            matching=config.matching,
-            entry_fill=config.entry_fill,
-            exit_fill="close_t" if single_day_mode else config.exit_fill,
-            fees_pct=config.fees_pct,
-            commission_pct=config.commission_pct,
-            stamp_tax_pct=config.stamp_tax_pct,
-            slippage_bps=config.slippage_bps,
-            max_positions=config.max_positions,
-            max_exposure_pct=config.max_exposure_pct,
-            initial_capital=config.initial_capital,
-            position_sizing=config.position_sizing,
-            mode=config.mode,
-            holding_days=config.holding_days,
-            asset_type=config.asset_type,
-            regime_filter=config.regime_filter,
-            price_basis=config.price_basis,
-            allow_last_bar_open_entry=single_day_mode,
-        )
-
-        item_t0 = time.perf_counter()
+    # 为批量矩阵策略预先构建一份共享 MarketDataMatrix + MatrixComputeCache，
+    # 消除 56× 重复指纹计算、manifest 扫描、mmap 重开及 ~20× 基本面矩阵重建。
+    shared_market = None
+    shared_compute_cache = None
+    shared_cache_cm = None
+    if config.price_basis != "dynamic" and targets:
         try:
-            res = service.run(scfg, cancel_event=cancel_event, result_policy=result_policy)
-            if res.error == "cancelled":
+            from app.backtest.matrix import MatrixComputeCache
+            from app.backtest.strategy import (
+                StrategyDependencyResolver,
+                _merge_resolved_feature_plans,
+                build_matrix_cache_profile,
+                history_load_start,
+            )
+            from app.config import settings as _settings
+
+            resolver = StrategyDependencyResolver()
+            plans = []
+            max_fwd = max(int(config.holding_days or 5), 1)
+            for sid, strat, meta in targets:
+                if getattr(strat, "execution_backend", "") != "matrix_native":
+                    continue
+                if getattr(strat, "matrix_strategy", None) is None:
+                    continue
+                params = strategy_engine.resolve_params(strat, {})
+                plans.append(
+                    resolver.resolve(
+                        strat,
+                        params=params,
+                        basic_filter=dict(getattr(strat, "basic_filter", None) or {}),
+                        entry_signals=[],
+                        exit_signals=[],
+                        overrides={},
+                        minute_fill=False,
+                        asset_type=config.asset_type,
+                    )
+                )
+                mh = getattr(strat, "max_hold_days", None)
+                if mh:
+                    max_fwd = max(max_fwd, int(mh))
+            if len(plans) >= 2:
+                merged_plan = _merge_resolved_feature_plans(plans)
+                eff_start = signal_day if single_day_mode and signal_day is not None else config.start
+                eff_end = target_day if single_day_mode and target_day is not None else config.end
+                load_start = history_load_start(
+                    service.engine, eff_start, config.asset_type, merged_plan.warmup_bars
+                )
+                load_end = eff_end
+                if config.mode == "full":
+                    load_end = eff_end + timedelta(days=(max_fwd + 5) * 2)
+                cache_profile = build_matrix_cache_profile(
+                    strategy_engine,
+                    config.asset_type,
+                    requested_plan=merged_plan,
+                    requested_forward_bars=max_fwd,
+                    max_disk_bytes=_settings.backtest_matrix_cache_max_mb * 1024 * 1024,
+                )
+                cov_start = history_load_start(
+                    service.engine, eff_start, config.asset_type, cache_profile.warmup_bars
+                )
+                cov_end = eff_end + timedelta(days=(cache_profile.forward_bars + 5) * 2) if config.mode == "full" else eff_end
+                basis_opts = {"price_basis": config.price_basis} if config.price_basis == "hfq" else {}
+                shared_market = service.engine.load_market_data_matrix_for_backtest(
+                    config.symbols if config.symbols else None,
+                    load_start,
+                    load_end,
+                    merged_plan,
+                    asset_type=config.asset_type,
+                    cache_profile=cache_profile,
+                    coverage_start=cov_start,
+                    coverage_end=cov_end,
+                    **basis_opts,
+                )
+                shared_compute_cache = MatrixComputeCache(max_bytes=256 * 1024 * 1024)
+                shared_cache_cm = shared_compute_cache.activate(shared_market)
+                shared_cache_cm.__enter__()
+        except Exception:  # noqa: BLE001 — 共享矩阵失败时自动回退逐策略路径
+            if shared_cache_cm is not None:
+                shared_cache_cm.__exit__(None, None, None)
+                shared_cache_cm = None
+            if shared_compute_cache is not None:
+                shared_compute_cache.close()
+                shared_compute_cache = None
+            shared_market = None
+
+    try:
+        for idx, (sid, strat, meta) in enumerate(targets):
+            if cancel_event is not None and cancel_event.is_set():
                 as_of, summary = _build_summary(
                     items,
                     skipped_minute,
@@ -526,38 +553,177 @@ def run_history_batch(
                     "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
                     "error": "cancelled",
                 })
-            if single_day_mode and res.error == "在指定区间内未产生买入信号":
-                item = {
+
+            name = str(meta.get("name") or sid)
+            if progress_cb is not None:
+                progress_cb({
+                    "phase": "running",
+                    "stage": f"正在回测 ({idx + 1}/{total}): {name}",
+                    "done": idx,
+                    "total": total,
+                    "percent": round((idx / total) * 100.0, 1) if total else 100.0,
                     "strategy_id": sid,
                     "strategy_name": name,
-                    "description": str(meta.get("description") or ""),
-                    "source": str(getattr(strat, "source", meta.get("source") or "")),
-                    "group": meta.get("group") or meta.get("category") or None,
-                    "regime_label": meta.get("regime_label") or None,
-                    "status": "ok",
-                    "error": None,
-                    "as_of": target_date_str,
-                    "period_returns": {"as_of": target_date_str, "day": None, "week": None, "month": None},
-                    "stats": {
-                        "total_return": None,
-                        "annual_return": None,
-                        "max_drawdown": None,
-                        "sharpe": None,
-                        "win_rate": None,
-                        "profit_loss_ratio": None,
-                        "total_trades": 0,
-                        "final_equity": _finite(config.initial_capital),
-                        "benchmark_return": None,
-                        "excess_return": None,
-                        "trading_days": 0,
-                    },
-                    "stock_count": 0,
-                    "holding_count": 0,
-                    "stocks": [],
-                    "trades": [],
-                    "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
+                })
+
+            scfg = StrategyBacktestConfig(
+                strategy_id=sid,
+                symbols=config.symbols if config.symbols else None,
+                start=signal_day if single_day_mode and signal_day is not None else config.start,
+                end=target_day if single_day_mode and target_day is not None else config.end,
+                params=None,
+                overrides=None,
+                matching=config.matching,
+                entry_fill=config.entry_fill,
+                exit_fill="close_t" if single_day_mode else config.exit_fill,
+                fees_pct=config.fees_pct,
+                commission_pct=config.commission_pct,
+                stamp_tax_pct=config.stamp_tax_pct,
+                slippage_bps=config.slippage_bps,
+                max_positions=config.max_positions,
+                max_exposure_pct=config.max_exposure_pct,
+                initial_capital=config.initial_capital,
+                position_sizing=config.position_sizing,
+                mode=config.mode,
+                holding_days=config.holding_days,
+                asset_type=config.asset_type,
+                regime_filter=config.regime_filter,
+                price_basis=config.price_basis,
+                allow_last_bar_open_entry=single_day_mode,
+            )
+
+            item_t0 = time.perf_counter()
+            try:
+                prepared_target = None
+                if shared_market is not None and getattr(strat, "execution_backend", "") == "matrix_native":
+                    try:
+                        prepared_target = service.prepare_matrix_optimization(
+                            [scfg],
+                            market_data_override=shared_market,
+                            compute_cache_override=shared_compute_cache,
+                        )
+                    except Exception:  # noqa: BLE001 — 单策略准备失败回退标准路径
+                        prepared_target = None
+                run_kwargs: dict[str, Any] = {
+                    "cancel_event": cancel_event,
+                    "result_policy": result_policy,
                 }
-            elif res.error:
+                if prepared_target is not None:
+                    run_kwargs["prepared"] = prepared_target
+                res = service.run(scfg, **run_kwargs)
+                if res.error == "cancelled":
+                    as_of, summary = _build_summary(
+                        items,
+                        skipped_minute,
+                        single_day=single_day_mode,
+                        signal_date=signal_date_str,
+                        target_date=target_date_str,
+                    )
+                    return _sanitize_json({
+                        "run_id": run_id,
+                        "config": _config_to_dict(config),
+                        "as_of": as_of,
+                        "summary": summary,
+                        "items": items,
+                        "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+                        "error": "cancelled",
+                    })
+                if single_day_mode and res.error == "在指定区间内未产生买入信号":
+                    item = {
+                        "strategy_id": sid,
+                        "strategy_name": name,
+                        "description": str(meta.get("description") or ""),
+                        "source": str(getattr(strat, "source", meta.get("source") or "")),
+                        "group": meta.get("group") or meta.get("category") or None,
+                        "regime_label": meta.get("regime_label") or None,
+                        "status": "ok",
+                        "error": None,
+                        "as_of": target_date_str,
+                        "period_returns": {"as_of": target_date_str, "day": None, "week": None, "month": None},
+                        "stats": {
+                            "total_return": None,
+                            "annual_return": None,
+                            "max_drawdown": None,
+                            "sharpe": None,
+                            "win_rate": None,
+                            "profit_loss_ratio": None,
+                            "total_trades": 0,
+                            "final_equity": _finite(config.initial_capital),
+                            "benchmark_return": None,
+                            "excess_return": None,
+                            "trading_days": 0,
+                        },
+                        "stock_count": 0,
+                        "holding_count": 0,
+                        "stocks": [],
+                        "trades": [],
+                        "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
+                    }
+                elif res.error:
+                    item = {
+                        "strategy_id": sid,
+                        "strategy_name": name,
+                        "description": str(meta.get("description") or ""),
+                        "source": str(getattr(strat, "source", meta.get("source") or "")),
+                        "group": meta.get("group") or meta.get("category") or None,
+                        "regime_label": meta.get("regime_label") or None,
+                        "status": "error",
+                        "error": str(res.error),
+                        "as_of": None,
+                        "period_returns": {"as_of": None, "day": None, "week": None, "month": None},
+                        "stats": {},
+                        "stock_count": 0,
+                        "holding_count": 0,
+                        "stocks": [],
+                        "trades": [],
+                        "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
+                    }
+                else:
+                    stats = res.stats or {}
+                    period_returns = compute_period_returns(res.equity_curve, config.initial_capital)
+                    stocks = build_stock_summaries(res.per_symbol_stats, res.trades)
+                    total_return = _finite(stats.get("total_return"))
+                    benchmark_return = _finite(stats.get("benchmark_return"))
+                    if benchmark_return is None:
+                        benchmark_return = _extract_benchmark_return(res.benchmark_curve)
+                    excess_return = _finite(stats.get("excess_return"))
+                    if excess_return is None and total_return is not None and benchmark_return is not None:
+                        excess_return = _finite(total_return - benchmark_return)
+                    trading_days_raw = stats.get("trading_days")
+                    if not isinstance(trading_days_raw, (int, float)):
+                        trading_days_raw = len(res.equity_curve)
+                    item = {
+                        "strategy_id": sid,
+                        "strategy_name": name,
+                        "description": str(meta.get("description") or ""),
+                        "source": str(getattr(strat, "source", meta.get("source") or "")),
+                        "group": meta.get("group") or meta.get("category") or None,
+                        "regime_label": meta.get("regime_label") or None,
+                        "status": "ok",
+                        "error": None,
+                        "as_of": period_returns["as_of"],
+                        "period_returns": period_returns,
+                        "stats": {
+                            "total_return": total_return,
+                            "annual_return": _finite(stats.get("annual_return")),
+                            "max_drawdown": _finite(stats.get("max_drawdown")),
+                            "sharpe": _finite(stats.get("sharpe")),
+                            "win_rate": _finite(stats.get("win_rate")),
+                            "profit_loss_ratio": _finite(stats.get("profit_loss_ratio")),
+                            "total_trades": int(stats.get("total_trades") or len(res.trades)),
+                            "final_equity": _finite(stats.get("final_equity")),
+                            "benchmark_return": benchmark_return,
+                            "excess_return": excess_return,
+                            "trading_days": int(trading_days_raw),
+                        },
+                        "stock_count": len(stocks),
+                        "holding_count": sum(1 for st in stocks if st["is_holding"]),
+                        "stocks": stocks,
+                        "trades": res.trades,
+                        "elapsed_ms": round(float(res.elapsed_ms or (time.perf_counter() - item_t0) * 1000), 1),
+                    }
+                del res
+            except Exception as exc:  # noqa: BLE001 - isolate single-strategy errors
                 item = {
                     "strategy_id": sid,
                     "strategy_name": name,
@@ -566,7 +732,7 @@ def run_history_batch(
                     "group": meta.get("group") or meta.get("category") or None,
                     "regime_label": meta.get("regime_label") or None,
                     "status": "error",
-                    "error": str(res.error),
+                    "error": str(exc),
                     "as_of": None,
                     "period_returns": {"as_of": None, "day": None, "week": None, "month": None},
                     "stats": {},
@@ -576,86 +742,35 @@ def run_history_batch(
                     "trades": [],
                     "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
                 }
-            else:
-                stats = res.stats or {}
-                period_returns = compute_period_returns(res.equity_curve, config.initial_capital)
-                stocks = build_stock_summaries(res.per_symbol_stats, res.trades)
-                total_return = _finite(stats.get("total_return"))
-                benchmark_return = _finite(stats.get("benchmark_return"))
-                if benchmark_return is None:
-                    benchmark_return = _extract_benchmark_return(res.benchmark_curve)
-                excess_return = _finite(stats.get("excess_return"))
-                if excess_return is None and total_return is not None and benchmark_return is not None:
-                    excess_return = _finite(total_return - benchmark_return)
-                trading_days_raw = stats.get("trading_days")
-                if not isinstance(trading_days_raw, (int, float)):
-                    trading_days_raw = len(res.equity_curve)
-                item = {
+
+            item = _sanitize_json(item)
+            items.append(item)
+            if progress_cb is not None:
+                progress_cb({
+                    "phase": "running",
+                    "stage": f"已完成 ({idx + 1}/{total}): {name}",
+                    "done": idx + 1,
+                    "total": total,
+                    "percent": round(((idx + 1) / total) * 100.0, 1) if total else 100.0,
                     "strategy_id": sid,
                     "strategy_name": name,
-                    "description": str(meta.get("description") or ""),
-                    "source": str(getattr(strat, "source", meta.get("source") or "")),
-                    "group": meta.get("group") or meta.get("category") or None,
-                    "regime_label": meta.get("regime_label") or None,
-                    "status": "ok",
-                    "error": None,
-                    "as_of": period_returns["as_of"],
-                    "period_returns": period_returns,
-                    "stats": {
-                        "total_return": total_return,
-                        "annual_return": _finite(stats.get("annual_return")),
-                        "max_drawdown": _finite(stats.get("max_drawdown")),
-                        "sharpe": _finite(stats.get("sharpe")),
-                        "win_rate": _finite(stats.get("win_rate")),
-                        "profit_loss_ratio": _finite(stats.get("profit_loss_ratio")),
-                        "total_trades": int(stats.get("total_trades") or len(res.trades)),
-                        "final_equity": _finite(stats.get("final_equity")),
-                        "benchmark_return": benchmark_return,
-                        "excess_return": excess_return,
-                        "trading_days": int(trading_days_raw),
-                    },
-                    "stock_count": len(stocks),
-                    "holding_count": sum(1 for st in stocks if st["is_holding"]),
-                    "stocks": stocks,
-                    "trades": res.trades,
-                    "elapsed_ms": round(float(res.elapsed_ms or (time.perf_counter() - item_t0) * 1000), 1),
-                }
-            del res
-        except Exception as exc:  # noqa: BLE001 - isolate single-strategy errors
-            item = {
-                "strategy_id": sid,
-                "strategy_name": name,
-                "description": str(meta.get("description") or ""),
-                "source": str(getattr(strat, "source", meta.get("source") or "")),
-                "group": meta.get("group") or meta.get("category") or None,
-                "regime_label": meta.get("regime_label") or None,
-                "status": "error",
-                "error": str(exc),
-                "as_of": None,
-                "period_returns": {"as_of": None, "day": None, "week": None, "month": None},
-                "stats": {},
-                "stock_count": 0,
-                "holding_count": 0,
-                "stocks": [],
-                "trades": [],
-                "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
-            }
+                    "item": item,
+                })
+            if (idx + 1) % 8 == 0:
+                gc.collect()
 
-        item = _sanitize_json(item)
-        items.append(item)
-        if progress_cb is not None:
-            progress_cb({
-                "phase": "running",
-                "stage": f"已完成 ({idx + 1}/{total}): {name}",
-                "done": idx + 1,
-                "total": total,
-                "percent": round(((idx + 1) / total) * 100.0, 1) if total else 100.0,
-                "strategy_id": sid,
-                "strategy_name": name,
-                "item": item,
-            })
-        if (idx + 1) % 8 == 0:
-            gc.collect()
+    finally:
+        if shared_cache_cm is not None:
+            shared_cache_cm.__exit__(None, None, None)
+        if shared_compute_cache is not None:
+            shared_compute_cache.close()
+        if shared_market is not None:
+            close_fn = getattr(shared_market, "close_mmap", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
 
     as_of, summary = _build_summary(
         items,

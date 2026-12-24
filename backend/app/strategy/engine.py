@@ -313,6 +313,8 @@ class StrategyEngine:
         # 失效: 指纹含 enriched generation + 窗口范围 (数据/窗口变化自动重建),
         # reload/删除策略时与 _realtime_matrices 一同清空。
         self._shared_matrix_cache: dict[tuple, Any] = {}
+        # 单日 target_frame 缓存 (最多保留 2 份), 避免 52 个矩阵策略重复过滤 140 万行
+        self._target_frame_cache: dict[tuple, pl.DataFrame] = {}
         # 可选的 override 加载器: 叠加策略执行时用它查子策略的用户覆盖配置,
         # 保证 composite 内跑子策略与单独跑子策略使用同一口径(CONTRIBUTING §5.1)。
         # None 时(测试/无 data_dir) 子策略用默认参数, 不报错。
@@ -346,7 +348,19 @@ class StrategyEngine:
                         })
                         continue
                     if strategy_id in candidates:
-                        previous_path = candidate_paths.pop(strategy_id)
+                        existing = candidates[strategy_id]
+                        previous_path = candidate_paths[strategy_id]
+                        # 升级兼容: 内置策略与历史遗留的 custom/ 副本重名时保留内置版本，
+                        # 避免升级后双方被同时移除；用户目录内部重名仍按冲突报错。
+                        if existing.source == "builtin" and s.source != "builtin":
+                            logger.warning(
+                                "strategy id %r in %s collides with builtin %s; keeping builtin copy",
+                                strategy_id,
+                                f,
+                                previous_path,
+                            )
+                            continue
+                        candidate_paths.pop(strategy_id)
                         candidates.pop(strategy_id)
                         duplicate_ids.add(strategy_id)
                         message = f"duplicate strategy id {strategy_id!r}"
@@ -1454,19 +1468,33 @@ class StrategyEngine:
             return sid, result
 
         workers = min(settings.strategy_run_all_workers, len(selected))
-        if parallel and workers > 1:
-            with ThreadPoolExecutor(
-                max_workers=workers, thread_name_prefix="strategy-run"
-            ) as pool:
-                futures = [pool.submit(_execute, sid) for sid, _ in selected]
-                # 按原顺序收集: 首个失败策略的异常语义与串行执行一致。
-                for future in futures:
-                    sid, result = future.result()
+        from app.backtest.matrix import MatrixComputeCache, active_matrix_compute_cache
+
+        own_cache = None
+        if shared_matrix is not None and active_matrix_compute_cache() is None:
+            own_cache = MatrixComputeCache(max_bytes=256 * 1024 * 1024)
+        cache_cm = own_cache.activate(shared_matrix) if own_cache is not None else None
+        try:
+            if cache_cm is not None:
+                cache_cm.__enter__()
+            if parallel and workers > 1:
+                with ThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix="strategy-run"
+                ) as pool:
+                    futures = [pool.submit(_execute, sid) for sid, _ in selected]
+                    # 按原顺序收集: 首个失败策略的异常语义与串行执行一致。
+                    for future in futures:
+                        sid, result = future.result()
+                        results[sid] = result
+            else:
+                for sid, _ in selected:
+                    sid, result = _execute(sid)
                     results[sid] = result
-        else:
-            for sid, _ in selected:
-                sid, result = _execute(sid)
-                results[sid] = result
+        finally:
+            if cache_cm is not None:
+                cache_cm.__exit__(None, None, None)
+            if own_cache is not None:
+                own_cache.close()
 
         return results
 
@@ -1685,22 +1713,6 @@ class StrategyEngine:
                 count=len(market.symbols),
             )
 
-        signals = MatrixStrategyPipeline().run(
-            strategy.matrix_strategy,
-            market,
-            params,
-            MatrixPipelineConfig(
-                basic_filter=basic_filter,
-                scoring=scoring,
-                scoring_directions=effective_scoring_directions(
-                    overrides,
-                    strategy.meta.get("scoring_directions"),
-                ),
-                order_by=strategy.meta.get("order_by"),
-                descending=bool(strategy.meta.get("descending", True)),
-                asset_mask=asset_mask,
-            ),
-        )
         target_ids = [
             time_id
             for time_id, label in enumerate(market.timestamp_labels)
@@ -1709,7 +1721,27 @@ class StrategyEngine:
         if not target_ids:
             return StrategyResult(as_of=as_of, strategy_id=strategy_id)
         target_time = target_ids[-1]
-        target_frame = self._matrix_target_frame(source_panel, as_of)
+
+        from app.backtest.matrix import activate_eval_time_index
+
+        with activate_eval_time_index(target_time):
+            signals = MatrixStrategyPipeline().run(
+                strategy.matrix_strategy,
+                market,
+                params,
+                MatrixPipelineConfig(
+                    basic_filter=basic_filter,
+                    scoring=scoring,
+                    scoring_directions=effective_scoring_directions(
+                        overrides,
+                        strategy.meta.get("scoring_directions"),
+                    ),
+                    order_by=strategy.meta.get("order_by"),
+                    descending=bool(strategy.meta.get("descending", True)),
+                    asset_mask=asset_mask,
+                ),
+            )
+        target_frame = self._get_cached_target_frame(source_panel, as_of)
         entry_active = signals.entry[target_time]
         exit_active = signals.exit[target_time]
         if asset_mask is not None:
@@ -1789,9 +1821,15 @@ class StrategyEngine:
                 exit_signal_hits=exit_signal_hits,
             )
 
+        hit_symbols = [market.symbols[int(asset_id)] for asset_id in selected_assets]
+        hit_frame = (
+            target_frame.filter(pl.col("symbol").is_in(hit_symbols))
+            if "symbol" in target_frame.columns and not target_frame.is_empty()
+            else target_frame
+        )
         row_by_symbol = {
             str(row["symbol"]): row
-            for row in target_frame.iter_rows(named=True)
+            for row in hit_frame.iter_rows(named=True)
         }
         ranked: list[tuple[float, dict]] = []
         for asset_id in selected_assets:
@@ -1872,17 +1910,31 @@ class StrategyEngine:
                 child_override["basic_filter"] = shared_basic_filter
             overrides_map[cid] = child_override
 
-        # 共享 context 跑所有子策略。run_all 内部对 matrix_native 子策略会
-        # 合并 field_columns 构建超集矩阵, 一次加载。
-        child_results = self.run_all(
-            context,
-            params_map={},
-            overrides_map=overrides_map,
-            strategy_ids=child_ids,
-            # 嵌套调用串行: 父级 worker 已并发, 子级再开池会使线程总数随叠加
-            # 层数放大 (4×4×...), 超出并发闸与核数的合理范围。
-            parallel=False,
-        )
+        # 在 run_all 里复用已算好的子策略结果 (仅当无父级 basic_filter 覆盖且无自定义子 override 时)
+        child_results: dict[str, StrategyResult] = {}
+        missing_child_ids: list[str] = []
+        completed_map = getattr(context, "_completed_results", None)
+        for cid in child_ids:
+            if (
+                not shared_basic_filter
+                and not overrides_map.get(cid)
+                and isinstance(completed_map, dict)
+                and cid in completed_map
+            ):
+                child_results[cid] = completed_map[cid]
+            else:
+                missing_child_ids.append(cid)
+        if missing_child_ids:
+            computed = self.run_all(
+                context,
+                params_map={},
+                overrides_map=overrides_map,
+                strategy_ids=missing_child_ids,
+                # 嵌套调用串行: 父级 worker 已并发, 子级再开池会使线程总数随叠加
+                # 层数放大 (4×4×...), 超出并发闸与核数的合理范围。
+                parallel=False,
+            )
+            child_results.update(computed)
         ordered_results = [child_results[cid] for cid in child_ids]
 
         merged = composite_mod.merge_results(
@@ -1942,6 +1994,19 @@ class StrategyEngine:
             signals = [signal_ids[code]] if 0 <= code < len(signal_ids) else []
             hits.append({"symbol": symbols[int(asset_id)], "signals": signals})
         return hits
+
+    def _get_cached_target_frame(self, panel: pl.DataFrame, as_of: date) -> pl.DataFrame:
+        key = (id(panel), str(as_of), panel.height)
+        with self._realtime_matrix_lock:
+            cached = self._target_frame_cache.get(key)
+        if cached is not None:
+            return cached
+        frame = self._matrix_target_frame(panel, as_of)
+        with self._realtime_matrix_lock:
+            if len(self._target_frame_cache) >= 2:
+                self._target_frame_cache.clear()
+            self._target_frame_cache[key] = frame
+        return frame
 
     @staticmethod
     def _matrix_target_frame(panel: pl.DataFrame, as_of: date) -> pl.DataFrame:

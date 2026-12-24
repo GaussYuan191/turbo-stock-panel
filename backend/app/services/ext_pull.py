@@ -978,7 +978,11 @@ class PullScheduler:
             n, _d = outcome
             logger.info("PullScheduler: %s %s, %d rows", fresh.id, outcome.status, n)
         except Exception as e:  # noqa: BLE001
-            logger.warning("PullScheduler: %s error: %s", fresh.id, e)
+            msg = str(e)
+            if "未找到凭据" in msg:
+                logger.info("PullScheduler: %s skipped (%s)", fresh.id, msg)
+            else:
+                logger.warning("PullScheduler: %s error: %s", fresh.id, e)
 
     async def _run_daily_at(self, config_id: str, store: ExtConfigStore, hhmm: str) -> None:
         """固定时刻 (北京时间) 周期性拉取: 每天 / 每周 / 每月 / 仅交易日。
@@ -1097,7 +1101,26 @@ class PullScheduler:
                     await self._sleep_interval_reloading(config.id, store, interval)
                     continue
 
-                # 先执行一次 (启用即拉取, 让用户立刻看到生效)
+                # 若已有近期成功/执行记录且未到下一个周期, 先睡剩余时间,
+                # 避免每次重启立即重拉数百次接口。
+                interval = _interval_seconds(pull)
+                last_run_raw = pull.last_run
+                if last_run_raw:
+                    try:
+                        last_dt = datetime.fromisoformat(last_run_raw.replace("Z", "+00:00"))
+                        if last_dt.tzinfo is None:
+                            last_dt = last_dt.replace(tzinfo=UTC)
+                        elapsed = (datetime.now(UTC) - last_dt).total_seconds()
+                        if 0 <= elapsed < interval:
+                            remaining = interval - elapsed
+                            await self._sleep_interval_reloading(config.id, store, remaining)
+                            if not self._running:
+                                break
+                            continue
+                    except ValueError:
+                        pass
+
+                # 首次运行或已到期: 立即执行一次
                 await self._execute_pull(fresh, store)
 
                 # 间隔取自最新配置 (每次重新读取, 修复改间隔不生效)

@@ -481,6 +481,21 @@ class PublicChinaProvider:
         return rows
 
     def _market_symbols(self) -> list[str]:
+        # 优先读取本地新鲜的维表 (24h 内), 避免启动首轮触发 54 次串行东财分页请求。
+        now = time.time()
+        try:
+            from app.config import settings
+
+            inst_path = settings.data_dir / "instruments" / "part.parquet"
+            if inst_path.is_file() and (now - inst_path.stat().st_mtime) < 86400:
+                import polars as pl
+
+                df = pl.read_parquet(inst_path, columns=["symbol"])
+                syms = [str(s) for s in df["symbol"].to_list() if s]
+                if syms:
+                    return syms
+        except Exception:  # noqa: BLE001 — 本地读取失败时回退原在线逻辑
+            pass
         return [item["symbol"] for item in self.get_instruments()]
 
     def get_market_ranking(self, metric: str) -> list[dict]:

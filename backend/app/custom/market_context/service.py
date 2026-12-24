@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from statistics import mean
@@ -24,6 +25,11 @@ logger = logging.getLogger(__name__)
 _WORK = SharedWork("market_context", max_entries=120, size_of=lambda value: value.estimated_size()
                    if isinstance(value, pl.DataFrame) else 60_000)
 _POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="market-context")
+_INDICES_SWR_LOCK = threading.Lock()
+_INDICES_SWR_CACHE: dict[tuple, tuple[float, dict]] = {}
+_INDICES_SWR_REFRESHING: set[tuple] = set()
+_INDICES_FRESH_S = 90.0
+_INDICES_STALE_S = 600.0
 INSTRUMENTS = {
     **MAJOR, "000698.SH": "科创100", "000680.SH": "科创综指", "000016.SH": "上证50",
     "399303.SZ": "国证2000", "000985.SH": "中证全指", "399106.SZ": "深证综指",
@@ -135,7 +141,37 @@ def indices(as_of: date | None, *, refresh: bool = False) -> dict:
         return {"indices": rows, "global": global_rows, "latest": latest,
                 "fetched_at": cn_now().isoformat(), "errors": errors}
 
-    return _WORK.run(("indices", as_of or today, end, latest, with_snapshots), fetch, ttl_s=90, refresh=refresh)
+    key = ("indices", as_of or today, end, latest, with_snapshots)
+    if not refresh:
+        now_mono = monotonic()
+        with _INDICES_SWR_LOCK:
+            cached = _INDICES_SWR_CACHE.get(key)
+            if cached is not None:
+                age = now_mono - cached[0]
+                if age < _INDICES_FRESH_S:
+                    return cached[1]
+                if age < _INDICES_STALE_S:
+                    if key not in _INDICES_SWR_REFRESHING:
+                        _INDICES_SWR_REFRESHING.add(key)
+
+                        def _bg_refresh() -> None:
+                            try:
+                                fresh = _WORK.run(key, fetch, ttl_s=90, refresh=True)
+                                with _INDICES_SWR_LOCK:
+                                    _INDICES_SWR_CACHE[key] = (monotonic(), fresh)
+                            except Exception:  # noqa: BLE001
+                                logger.debug("market_context indices SWR refresh failed", exc_info=True)
+                            finally:
+                                with _INDICES_SWR_LOCK:
+                                    _INDICES_SWR_REFRESHING.discard(key)
+
+                        threading.Thread(target=_bg_refresh, name="market-context-swr", daemon=True).start()
+                    return cached[1]
+
+    result = _WORK.run(key, fetch, ttl_s=90, refresh=refresh)
+    with _INDICES_SWR_LOCK:
+        _INDICES_SWR_CACHE[key] = (monotonic(), result)
+    return result
 
 
 def _local_turnover(limit: int = 60) -> list[dict]:
@@ -143,21 +179,38 @@ def _local_turnover(limit: int = 60) -> list[dict]:
     from app.config import settings
 
     try:
-        lf = pl.scan_parquet(
-            str(settings.data_dir / "kline_index_enriched" / "**" / "*.parquet"),
-            hive_partitioning=True, extra_columns="ignore",
+        from app.tickflow.read_store import ReadStore
+
+        compact = ReadStore(settings.data_dir).read_compact_table(
+            "kline_index_enriched",
+            symbols=["000001.SH", "399106.SZ"],
+            columns=["date", "symbol", "amount"],
         )
-        frame = (
-            lf.filter(pl.col("symbol").is_in(["000001.SH", "399106.SZ"]))
-            .select("date", "symbol", "amount")
-            .drop_nulls("amount")
-            .group_by("date")
-            .agg(pl.col("amount").sum().alias("value"), pl.len().alias("n"))
-            .filter(pl.col("n") == 2)
-            .sort("date")
-            .tail(limit)
-            .collect()
-        )
+        if compact is not None:
+            frame = (
+                compact.drop_nulls("amount")
+                .group_by("date")
+                .agg(pl.col("amount").sum().alias("value"), pl.len().alias("n"))
+                .filter(pl.col("n") == 2)
+                .sort("date")
+                .tail(limit)
+            )
+        else:
+            lf = pl.scan_parquet(
+                str(settings.data_dir / "kline_index_enriched" / "**" / "*.parquet"),
+                hive_partitioning=True, extra_columns="ignore",
+            )
+            frame = (
+                lf.filter(pl.col("symbol").is_in(["000001.SH", "399106.SZ"]))
+                .select("date", "symbol", "amount")
+                .drop_nulls("amount")
+                .group_by("date")
+                .agg(pl.col("amount").sum().alias("value"), pl.len().alias("n"))
+                .filter(pl.col("n") == 2)
+                .sort("date")
+                .tail(limit)
+                .collect()
+            )
     except Exception as exc:  # noqa: BLE001 — 本地缺表/格式差异按无数据处理
         logger.warning("本地成交额聚合失败: %s", exc)
         return []

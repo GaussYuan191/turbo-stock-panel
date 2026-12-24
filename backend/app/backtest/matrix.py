@@ -88,6 +88,10 @@ _ACTIVE_VALID_BAR_INDEX: ContextVar[Any] = ContextVar(
     "active_valid_bar_index",
     default=None,
 )
+_ACTIVE_EVAL_TIME_INDEX: ContextVar[int | None] = ContextVar(
+    "active_eval_time_index",
+    default=None,
+)
 
 
 def _freeze_cache_value(value: Any) -> Any:
@@ -351,6 +355,19 @@ class MatrixComputeCache:
 
 def active_matrix_compute_cache() -> MatrixComputeCache | None:
     return _ACTIVE_MATRIX_CACHE.get()
+
+
+def active_eval_time_index() -> int | None:
+    return _ACTIVE_EVAL_TIME_INDEX.get()
+
+
+@contextmanager
+def activate_eval_time_index(time_index: int | None) -> Iterator[None]:
+    token = _ACTIVE_EVAL_TIME_INDEX.set(time_index)
+    try:
+        yield
+    finally:
+        _ACTIVE_EVAL_TIME_INDEX.reset(token)
 
 
 @contextmanager

@@ -345,12 +345,18 @@ _LIVE_QUOTE_FIELDS: tuple[str, ...] = (
 )
 
 
-def _live_quote_overlay(repo) -> tuple[dict[str, dict[str, Any]], str | None]:
+def _live_quote_overlay(
+    repo,
+    symbols: set[str] | None = None,
+) -> tuple[dict[str, dict[str, Any]], str | None]:
     """当前实时 enriched 快照的展示字段: ({symbol: row}, 日期字符串)。
 
     缓存为空 (启动预热中) 或 repo 不支持该接口时返回空映射, 调用方原样返回
-    策略结果 —— 拿不到实时数据时不能伪造新价格。
+    策略结果 —— 拿不到实时数据时不能伪造新价格。传入 symbols 时先在 Polars 侧
+    过滤，避免单策略详情把全市场 5500 行全部转成 Python dict。
     """
+    import polars as pl
+
     loader = getattr(repo, "get_enriched_latest", None)
     if not callable(loader):
         return {}, None
@@ -364,6 +370,12 @@ def _live_quote_overlay(repo) -> tuple[dict[str, dict[str, Any]], str | None]:
     columns = [c for c in ("symbol", *_LIVE_QUOTE_FIELDS) if c in frame.columns]
     if "symbol" not in columns:
         return {}, None
+    if symbols is not None:
+        if not symbols:
+            return {}, str(cache_date)
+        frame = frame.filter(pl.col("symbol").is_in(list(symbols)))
+        if frame.is_empty():
+            return {}, str(cache_date)
     return {
         str(row["symbol"]): row
         for row in frame.select(columns).to_dicts()
@@ -789,7 +801,7 @@ def get_cached_result(
     与 /cached 一致: 价格类展示字段用当前实时快照覆盖 (同日才覆盖), 保证
     详情里的涨跌幅与列表、以及个股详情弹窗同源。
     """
-    cached = _cached_with_live_quotes(request)
+    cached = _cached_with_realtime(request)
     raw_result = (cached.get("results") or {}).get(strategy_id)
     if not isinstance(raw_result, dict):
         return {
@@ -799,36 +811,60 @@ def get_cached_result(
             "updated_at": cached.get("updated_at"),
         }
 
-    # 结果行按该策略结果的 as_of 日取值 (与过滤同口径); 今日曾命中行按行日期取值
+    # 仅对当前请求策略涉及的 symbol 叠加实时行情，避免全市场 5500 行 .to_dicts() + 深拷贝
     repo = request.app.state.repo
+    raw_rows = raw_result.get("rows") or []
+    strategy_ever_raw = (
+        (cached.get("today_ever_rows") or {}).get(strategy_id)
+        if cached.get("as_of") == raw_result.get("as_of")
+        else None
+    )
+    needed_symbols: set[str] = {
+        str(r["symbol"]) for r in raw_rows if isinstance(r, dict) and r.get("symbol")
+    }
+    if isinstance(strategy_ever_raw, dict):
+        needed_symbols.update(
+            str(r.get("symbol") or sym)
+            for sym, r in strategy_ever_raw.items()
+            if isinstance(r, dict)
+        )
+    overlay, live_date = _live_quote_overlay(repo, symbols=needed_symbols)
+    if overlay:
+        raw_rows = _rows_with_live_quotes(raw_rows, overlay, live_date, raw_result.get("as_of"))
+        if isinstance(strategy_ever_raw, dict):
+            strategy_ever_raw = {
+                symbol: _rows_with_live_quotes([row], overlay, live_date)[0]
+                for symbol, row in strategy_ever_raw.items()
+                if isinstance(row, dict)
+            }
+
+    # 结果行按该策略结果的 as_of 日取值 (与过滤同口径); 今日曾命中行按行日期取值
     result_date = raw_result.get("as_of")
     ext_values = _load_ext_value_maps(repo, ext_columns, as_of=str(result_date) if result_date else None)
     result = {
         "as_of": raw_result.get("as_of"),
         "strategy": strategy_id,
-        "rows": _rows_with_ext(raw_result.get("rows") or [], ext_values),
+        "rows": _rows_with_ext(raw_rows, ext_values),
         "total": int(raw_result.get("total") or 0),
         "elapsed_ms": 0.0,
     }
 
     ever_rows = None
-    if cached.get("as_of") == result["as_of"]:
-        strategy_ever_rows = (cached.get("today_ever_rows") or {}).get(strategy_id)
-        if isinstance(strategy_ever_rows, dict):
-            ever_maps = _ext_maps_for_dates(
-                repo, ext_columns,
-                {row.get("date") for row in strategy_ever_rows.values() if isinstance(row, dict)}
-                | {result_date},
-            )
-            ever_rows = {
-                symbol: _row_with_ext(row, _maps_for_date(ever_maps, row.get("date")), symbol=symbol)
-                for symbol, row in strategy_ever_rows.items()
-                if isinstance(row, dict)
-            }
+    if isinstance(strategy_ever_raw, dict):
+        ever_maps = _ext_maps_for_dates(
+            repo, ext_columns,
+            {row.get("date") for row in strategy_ever_raw.values() if isinstance(row, dict)}
+            | {result_date},
+        )
+        ever_rows = {
+            symbol: _row_with_ext(row, _maps_for_date(ever_maps, row.get("date")), symbol=symbol)
+            for symbol, row in strategy_ever_raw.items()
+            if isinstance(row, dict)
+        }
 
     selected_symbols = {
         str(row["symbol"])
-        for row in raw_result.get("rows") or []
+        for row in raw_rows
         if isinstance(row, dict) and row.get("symbol")
     }
     strategy_ids_by_symbol: dict[str, list[str]] = {symbol: [] for symbol in selected_symbols}
@@ -848,16 +884,26 @@ def get_cached_result(
     }
 
 
+_market_snapshot_cache: dict[tuple[str, str], bytes] = {}
+
+
 @router.get("/market-snapshot")
 def market_snapshot(request: Request):
     """最新全市场轻量行情快照，供板块/概念聚合分析使用。"""
     import polars as pl
+    from fastapi.responses import Response
 
     repo = request.app.state.repo
     svc = ScreenerService(repo)
     as_of = svc.latest_date()
     if not as_of:
         return {"as_of": None, "rows": []}
+
+    ver = str(screener_work.source_version(repo, "stock", "1d", as_of))
+    cache_key = (str(as_of), ver)
+    cached_bytes = _market_snapshot_cache.get(cache_key)
+    if cached_bytes is not None:
+        return Response(content=cached_bytes, media_type="application/json")
 
     df = svc._load_enriched_for_date(as_of)
     if df.is_empty():
@@ -873,14 +919,21 @@ def market_snapshot(request: Request):
         "turnover_rate", "vol_ratio_5d", "total_shares", "float_shares",
         "market_cap", "float_market_cap", "consecutive_limit_ups",
     ]
-    df = df.select([c for c in cols if c in df.columns])
-    rows = df.to_dicts()
-    for r in rows:
-        for k, v in list(r.items()):
-            if isinstance(v, float) and not math.isfinite(v):
-                r[k] = None
+    sel = [c for c in cols if c in df.columns]
+    df = df.select(sel)
+    clean_exprs = [
+        pl.when(pl.col(c).is_finite()).then(pl.col(c)).otherwise(None).alias(c)
+        for c, dt in df.schema.items()
+        if dt.is_float()
+    ]
+    if clean_exprs:
+        df = df.with_columns(clean_exprs)
 
-    return {"as_of": str(as_of), "rows": rows}
+    rows_json = df.write_json()
+    raw = f'{{"as_of":"{as_of}","rows":{rows_json}}}'.encode("utf-8")
+    _market_snapshot_cache.clear()
+    _market_snapshot_cache[cache_key] = raw
+    return Response(content=raw, media_type="application/json")
 
 
 def _run_all_progressive(
@@ -913,6 +966,8 @@ def _run_all_progressive(
     )
 
     def job(handle: strategy_run_queue.StrategyRunHandle) -> None:
+        from app.backtest.matrix import MarketDataMatrix, MatrixComputeCache
+
         screener_work.assert_current(repo, engine, asset_type, identity)
         context = svc.build_strategy_context(
             engine,
@@ -925,83 +980,129 @@ def _run_all_progressive(
         # 逐策略 run_all 不会把矩阵回写 context.market → 每个矩阵策略都会重建
         # 全市场矩阵 (小服务器上单次数秒到十余秒)。这里按字段并集一次建好复用;
         # FakeEngine 等无该方法的实现跳过 (保持旧行为)。
-        if getattr(context, "market", None) is None:
+        shared_matrix = getattr(context, "market", None)
+        if shared_matrix is None:
             build_matrix = getattr(engine, "build_shared_matrix", None)
             if callable(build_matrix):
-                matrix = build_matrix(
+                shared_matrix = build_matrix(
                     context,
                     [(sid, engine.get(sid)) for sid in ordered_ids],
                     params_map,
                     overrides_map,
                 )
-                if matrix is not None:
-                    context = replace(context, market=matrix)
+                if shared_matrix is not None:
+                    context = replace(context, market=shared_matrix)
         all_results: dict[str, dict] = {}
+        pending_flush: dict[str, dict] = {}
         elapsed_map: dict[str, float] = {}
-        for sid in ordered_ids:
-            t0 = time.perf_counter()
-            # 逐策略隔离: 单个策略崩溃 (如自定义代码的数据类型错误) 只记
-            # 错误跳过, 不让整批剩余策略陪葬 — 其余策略照常算完落缓存。
-            try:
-                def compute(sid=sid):
-                    single = engine.run_all(
-                        context, params_map=params_map, overrides_map=overrides_map,
-                        strategy_ids=[sid], parallel=False,
-                    )
-                    result = single[sid]
-                    return {"total": result.total, "as_of": str(as_of),
-                            **_minute_metadata(context, engine, sid, timeframe),
-                            "rows": _safe(asdict(result)).get("rows", []),
-                            "computed_at": int(time.time() * 1000)}
+        cur_fps = (
+            strategy_fingerprint.strategy_file_fingerprints(engine, data_dir)
+            if timeframe == "1d"
+            else {}
+        )
+        # 预先按资产与日期计算一次历史覆盖天数，避免循环内 56× glob 2179 个分区目录
+        cached_history_days = None
+        if timeframe == "1d":
+            from app.services.screener import enriched_history_days as _hist_days
 
-                payload = copy.deepcopy(screener_work.batch_results.run(
-                    (identity, asset_type, timeframe, str(as_of), sid, version),
-                    compute, ttl_s=6 if ensure else 0,
-                ))
-            except Exception as e:
-                logger.warning("run_all: 策略 %s 执行失败, 跳过: %s", sid, e, exc_info=True)
-                handle.fail_one(sid, str(e))
-                continue
-            screener_work.assert_current(repo, engine, asset_type, identity)
-            payload["available_at"] = int(time.time() * 1000)
-            if timeframe == "1d":
-                w = _coverage_warnings(
-                    svc, as_of, engine=engine, strategy_ids=[sid],
-                    params_map=params_map, overrides_map=overrides_map,
-                )
-                if w:
-                    payload["warnings"] = w
-            all_results[sid] = payload
-            elapsed_map[sid] = (time.perf_counter() - t0) * 1000
-            # 逐策略增量落盘 (write_cache 同日按 sid 合并), 前端轮询即可逐个看到。
-            # 分钟结果不落盘 (strategy_cache 为日线语义), 改经 handle 快照合入 summary
-            if timeframe == "1d":
-                try:
-                    cur_fps = strategy_fingerprint.strategy_file_fingerprints(engine, data_dir)
-                    strategy_cache.write_cache(
-                        data_dir, str(as_of), {sid: payload},
-                        validate=lambda: screener_work.assert_current(repo, engine, asset_type, identity),
-                        strict=True,
-                        strategy_fingerprints={sid: cur_fps[sid]} if sid in cur_fps else None,
-                    )
-                except WorkBusyError:
-                    raise
-                except Exception:  # noqa: BLE001 -- failed publication must not report availability
-                    logger.warning("run_all 渐进写入缓存失败: %s", sid, exc_info=True)
-                    all_results.pop(sid, None)
-                    handle.fail_one(sid, "策略结果暂时无法保存，请稍后重试")
-                    continue
-            handle.complete(sid, {k: v for k, v in payload.items() if k != "rows"})
-        # 收尾: 与旧版口径一致的整体重写 + 耗时落盘供下次排序 (分钟不落盘)
-        if all_results and timeframe == "1d":
-            screener_work.assert_current(repo, engine, asset_type, identity)
-            cur_fps = strategy_fingerprint.strategy_file_fingerprints(engine, data_dir)
-            with contextlib.suppress(Exception):
+            cached_history_days = _hist_days(data_dir, asset_type=asset_type, as_of=as_of)
+        last_flush_at = time.perf_counter()
+
+        def _flush_pending() -> None:
+            nonlocal last_flush_at
+            if not pending_flush or timeframe != "1d":
+                return
+            batch_to_write = dict(pending_flush)
+            pending_flush.clear()
+            try:
                 strategy_cache.write_cache(
-                    data_dir, str(as_of), all_results,
+                    data_dir, str(as_of), batch_to_write,
                     validate=lambda: screener_work.assert_current(repo, engine, asset_type, identity),
-                    strategy_fingerprints={k: cur_fps[k] for k in all_results if k in cur_fps},
+                    strict=True,
+                    strategy_fingerprints={k: cur_fps[k] for k in batch_to_write if k in cur_fps},
                 )
+                last_flush_at = time.perf_counter()
+                for flushed_sid, flushed_payload in batch_to_write.items():
+                    handle.complete(
+                        flushed_sid,
+                        {k: v for k, v in flushed_payload.items() if k != "rows"},
+                    )
+            except WorkBusyError:
+                raise
+            except Exception:  # noqa: BLE001 -- failed publication must not report availability
+                logger.warning("run_all 批量写入缓存失败: %s", list(batch_to_write), exc_info=True)
+                for failed_sid in batch_to_write:
+                    all_results.pop(failed_sid, None)
+                    handle.fail_one(failed_sid, "策略结果暂时无法保存，请稍后重试")
+
+        compute_cache = (
+            MatrixComputeCache(max_bytes=256 * 1024 * 1024)
+            if isinstance(shared_matrix, MarketDataMatrix)
+            else None
+        )
+        cache_cm = compute_cache.activate(shared_matrix) if compute_cache is not None else contextlib.nullcontext()
+        try:
+            with cache_cm:
+                for sid in ordered_ids:
+                    t0 = time.perf_counter()
+                    # 逐策略隔离: 单个策略崩溃 (如自定义代码的数据类型错误) 只记
+                    # 错误跳过, 不让整批剩余策略陪葬 — 其余策略照常算完落缓存。
+                    try:
+                        def compute(sid=sid):
+                            single = engine.run_all(
+                                context, params_map=params_map, overrides_map=overrides_map,
+                                strategy_ids=[sid], parallel=False,
+                            )
+                            result = single[sid]
+                            return {"total": result.total, "as_of": str(as_of),
+                                    **_minute_metadata(context, engine, sid, timeframe),
+                                    "rows": _safe(asdict(result)).get("rows", []),
+                                    "computed_at": int(time.time() * 1000)}
+
+                        if ensure:
+                            payload = copy.deepcopy(screener_work.batch_results.run(
+                                (identity, asset_type, timeframe, str(as_of), sid, version),
+                                compute, ttl_s=6,
+                            ))
+                        else:
+                            payload = screener_work.batch_results.run(
+                                (identity, asset_type, timeframe, str(as_of), sid, version),
+                                compute, ttl_s=0,
+                            )
+                    except Exception as e:
+                        logger.warning("run_all: 策略 %s 执行失败, 跳过: %s", sid, e, exc_info=True)
+                        handle.fail_one(sid, str(e))
+                        continue
+                    screener_work.assert_current(repo, engine, asset_type, identity)
+                    payload["available_at"] = int(time.time() * 1000)
+                    if timeframe == "1d" and cached_history_days is not None:
+                        req_bars_fn = getattr(engine, "required_history_bars", None)
+                        if callable(req_bars_fn):
+                            need_bars = req_bars_fn(
+                                [sid], params_map=params_map, overrides_map=overrides_map,
+                            )
+                            if need_bars > cached_history_days:
+                                sdef = engine.get(sid)
+                                sname = sdef.meta.get("name", sid) if sdef is not None else sid
+                                payload["warnings"] = [
+                                    f"{sname} 需要 {need_bars} 日历史，当前仅 {cached_history_days} 日"
+                                ]
+                    all_results[sid] = payload
+                    elapsed_map[sid] = (time.perf_counter() - t0) * 1000
+                    # 磁盘落盘成功后再点亮 handle 摘要，保证发布顺序正确且消除 O(S²) 重写
+                    if timeframe == "1d":
+                        pending_flush[sid] = payload
+                        if len(all_results) <= 3 or len(pending_flush) >= 12 or (time.perf_counter() - last_flush_at) >= 1.5:
+                            _flush_pending()
+                    else:
+                        handle.complete(sid, {k: v for k, v in payload.items() if k != "rows"})
+                # 收尾: 刷出剩余策略 (不再重复整文件二次重写)
+                if pending_flush and timeframe == "1d":
+                    screener_work.assert_current(repo, engine, asset_type, identity)
+                    _flush_pending()
+        finally:
+            if compute_cache is not None:
+                compute_cache.close()
         strategy_run_queue.record_run_timings(data_dir, elapsed_map)
 
     handle = strategy_run_queue.MANAGER.get_or_submit(

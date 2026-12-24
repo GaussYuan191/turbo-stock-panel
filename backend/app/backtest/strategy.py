@@ -1060,6 +1060,7 @@ class StrategyBacktestService:
         *,
         matrix_cache_max_bytes: int = 512 * 1024 * 1024,
         market_data_override: MarketDataMatrix | None = None,
+        compute_cache_override: MatrixComputeCache | None = None,
     ) -> PreparedMatrixBacktest:
         """Load and encode one immutable base matrix for all matrix-native trials.
 
@@ -1220,7 +1221,11 @@ class StrategyBacktestService:
             else None
         )
         timing_ms["total"] = round((time.perf_counter() - prepare_started) * 1000, 1)
-        compute_cache = MatrixComputeCache(max_bytes=matrix_cache_max_bytes)
+        compute_cache = (
+            compute_cache_override
+            if compute_cache_override is not None
+            else MatrixComputeCache(max_bytes=matrix_cache_max_bytes)
+        )
         return PreparedMatrixBacktest(
             signature=signature,
             market_data=market_data,
