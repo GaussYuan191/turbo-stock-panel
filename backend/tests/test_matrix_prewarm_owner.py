@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from queue import Queue
 
 from app.services.heavy_job_limiter import HeavyJobCancelledError, HeavyJobLimiter
 from app.services.matrix_prewarm_owner import MatrixCachePrewarmOwner
@@ -9,27 +10,31 @@ from app.services.matrix_prewarm_owner import MatrixCachePrewarmOwner
 
 def test_owner_deduplicates_running_work_and_reuses_after_completion() -> None:
     owner = MatrixCachePrewarmOwner()
-    started = threading.Event()
+    started: Queue[threading.Thread] = Queue()
     release = threading.Event()
+    second_done = threading.Event()
     calls: list[str] = []
 
-    def target() -> None:
-        calls.append("run")
-        started.set()
+    def first() -> None:
+        calls.append("first")
+        started.put(threading.current_thread())
         assert release.wait(2)
 
-    assert owner.schedule(target)
-    assert started.wait(1)
-    assert not owner.schedule(target)
+    def second() -> None:
+        calls.append("second")
+        second_done.set()
+
+    assert owner.schedule(first)
+    first_worker = started.get(timeout=1)
+    assert not owner.schedule(first)
 
     release.set()
-    deadline = time.monotonic() + 1
-    while time.monotonic() < deadline and len(calls) < 2:
-        if owner.schedule(lambda: calls.append("run")):
-            break
-        time.sleep(0.005)
-
-    assert calls == ["run", "run"]
+    first_worker.join(timeout=1)
+    assert not first_worker.is_alive()
+    assert owner.schedule(second)
+    # schedule() acknowledges submission, not completion of the callback.
+    assert second_done.wait(1)
+    assert calls == ["first", "second"]
     assert owner.shutdown(timeout=1)
 
 
