@@ -183,12 +183,23 @@ def _seed_pool_from_preferences() -> list[str]:
 def _read() -> dict:
     p = _path()
     if not p.exists():
-        # 首次访问: 从旧偏好一次性迁移 (写盘保证多客户端只迁一次)
-        state = _empty_state()
-        state["pool"] = _seed_pool_from_preferences()
-        _write(state)
-        if state["pool"]:
+        # 首次访问: 优先从旧偏好迁移; 全新环境 (无旧偏好) 则种入内置策略默认池与分组
+        legacy_pool = _seed_pool_from_preferences()
+        if legacy_pool:
+            state = _empty_state()
+            state["pool"] = legacy_pool
+            _write(state)
             logger.info("strategy pool migrated from ui_prefs: %d ids", len(state["pool"]))
+            return state
+        from app.strategy.default_pool import build_default_pool_state
+
+        state = build_default_pool_state(_now())
+        _write(state)
+        logger.info(
+            "strategy pool initialized with builtin defaults: %d strategies, %d groups",
+            len(state["pool"]),
+            len(state["groups"]),
+        )
         return state
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))

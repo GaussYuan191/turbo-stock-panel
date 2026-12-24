@@ -115,6 +115,7 @@ def test_archive_is_library_level_and_removes_from_pool():
 
 def test_archive_without_pool_membership():
     """未入池的策略同样可以归档 (纯库级操作)。"""
+    strategy_pool.set_pool([])
     strategy_pool.archive("lonely")
     snapshot = strategy_pool.load_snapshot()
     assert snapshot["pool"] == []
@@ -134,6 +135,11 @@ def test_discard_record_removes_meta_and_pool_entry():
 
 
 def test_strategy_group_meta_and_group_delete_keeps_strategies():
+    # 先清空默认模板分组以便测试纯自定义分组重排语义
+    strategy_pool.restore_snapshot(
+        {"version": 2, "revision": 0, "groups": [], "pool": [], "meta": {}},
+        allow_overwrite=True,
+    )
     _, g1 = strategy_pool.create_group("动量")
     _, g2 = strategy_pool.create_group("价值")
     strategy_pool.set_strategy_group("s1", g1["id"])
@@ -177,7 +183,10 @@ def test_corrupt_store_fail_closed(tmp_path):
 
 
 def test_snapshot_revision_increases_on_changes_and_restore():
-    first = strategy_pool.load_snapshot()
+    first = strategy_pool.restore_snapshot(
+        {"version": 2, "revision": 0, "groups": [], "pool": [], "meta": {}},
+        allow_overwrite=True,
+    )
     second = strategy_pool.add("a")
     assert second["revision"] > first["revision"]
     restored = strategy_pool.restore_snapshot(first, allow_overwrite=True)
@@ -250,6 +259,10 @@ def test_strategy_lists_include_library_metadata_without_hiding_existing_referen
 
 
 def test_api_roundtrip_pool_archive_groups():
+    strategy_pool.restore_snapshot(
+        {"version": 2, "revision": 0, "groups": [], "pool": [], "meta": {}},
+        allow_overwrite=True,
+    )
     client = _client()
     assert client.get("/api/strategy-pool").json()["pool"] == []
 

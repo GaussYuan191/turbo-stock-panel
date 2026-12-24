@@ -31,6 +31,11 @@ def test_spec_carries_strategy_prompts_as_files():
     assert '(str(ROOT / "backend" / "app" / "strategy" / "prompts"), "app/strategy/prompts")' in SPEC_CODE
 
 
+def test_spec_carries_builtin_strategies_as_files():
+    """内置策略按目录扫描加载, 未落盘则冻结包里 0 个内置策略。"""
+    assert '(str(ROOT / "backend" / "app" / "strategy" / "builtin"), "app/strategy/builtin")' in SPEC_CODE
+
+
 def test_spec_declares_builtin_plugin_fuyao():
     """fuyao 插件双声明不被回归 (同类动态发现问题, 见 spec 内注释)。"""
     assert "app.plugins.fuyao.provider" in SPEC_CODE

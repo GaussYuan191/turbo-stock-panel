@@ -129,6 +129,9 @@ hiddenimports += collect_submodules("plyer.platforms")
 
 # ── uvicorn 动态导入的模块 (loop/protocol/logging 按字符串加载) ──────
 hiddenimports += [
+    "orjson",
+    "app.strategy.default_pool",
+    "app.tickflow.read_store",
     "uvicorn.logging",
     "uvicorn.loops",
     "uvicorn.loops.auto",
@@ -155,7 +158,7 @@ def _safe_metadata(pkg):
         return []
 
 for pkg in (
-    "fastapi", "pydantic", "pydantic_settings", "starlette", "anyio",
+    "fastapi", "pydantic", "pydantic_settings", "starlette", "anyio", "orjson",
     "tickflow",  # tickflow/__version__.py 用 importlib.metadata 读版本
     "uvicorn", "polars", "duckdb", "pyarrow", "httpx", "numpy", "pandas",
     "openai", "platformdirs", "winotify", "plyer", "apscheduler",
@@ -202,6 +205,8 @@ datas += [(TIERS_YAML, ".")]
 # frontend/package.json → 包根 (app/__init__.py frozen 模式读 _MEIPASS/package.json,
 # __version__ 与安装包 AppVersion / 页面显示同源, 版本号只改 package.json 一处)
 datas += [(str(ROOT / "frontend" / "package.json"), ".")]
+# 内置策略 → app/strategy/builtin/ (StrategyEngine 按文件系统枚举加载, 必须落盘)
+datas += [(str(ROOT / "backend" / "app" / "strategy" / "builtin"), "app/strategy/builtin")]
 # 研究模板 → app/strategy/research/ (importlib 动态加载, 不能进 PYZ; 挖掘功能依赖)
 datas += [(RESEARCH_TEMPLATE, "app/strategy/research")]
 # 策略种子 → app/strategy/seeds/ (启动时按路径读取种入 custom, 不进 PYZ)
