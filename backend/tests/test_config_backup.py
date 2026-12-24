@@ -230,7 +230,8 @@ def test_legacy_pool_import_requires_overwrite_and_keeps_group_and_archive_metad
     strategy_pool.set_strategy_group("local", group["id"])
     strategy_pool.add("local")
     strategy_pool.archive("archived")
-    before_meta = strategy_pool.load_snapshot()["meta"]
+    before = strategy_pool.load_snapshot()
+    assert "local" in before["pool"] and "archived" not in before["pool"]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("manifest.json", json.dumps({"format": config_backup.BACKUP_FORMAT, "version": 1}))
@@ -238,10 +239,10 @@ def test_legacy_pool_import_requires_overwrite_and_keeps_group_and_archive_metad
             "ui_prefs": {"strategy_pool": '["legacy", "archived"]'},
         }))
     config_backup.apply_archive(buf.getvalue())
-    assert strategy_pool.load_snapshot()["pool"] == ["local"]
+    assert strategy_pool.load_snapshot() == before
     config_backup.apply_archive(buf.getvalue(), allow_overwrite=True)
     assert strategy_pool.load_snapshot()["pool"] == ["legacy"]
-    assert strategy_pool.load_snapshot()["meta"] == before_meta
+    assert strategy_pool.load_snapshot()["meta"] == before["meta"]
 
 
 def test_export_contains_all_categories_and_manifest(src_env):

@@ -640,7 +640,7 @@ def test_run_pipeline_releases_claim_when_compute_fails(tmp_path, monkeypatch) -
     def boom(*_args, **_kwargs):
         raise RuntimeError("injected compute failure")
 
-    monkeypatch.setattr(pipeline_module, "compute_enriched", boom)
+    monkeypatch.setattr(pipeline_module, "compute_enriched_storage", boom)
     monkeypatch.setattr(pipeline_module, "_load_factors", lambda _p: pl.DataFrame())
 
     with pytest.raises(RuntimeError, match="injected"):

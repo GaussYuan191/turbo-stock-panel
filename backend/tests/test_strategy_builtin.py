@@ -10,13 +10,14 @@ from fastapi.testclient import TestClient
 
 from app.api import strategy as strategy_api
 from app.backtest import worker as backtest_worker
+from app.strategy.default_pool import DEFAULT_BUILTIN_POOL
 from app.strategy.engine import StrategyEngine
 from app.strategy.scoring import effective_scoring_directions
 
 STRATEGY_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy"
 BUILTIN_DIR = STRATEGY_DIR / "builtin"
 RESEARCH_DIR = STRATEGY_DIR / "research"
-EXPECTED_BUILTIN_COUNT = 56
+EXPECTED_BUILTIN_COUNT = 57
 
 
 def _build_engine() -> StrategyEngine:
@@ -52,6 +53,7 @@ def test_builtin_strategies_load_cleanly_and_skip_compat_shim():
     public_strategies = engine.list_strategies()
     builtin_strategies = [item for item in public_strategies if item["source"] == "builtin"]
     assert len(builtin_strategies) == EXPECTED_BUILTIN_COUNT
+    assert {item["id"] for item in builtin_strategies} == set(DEFAULT_BUILTIN_POOL)
 
     # 兼容垫片不作为重复策略加载，research 版本仍保持研究模板可见。
     assert engine.has("factor_rank_research")

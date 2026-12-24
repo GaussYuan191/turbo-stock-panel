@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import polars as pl
 import pytest
 
+from app.enriched_generation import EnrichedPublication, get_enriched_generation
 from app.indicators import pipeline
 from app.services import daily_health, data_integrity, integrity_check, kline_sync, preferences
 from app.services.pipeline_jobs import JobCancelledError
@@ -184,25 +185,26 @@ def test_in_progress_today_does_not_become_an_unrepairable_historical_issue(env)
 
 def test_cancel_after_raw_repair_retries_only_indicator_calculation(env, monkeypatch):
     pending, _ = discover(env)
-    original = pipeline.compute_enriched
+    original = pipeline.compute_enriched_storage
 
     def cancelled(*_args, **_kwargs):
         raise JobCancelledError("cancelled calculation")
 
     before = files(env.root, env.enriched_dir)
-    monkeypatch.setattr(pipeline, "compute_enriched", cancelled)
+    monkeypatch.setattr(pipeline, "compute_enriched_storage", cancelled)
     with pytest.raises(JobCancelledError):
         integrity_check.run_repair(env.repo, object(), pending["id"])
     assert files(env.root, env.enriched_dir) == before
     pending = integrity_check.latest_report(env.root)
     assert all(i["kind"] == "recompute" for i in pending["issues"])
     assert env.calls == [(env.asset, OLD, [env.symbol])]
-    monkeypatch.setattr(pipeline, "compute_enriched", original)
+    monkeypatch.setattr(pipeline, "compute_enriched_storage", original)
     assert integrity_check.run_repair(env.repo, object(), pending["id"])["status"] == "clean"
     assert env.calls == [(env.asset, OLD, [env.symbol])]
 
 
-def test_discovery_after_an_earlier_batch_write_keeps_publication_blocked(env, monkeypatch):
+@pytest.mark.parametrize("partial_write", [False, True], ids=["staged-only", "partial-on-disk"])
+def test_discovery_in_later_batch_preserves_publication_state(env, monkeypatch, partial_write):
     issue = data_integrity.IntegrityIssue(RECENT, env.raw_dir, "invalid", symbols=(env.other,))
     daily_health.record_scan(env.root, [issue], assets=[], start=RECENT, end=RECENT)
     daily_health.record_scan(env.root, [], assets=[env.asset], start=RECENT, end=RECENT)
@@ -212,10 +214,33 @@ def test_discovery_after_an_earlier_batch_write_keeps_publication_blocked(env, m
         .otherwise(pl.col("close")).alias("close"),
     ).write_parquet(path)
     monkeypatch.setattr(preferences, "get_enriched_batch_size", lambda: 1)
+    computed = []
+    original = pipeline.compute_enriched_storage
+
+    def record_completed_batch(raw, **kwargs):
+        output = original(raw, **kwargs)
+        computed.extend(raw["symbol"].unique().to_list())
+        return output
+
+    monkeypatch.setattr(pipeline, "compute_enriched_storage", record_completed_batch)
+    if partial_write:
+        # A previous interrupted repair really wrote one partition. The current
+        # compute-only failure must not mark that mixed generation ready.
+        previous = EnrichedPublication(env.root, env.asset, recover=True, purpose="daily_repair")
+        out = env.root / env.enriched_dir / f"date={RECENT}/part.parquet"
+        previous.write_parquet(pl.read_parquet(out).with_columns(pl.lit(1).alias("repair_probe")), out)
+        previous.abandon()
+    before = files(env.root, env.enriched_dir)
     initial = report(env)
     with pytest.raises(ValueError, match="2026-08-31"):
         integrity_check.run_repair(env.repo, object(), initial["id"])
-    assert pipeline.enriched_publication_incomplete(env.root, env.asset)
+    # The first batch was staged in memory, not published. Existing
+    # partitions must be byte-identical; only a real partial write blocks the generation.
+    assert files(env.root, env.enriched_dir) == before
+    assert pipeline.enriched_publication_incomplete(env.root, env.asset) is partial_write
+    assert computed == [env.symbol]
+    with pytest.raises(daily_health.DailyIntegrityError):
+        get_enriched_generation(env.root, env.asset)
     pending = integrity_check.latest_report(env.root)
     assert next(i for i in pending["issues"] if i["date"] == OLD.isoformat())["symbols"] == [env.other]
     with pytest.raises(daily_health.DailyIntegrityError):

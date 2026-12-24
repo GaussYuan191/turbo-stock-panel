@@ -106,7 +106,7 @@ def test_factors_trial_uses_beijing_today(monkeypatch) -> None:
     assert end == BJ
 
 
-def test_regime_recompute_defaults_to_beijing_today(monkeypatch) -> None:
+def test_regime_recompute_defaults_to_beijing_today(monkeypatch, tmp_path) -> None:
     captured_args = []
 
     def fake_run_batch(repo, start, end):
@@ -114,12 +114,12 @@ def test_regime_recompute_defaults_to_beijing_today(monkeypatch) -> None:
         return pl.DataFrame()
 
     monkeypatch.setattr(regime_api, "cn_today", lambda: BJ)
-    monkeypatch.setattr(regime_api, "_data_dir", lambda r: MagicMock())
     monkeypatch.setattr(regime_builder, "earliest_enriched_date", lambda repo: date(2026, 1, 1))
     monkeypatch.setattr(regime_builder, "run_regime_batch", fake_run_batch)
     monkeypatch.setattr(regime_builder, "refresh_phase_labels", lambda d: 0)
 
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repo=MagicMock())))
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(repo=repo)))
     regime_api.regime_recompute(request, start=None, end=None)
 
     assert captured_args
@@ -154,11 +154,12 @@ def test_market_mainline_incremental_uses_beijing_today(monkeypatch, tmp_path) -
     monkeypatch.setattr(market_mainline, "compute_mainline_range", lambda r, d, s, e, kind="concept": (
         captured_range.append((s, e)), pl.DataFrame()
     )[1])
-    monkeypatch.setattr("app.services.regime_builder.enriched_date_set", lambda repo: {
-        date(2026, 3, 1), BJ, date(2026, 3, 3)
-    })
-
-    repo = MagicMock()
+    # Use actual partition discovery, including a future partition.
+    for day in (date(2026, 3, 1), BJ, date(2026, 3, 3)):
+        part = tmp_path / "kline_daily_enriched" / f"date={day}"
+        part.mkdir(parents=True)
+        pl.DataFrame({"date": [day]}).write_parquet(part / "part.parquet")
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
     market_mainline.compute_mainline_incremental(repo, tmp_path)
 
     assert captured_range

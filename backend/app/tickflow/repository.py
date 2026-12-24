@@ -2441,11 +2441,11 @@ class KlineRepository:
     # 写入 (Pipeline / Sync)
     # ================================================================
 
-    def append_daily(self, df: pl.DataFrame) -> None:
+    def append_daily(self, df: pl.DataFrame, *, fold_stream_shards: bool = False) -> None:
         """按日分区写入日K数据 (merge-upsert)。"""
         if df.is_empty():
             return
-        self._write_daily_partition(df, "kline_daily")
+        self._write_daily_partition(df, "kline_daily", fold_stream_shards=fold_stream_shards)
 
     def append_enriched(self, df: pl.DataFrame) -> None:
         """按日分区写入 enriched 数据 (merge-upsert)。磁盘仅写入 14 列存储列。"""
@@ -2801,7 +2801,9 @@ class KlineRepository:
         df.write_parquet(tmp)
         replace_with_retry(tmp, out)
 
-    def _write_daily_partition(self, df: pl.DataFrame, table: str) -> None:
+    def _write_daily_partition(
+        self, df: pl.DataFrame, table: str, *, fold_stream_shards: bool = False,
+    ) -> None:
         """按 date 分区写入 parquet，每个日期一个文件，支持 merge-upsert。"""
         base = self.store.data_dir / table
         generation_asset = {
@@ -2821,7 +2823,9 @@ class KlineRepository:
                 ds = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
                 out = base / f"date={ds}" / "part.parquet"
                 out.parent.mkdir(parents=True, exist_ok=True)
-                self._optimistic_upsert_partition(out, date_df, publication, commit=False)
+                self._optimistic_upsert_partition(
+                    out, date_df, publication, commit=False, fold_stream_shards=fold_stream_shards,
+                )
             if publication is not None:
                 publication.commit()
         except BaseException:
@@ -2846,6 +2850,7 @@ class KlineRepository:
         *,
         retries: int = 3,
         commit: bool = True,
+        fold_stream_shards: bool = False,
     ) -> None:
         """单分区 merge-upsert: polars 读/合并/排序在 _write_lock 外, 锁内只做
         指纹校验 + 原子替换 + commit。
@@ -2862,19 +2867,42 @@ class KlineRepository:
                 subset=["symbol", "date"], keep="last"
             ).sort(["symbol", "date"])
 
+        def shard_paths() -> list[Path]:
+            return sorted(out.parent.glob("part-stream-*.parquet")) if fold_stream_shards else []
+
+        def load_base(shards: list[Path], canonical_exists: bool):
+            # Legacy shards can lack quote_ts; the canonical snapshot takes priority.
+            old = pl.read_parquet(out, glob=False) if canonical_exists else pl.DataFrame()
+            if not shards:
+                return old, old
+            parts = [pl.read_parquet(p, glob=False) for p in shards]
+            return old, pl.concat([*parts, old], how="diagonal_relaxed")
+
+        def publish(merged, old, shards):
+            self._write_partition_locked(out, merged, old, publication, commit=commit)
+            for shard in shards:  # keep originals intact if the atomic write failed
+                shard.unlink(missing_ok=True)
+
         for _ in range(retries):
-            existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
+            shards = shard_paths()
+            # Fingerprint before reading; otherwise a concurrent update between
+            # read and stat would make a stale base look current.
             base_fp = self._partition_fingerprint(out)
-            merged = _merge(existing)
+            try:
+                old, base = load_base(shards, base_fp is not None)
+            except FileNotFoundError:
+                continue  # another writer may already have folded these shards
+            merged = _merge(base)
             with self._write_lock:
-                if self._partition_fingerprint(out) != base_fp:
-                    continue  # 基底被并发写入者改过, 出锁重读重算
-                self._write_partition_locked(out, merged, existing, publication, commit=commit)
+                if self._partition_fingerprint(out) != base_fp or shard_paths() != shards:
+                    continue
+                publish(merged, old, shards)
             return
         # 乐观重试耗尽 (罕见: 高频并发写同一分区): 退回锁内全量模式保证正确性
         with self._write_lock:
-            existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
-            self._write_partition_locked(out, _merge(existing), existing, publication, commit=commit)
+            shards = shard_paths()
+            old, base = load_base(shards, out.exists())
+            publish(_merge(base), old, shards)
 
     def _write_partition_locked(
         self,

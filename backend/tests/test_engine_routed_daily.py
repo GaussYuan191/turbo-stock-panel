@@ -564,10 +564,14 @@ def test_different_daily_and_factor_sources_reach_both_free_views_through_worker
         assert manager.shutdown()
 
 
-def test_missing_plugin_cannot_be_replaced_by_tickflow_in_a_frozen_capture(feed):
+def test_missing_plugin_cannot_be_replaced_by_another_source_in_a_frozen_capture(feed):
     preferences.save({"daily_data_provider": "temporarily_missing_plugin"})
-    assert preferences.get_daily_data_provider() == "tickflow"
+    from app.data_providers.capabilities import default_provider
+    fallback = default_provider("daily_data_provider")
+    assert preferences.get_daily_data_provider() == fallback
+    assert preferences.configured_daily_data_provider() == "temporarily_missing_plugin"
     for expected, code in (
+        (fallback, ErrorCode.DATA_CONFLICT),
         ("tickflow", ErrorCode.DATA_CONFLICT),
         ("temporarily_missing_plugin", ErrorCode.SOURCE_UNAVAILABLE),
     ):
