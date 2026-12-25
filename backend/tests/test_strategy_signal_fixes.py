@@ -164,6 +164,52 @@ def test_macd_below_zero_revival_requires_turn_up_and_exits_on_dead_cross():
         assert sig.exit[idx, 0] == 1
 
 
+def test_macd_below_zero_revival_triggers_on_recent_low_bullish_divergence():
+    engine = _build_engine()
+    s = engine.get("macd_below_zero_revival")
+    assert "low" in s.matrix_strategy.required_fields()
+
+    # Build a price series: sharp drop (deeply negative DIF) -> partial rebound ->
+    # dip piercing the 20d intraday low with shallower DIF -> bullish up-close recovery bar.
+    days = _weekdays(95)
+    prices = (
+        [20.0 - i * 0.10 for i in range(25)]  # 0..24: 20.0 -> 17.6
+        + [17.5 - i * 0.18 for i in range(25)]  # 25..49: deep drop to 13.18
+        + [13.2 + i * 0.06 for i in range(15)]  # 50..64: slow base
+        + [13.95, 13.80, 13.65, 13.85, 14.15, 14.45]  # 65..70: quick dip (67) + bullish recovery
+        + [14.45 + i * 0.05 for i in range(24)]  # trailing bars
+    )
+    rows = []
+    for i, (d, p) in enumerate(zip(days, prices, strict=True)):
+        if i == 67:
+            # Pierce 20d intraday low while closing slightly below open (down-close)
+            rows.append(_base_row("000001.SZ", d, p, open_p=p + 0.08, high=p + 0.12, low=12.80))
+        elif i in (68, 69, 70):
+            # Bullish up-close recovery bars within 1-2 trading days after low pierce
+            rows.append(_base_row("000001.SZ", d, p, open_p=p - 0.12, high=p + 0.05, low=p - 0.15))
+        else:
+            rows.append(_base_row("000001.SZ", d, p, open_p=p + 0.02))
+    market = _make_matrix(rows)
+    sig = s.matrix_strategy.compute_signals(market, {"use_market_regime": False})
+
+    dif = matrix_feature(market, "macd_dif")[:, 0]
+    hist = matrix_feature(market, "macd_hist")[:, 0]
+    close = market.close[:, 0]
+    open_ = market.open[:, 0]
+
+    recovery_entries = [idx for idx in (68, 69, 70) if sig.entry[idx, 0] == 1]
+    assert len(recovery_entries) >= 1, (
+        f"Expected entry in recovery window (68..70), got dif={dif[66:72]}, hist={hist[66:72]}"
+    )
+
+    for idx in np.flatnonzero(sig.entry[:, 0]):
+        assert close[idx] > open_[idx]
+        assert close[idx] > close[idx - 1]
+        assert dif[idx] < 0
+        assert dif[idx] > dif[idx - 1]
+        assert hist[idx] > hist[idx - 1]
+
+
 def test_n_day_low_reversal_intraday_pierce_and_low_breakdown_exit():
     engine = _build_engine()
     s = engine.get("n_day_low_reversal")

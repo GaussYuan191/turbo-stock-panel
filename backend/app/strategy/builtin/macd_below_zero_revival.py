@@ -21,7 +21,7 @@ from app.backtest.matrix import (
 META = {
     "id": "macd_below_zero_revival",
     "name": "MACD 零下回升",
-    "description": "股价创阶段新低而 MACD DIF 拒绝新低并回升 (底背离简化), 零轴下方动能修复",
+    "description": "近3日盘中触及阶段新低而 MACD DIF 拒绝新低并在零轴下方拐头回升 (底背离简化), 收阳企稳确认动能修复",
     "tags": ["MACD", "背离", "超跌"],
     "asset_types": ["stock"],
     "timeframes": ["1d"],
@@ -77,7 +77,7 @@ MAX_HOLD_DAYS = 25
 
 class MACDBelowZeroRevivalMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"open", "close", "volume"})
+        return frozenset({"open", "low", "close", "volume"})
 
     def required_warmup_bars(self, params: dict) -> int:
         return int(params.get("low_window", 20)) + 40
@@ -90,20 +90,28 @@ class MACDBelowZeroRevivalMatrixStrategy:
         hist = matrix_feature(market, "macd_hist")
         ma5 = matrix_feature(market, "ma5")
 
-        # 阶段新低: 今日收盘 <= 前 win 日 (不含今日) 的最低收盘
-        prior_min = shift(market.close, 1)
+        # 阶段新低: 盘中最低价触及前 win 个有效交易日低点, 允许近 3 个有效交易日内完成止跌回升确认
+        prior_min_low = shift(market.low, 1)
         for k in range(2, win + 1):
-            prior_min = np.fmin(prior_min, shift(market.close, k))
-        new_low = market.close <= prior_min
+            prior_min_low = np.fmin(prior_min_low, shift(market.low, k))
+        touch_low = market.low <= prior_min_low
+        valid_low = np.isfinite(market.low)
+        touch_low_f = np.where(valid_low, touch_low.astype(np.float32), np.nan)
+        recent_low = (
+            touch_low
+            | (shift(touch_low_f, 1, valid_low) == 1.0)
+            | (shift(touch_low_f, 2, valid_low) == 1.0)
+        )
 
-        # 零下 + DIF 较 revive 日前抬升且当日拐头向上 + 柱状图改善 + 收阳企稳
+        # 零下 + DIF 较 revive 日前抬升且当日拐头向上 + 柱状图改善 + 收阳且高于昨收企稳
         entry = (
-            new_low
+            recent_low
             & (dif < 0)
             & (dif > shift(dif, revive))
             & (dif > shift(dif, 1))
             & (hist > shift(hist, 1))
             & (market.close > market.open)
+            & (market.close > shift(market.close, 1))
         )
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.40))
