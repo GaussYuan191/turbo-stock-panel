@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.db_safe import quote_ident
+from app.enriched_generation import EnrichedGenerationUnavailableError
 from app.market_time import cn_today
 from app.services import screener_work, strategy_cache, strategy_fingerprint, strategy_pool, strategy_run_queue
 from app.services.screener import ScreenerService
@@ -631,6 +632,11 @@ def run_preset(req: PresetRequest, request: Request):
                 return result, metadata
 
         result, metadata = copy.deepcopy(screener_work.single_work.run(key, compute, ttl_s=6 if req.ensure else 0))
+    except EnrichedGenerationUnavailableError as e:
+        raise HTTPException(
+            status_code=503,
+            detail="日线指标数据正在后台更新中，请稍候片刻再重试。",
+        ) from e
     except ValueError as e:
         status_code = 404 if "unknown strategy" in str(e) else 400
         raise HTTPException(status_code=status_code, detail=str(e)) from e
@@ -1352,7 +1358,14 @@ def limit_ladder(
     svc = ScreenerService(repo)
     as_of = as_of or svc.latest_date()
     if not as_of:
-        raise HTTPException(status_code=400, detail="无可用数据日期")
+        return {
+            "as_of": None,
+            "direction": direction,
+            "tiers": [],
+            "counts": {"up": 0, "down": 0},
+            "sealed_ready": False,
+            "empty_reason": "no_data",
+        }
 
     df = svc._load_enriched_for_date(as_of)
     if df.is_empty():

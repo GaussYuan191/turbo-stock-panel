@@ -1623,6 +1623,17 @@ class StrategyBacktestService:
             if snapshot is not None:
                 load_end = min(load_end, snapshot.scope.end)
 
+        if feature_plan.fundamental_columns:
+            from app.backtest.fundamentals import (
+                format_missing_fundamental_error,
+                missing_fundamental_datasets,
+            )
+            missing_tables = missing_fundamental_datasets(
+                self.engine.repo.store.data_dir,
+                feature_plan.fundamental_columns,
+            )
+            if missing_tables:
+                return _err(format_missing_fundamental_error(missing_tables))
         if inputs is not None:
             try:
                 inputs.set_scope(load_start, load_end, config.symbols)

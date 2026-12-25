@@ -129,6 +129,49 @@ def status(request: Request):
             "quote_age_ms": None, "is_trading_hours": False, "last_fetch_ms": None}
 
 
+_INDEX_FALLBACK_CACHE: dict[tuple[str, ...], tuple[float, list[dict]]] = {}
+_INDEX_FALLBACK_TTL_S = 15.0
+
+
+def _supplement_index_quotes_from_provider(symbols: list[str]) -> list[dict]:
+    """补充实时快照缓存和本地日K都缺失的指数 (显式小数制 -> 百分数转换)."""
+    if not symbols:
+        return []
+    key = tuple(sorted(set(symbols)))
+    now = time.monotonic()
+    cached = _INDEX_FALLBACK_CACHE.get(key)
+    if cached is not None and now - cached[0] < _INDEX_FALLBACK_TTL_S:
+        return cached[1]
+    from app.data_providers import custom as custom_sources
+    from app.services import preferences
+
+    provider_name = preferences.get_realtime_data_provider()
+    if not provider_name or not custom_sources.is_custom_provider(provider_name):
+        return []
+    provider = custom_sources.get_provider(provider_name)
+    fn = getattr(provider, "get_realtime_indices", None)
+    if not callable(fn):
+        return []
+    try:
+        raw = fn(list(key)) or []
+    except Exception:  # noqa: BLE001 — 补充源失败时保留已有结果
+        return []
+    out: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("symbol"):
+            continue
+        row = dict(item)
+        # CONTRIBUTING §3.1: provider realtime change_pct 为小数制 (0.0218 = 2.18%),
+        # /api/intraday/indices 展示层统一为百分数口径。
+        pct = row.get("change_pct")
+        if pct is not None:
+            row["change_pct"] = float(pct) * 100.0
+        row.setdefault("source", "realtime_supplement")
+        out.append(row)
+    _INDEX_FALLBACK_CACHE[key] = (now, out)
+    return out
+
+
 @router.get("/indices")
 def index_quotes(
     request: Request,
@@ -137,22 +180,32 @@ def index_quotes(
     """返回实时指数行情缓存，不触发 TickFlow 请求。"""
     symbol_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
     qs = _get_quote_service(request)
-    if not qs:
-        rows = _fallback_index_quotes_from_daily(request, symbol_list)
-        return {"rows": rows, "count": len(rows), "source": "index_daily"}
-    df = qs.get_index_quotes(symbol_list)
-    rows = df.to_dicts() if not df.is_empty() else []
+    rows: list[dict] = []
+    source = "index_daily"
+    if qs:
+        df = qs.get_index_quotes(symbol_list)
+        if not df.is_empty():
+            rows = df.to_dicts()
+            source = "realtime"
     if not rows:
         rows = _fallback_index_quotes_from_daily(request, symbol_list)
-        return {"rows": rows, "count": len(rows), "source": "index_daily"}
+        source = "index_daily"
     if symbol_list:
-        present = {row["symbol"] for row in rows}
+        present = {row["symbol"] for row in rows if row.get("last_price") is not None or row.get("close") is not None}
         missing = [symbol for symbol in symbol_list if symbol not in present]
         if missing:
             fallback = _fallback_index_quotes_from_daily(request, missing)
             if fallback:
-                return {"rows": [*rows, *fallback], "count": len(rows) + len(fallback), "source": "mixed"}
-    return {"rows": rows, "count": len(rows), "source": "realtime"}
+                rows = [*rows, *fallback]
+                source = "mixed"
+        present = {row["symbol"] for row in rows if row.get("last_price") is not None or row.get("close") is not None}
+        still_missing = [symbol for symbol in symbol_list if symbol not in present]
+        if still_missing:
+            supp = _supplement_index_quotes_from_provider(still_missing)
+            if supp:
+                rows = [*rows, *supp]
+                source = "mixed" if source != "realtime" else "realtime"
+    return {"rows": rows, "count": len(rows), "source": source}
 
 
 @router.get("/stream")

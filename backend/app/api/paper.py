@@ -241,6 +241,9 @@ def compare_accounts(request: Request):
     from app.strategy import paper_auto
 
     data_dir = _data_dir(request)
+    account_ids = paper.list_account_ids(data_dir)
+    if not account_ids:
+        return {"accounts": []}
 
     # 盘中实时估算: 当日 enriched 快照就绪时取一次 raw_close 映射, 之后每账户
     # 纯内存 overview (与 /overview 实时口径一致); 失败降级定版口径
@@ -258,7 +261,7 @@ def compare_accounts(request: Request):
             logger.warning("paper compare 实时快照不可用, 用定版口径: %s", e)
 
     rows = []
-    for acc_id in paper.list_account_ids(data_dir):
+    for acc_id in account_ids:
         acc = paper.get_account(data_dir, acc_id)
         if acc is None:
             continue

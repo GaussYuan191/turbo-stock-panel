@@ -513,7 +513,7 @@ def get_pipeline_regime_enabled() -> bool:
     内存与耗时较高, 故默认关闭; 用户可在数据页「市场环境」卡片设置里开启,
     或直接在该页面点「重算」手动触发(不受此开关影响)。
     """
-    return load().get("pipeline_regime_enabled", False)
+    return load().get("pipeline_regime_enabled", True)
 
 
 # regime 全量回填分批参数范围:

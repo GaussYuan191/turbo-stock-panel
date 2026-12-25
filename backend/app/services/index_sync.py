@@ -299,7 +299,9 @@ def sync_and_persist_index_daily(
             instruments = instruments.filter(pl.col("asset_type") != "etf")
         if instruments.is_empty() or "symbol" not in instruments.columns:
             return 0
-        symbols = sorted(set(instruments["symbol"].to_list()))
+        from app.services.index_const import INDEX_PAGE_NAMES
+
+        symbols = sorted(set(instruments["symbol"].to_list()) | set(INDEX_PAGE_NAMES.keys()))
 
     end_time = end_date or datetime.now()
     start_time = start_date or (end_time - timedelta(days=365))

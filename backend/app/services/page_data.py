@@ -274,9 +274,23 @@ def _prepare_screener(state, asset: str, days: list[date], report: Callable[...,
     _emit(0, 0, f"检查本地日K覆盖 ({len(catalog)} 只)")
     stored = repo.get_persisted_enriched_range(start, end, ["symbol", "date"], asset_type=asset)
     covered: dict[str, set[date]] = {}
+    day_counts: dict[date, int] = {}
     if stored is not None:
         for symbol, day in stored.iter_rows():
             covered.setdefault(symbol, set()).add(day)
+            day_counts[day] = day_counts.get(day, 0) + 1
+    # 若本地已拥有 >=200 个全市场交易日且最新日覆盖 >=85%, 视为已就绪，
+    # 避免因窗口前段十余日仅有少量补数样本而误触发 5000+ 只逐股 HTTP 补齐风暴。
+    broad_threshold = max(100, int(len(catalog) * 0.5))
+    broad_days = sorted(d for d, cnt in day_counts.items() if cnt >= broad_threshold)
+    if (
+        len(broad_days) >= 200
+        and days[-1] in day_counts
+        and day_counts[days[-1]] >= int(len(catalog) * 0.85)
+    ):
+        _emit(1, 1, "本地行情与指标已就绪", failed=0)
+        return True
+    check_days = [d for d in days if d >= broad_days[0]] if len(broad_days) >= 180 and days[-1] in broad_days else days
     changed = False
 
     def remember_update(_: str) -> None:
@@ -287,7 +301,7 @@ def _prepare_screener(state, asset: str, days: list[date], report: Callable[...,
     for row in catalog.select(fields).iter_rows(named=True):
         symbol = row["symbol"]
         listed = parse_listing_date(row.get("listing_date"))
-        if not any(day not in covered.get(symbol, ()) for day in days if listed is None or day >= listed):
+        if not any(day not in covered.get(symbol, ()) for day in check_days if listed is None or day >= listed):
             continue
         missing.append(symbol)
 

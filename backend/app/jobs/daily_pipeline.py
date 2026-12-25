@@ -351,8 +351,8 @@ def run_now(
         emit("sync_daily", 45, f"日K 完成,覆盖 {gap_days} 天")
         logger.info("sync_daily: [%s ~ %s] done, %d days", start_date, today, gap_days)
     else:
-        # 首次：无任何数据 → batch 拉 1 年
-        start_date = today - _td(days=365)
+        # 首次：无任何数据 → batch 拉 400 自然日 (覆盖 >=260 交易日, 满足长周期策略预热)
+        start_date = today - _td(days=400)
         daily_range_start = start_date
         emit("sync_daily", 12, f"获取日K [{start_date} ~ {today}]…")
         logger.info("sync_daily: [%s ~ %s] initial fetch", start_date, today)
@@ -366,7 +366,7 @@ def run_now(
             end_date=_dt.combine(today, _dt.min.time()),
             on_chunk_done=_daily_chunk_progress,
         )
-        new_daily_days = 365
+        new_daily_days = 400
         emit("sync_daily", 45, "日K 完成")
         logger.info("sync_daily: [%s ~ %s] done", start_date, today)
     _invalidate("daily")
@@ -583,8 +583,10 @@ def run_now(
                 # "最新日期=今天"会让停机日的快照/缺口永久留存)
                 if override_start_date:
                     index_start = override_start_date
+                elif len(index_dates) < 200:
+                    index_start = today - _td(days=400)
                 else:
-                    index_start = _date.fromisoformat(index_dates[-1]) if index_dates else today - _td(days=365)
+                    index_start = _date.fromisoformat(index_dates[-1])
                 if index_stale_day is not None and index_start > index_stale_day:
                     index_start = index_stale_day
 

@@ -8,6 +8,7 @@ import threading
 import weakref
 from dataclasses import asdict
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -25,6 +26,14 @@ from app.services.backtest import BacktestConfig, BacktestService
 from app.services.daily_health import DailyIntegrityError
 from app.services.engine_jobs.daily_snapshot import DailySnapshotRef
 from app.services.workload import admit_request, workload
+from app.tickflow.repository import enriched_dirname
+
+
+def _has_enriched_data(data_dir: Path, asset_type: str = "stock") -> bool:
+    enriched_dir = data_dir / enriched_dirname(asset_type)
+    if not enriched_dir.is_dir():
+        return False
+    return next(enriched_dir.glob("date=*/part.parquet"), None) is not None
 
 logger = logging.getLogger(__name__)
 
@@ -796,6 +805,12 @@ async def strategy_stream(
         # 范围保护: 直接报错
         if guard_violated:
             yield f"event: error\ndata: {json.dumps({'message': BACKTEST_SERVER_GUARD_MESSAGE}, ensure_ascii=False)}\n\n"
+            return
+
+        if snapshot_ref is None and not _has_enriched_data(settings.data_dir, asset_type):
+            _discard_unstarted_job(job)
+            msg = "本地日线指标（Enriched）尚未就绪，请先在「数据」页完成数据同步后再运行回测。"
+            yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n"
             return
 
         # 分钟K精确回测: Pro+ 门控 + 数据范围检查
@@ -1867,6 +1882,12 @@ async def history_batch_stream(
     async def event_generator():
         if guard_violated:
             yield f"event: error\ndata: {json.dumps({'message': BACKTEST_SERVER_GUARD_MESSAGE}, ensure_ascii=False)}\n\n"
+            return
+
+        if not _has_enriched_data(settings.data_dir, asset_type):
+            _discard_unstarted_job(job)
+            msg = "本地日线指标（Enriched）尚未就绪，请先在「数据」页完成数据同步后再运行历史回测。"
+            yield f"event: error\ndata: {json.dumps({'message': msg}, ensure_ascii=False)}\n\n"
             return
 
         if _claim_job_start(job):

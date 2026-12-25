@@ -61,7 +61,7 @@ def get_index_daily(
     info = _index_info(repo, symbol)
 
     df = repo.get_index_daily(symbol, start, end)
-    if not df.is_empty():
+    if not df.is_empty() and not daily_bootstrap.needs_history(repo, symbol, "index", df, start, end):
         from app.api.kline import _maybe_inject_live_candle
         rows = _maybe_inject_live_candle(request, symbol, df.to_dicts(), "index")
         return {"symbol": symbol, "name": info.get("name"), "index_info": info, "rows": rows, "source": "index_enriched"}
@@ -71,12 +71,21 @@ def get_index_daily(
             repo, request.app.state.capabilities, symbol, "index", start, end,
         )
     except kline_sync.DailySourceUnavailableError:
-        history = pl.DataFrame()
+        history = df
     except Exception as e:
         logger.warning("指数日K补齐失败 (%s): %s", symbol, e)
+        if not df.is_empty():
+            from app.api.kline import _maybe_inject_live_candle
+            rows = _maybe_inject_live_candle(request, symbol, df.to_dicts(), "index")
+            return {"symbol": symbol, "name": info.get("name"), "index_info": info, "rows": rows, "source": "index_enriched"}
         raise HTTPException(status_code=502, detail="当前数据源未能补齐指数日K") from e
-    return {"symbol": symbol, "name": info.get("name"), "index_info": info,
-            "rows": history.to_dicts(), "source": "live" if not history.is_empty() else "none"}
+    if history.is_empty() and not df.is_empty():
+        history = df
+    if not history.is_empty():
+        from app.api.kline import _maybe_inject_live_candle
+        rows = _maybe_inject_live_candle(request, symbol, history.to_dicts(), "index")
+        return {"symbol": symbol, "name": info.get("name"), "index_info": info, "rows": rows, "source": "live" if history.height > df.height else "index_enriched"}
+    return {"symbol": symbol, "name": info.get("name"), "index_info": info, "rows": [], "source": "none"}
 
 
 @router.get("/minute")

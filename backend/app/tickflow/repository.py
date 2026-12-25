@@ -597,23 +597,41 @@ class KlineRepository:
         self._index_enriched_cache = None
         self._index_enriched_cache_date = None
 
-    def _refresh_enriched(self) -> bool:
+    def _has_enriched_partitions(self, asset_type: str = "stock") -> bool:
+        """快速判断本地是否存在至少一个 enriched 分区文件 (避免空库抢 exclusive 槽)."""
+        enriched_dir = self.store.data_dir / enriched_dirname(asset_type)
+        if not enriched_dir.is_dir():
+            return False
+        return next(enriched_dir.glob("date=*/part.parquet"), None) is not None
+
+    def _refresh_enriched(self, *, wait_timeout: float | None = None) -> bool:
         """刷新 enriched 内存缓存。返回 True 表示因数据换代被丢弃、可重试。
 
         返回 False 覆盖两种情形: 成功建成, 或非换代失败 (不重试, 保持降级)。
         现有调用方均不读返回值, 行为不变; 仅后台 warmup 线程用返回值做有界重建。
         """
-        from app.services.heavy_job_limiter import shared_heavy_job_limiter
+        if not self._has_enriched_partitions("stock"):
+            self.clear_cache()
+            return False
 
-        with shared_heavy_job_limiter.slot("exclusive"):
-            try:
-                self._refresh_enriched_impl()
-            except EnrichedGenerationUnavailableError as e:
-                logger.warning("enriched 历史缓存因数据换代被丢弃 (可重试): %s", e)
-                return True
-            except Exception as e:  # noqa: BLE001
-                logger.warning("enriched 缓存刷新失败: %s", e)
-                return False
+        from app.services.heavy_job_limiter import (
+            HeavyJobLimitTimeoutError,
+            shared_heavy_job_limiter,
+        )
+
+        try:
+            with shared_heavy_job_limiter.slot("exclusive", timeout=wait_timeout):
+                try:
+                    self._refresh_enriched_impl()
+                except EnrichedGenerationUnavailableError as e:
+                    logger.warning("enriched 历史缓存因数据换代被丢弃 (可重试): %s", e)
+                    return True
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("enriched 缓存刷新失败: %s", e)
+                    return False
+        except HeavyJobLimitTimeoutError:
+            logger.warning("enriched 缓存刷新等待重任务槽超时 (%.1fs), 暂降级为空表", wait_timeout or 0.0)
+            return False
         return False
 
     def _warmup_enriched(self) -> None:
@@ -1280,7 +1298,9 @@ class KlineRepository:
         if self._enriched_cache is None:
             if self._enriched_warming or not refresh:
                 return pl.DataFrame(), None
-            self._refresh_enriched()
+            if not self._has_enriched_partitions("stock"):
+                return pl.DataFrame(), None
+            self._refresh_enriched(wait_timeout=1.5)
         if self._enriched_cache is None:
             return pl.DataFrame(), self._enriched_cache_date
         frame = self._enriched_cache

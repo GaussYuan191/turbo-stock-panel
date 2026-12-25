@@ -658,13 +658,16 @@ def build_journal_snapshot(
 ) -> dict[str, Any]:
     """装配指定日期的客观复盘底稿 (盘面快照 + 同日AI复盘摘要 + 持仓/模拟盘 + 昨日预案 + 已存日记)。"""
     resolved_date = target_date
+    latest_data_date: date | None = None
     if resolved_date is None:
         latest_data_date = ScreenerService(repo).latest_date() if repo is not None else None
         resolved_date = latest_data_date or cn_today()
     as_of_str = resolved_date.isoformat()
     prev_trade_date = resolve_prev_trading_day(repo, resolved_date)
 
-    if repo is not None:
+    # 无任何本地日线/指标数据时跳过重型市场总览计算，避免空库/同步期间卡住 30s 超时
+    has_data = repo is not None and (target_date is not None or latest_data_date is not None)
+    if has_data:
         overview = build_market_overview(repo, quote_service, depth_service, as_of=resolved_date)
     else:
         overview = {

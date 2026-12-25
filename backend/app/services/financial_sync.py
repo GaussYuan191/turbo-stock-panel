@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 _BATCH_SIZE = 100
 
 # 财务报表 + 历史股本表
-FINANCIAL_TABLES = ("metrics", "income", "balance_sheet", "cash_flow", "shares")
+FINANCIAL_TABLES = ("metrics", "income", "balance_sheet", "cash_flow", "shares", "dividends")
 
 
 # ================================================================
@@ -255,6 +255,12 @@ def sync_shares(data_dir: Path, capset: CapabilitySet) -> int:
     return _sync_history_table_for_symbols("shares", symbols, data_dir, capset)
 
 
+def sync_dividends(data_dir: Path, capset: CapabilitySet) -> int:
+    """同步已实施现金分红表 (仅自定义源提供)。"""
+    symbols = _get_symbols(data_dir)
+    return _sync_history_table_for_symbols("dividends", symbols, data_dir, capset)
+
+
 def sync_all(data_dir: Path, capset: CapabilitySet) -> dict[str, int]:
     """同步所有财务表。返回 {table: rows}。"""
     if not capset.has(Cap.FINANCIAL) and not _financial_is_custom():
@@ -448,6 +454,7 @@ class FinancialScheduler:
                 "balance_sheet": sync_balance_sheet,
                 "cash_flow": sync_cash_flow,
                 "shares": sync_shares,
+                "dividends": sync_dividends,
             }.get(table)
             if not fn:
                 return {}

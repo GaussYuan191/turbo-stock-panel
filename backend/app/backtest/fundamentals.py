@@ -74,6 +74,61 @@ GROWTH_242D_FUNDAMENTAL_FACTORS = frozenset({
     if spec["mode"] == "growth_242d"
 })
 
+FUNDAMENTAL_TABLE_LABELS: dict[str, str] = {
+    "metrics": "核心指标",
+    "income": "利润表",
+    "balance_sheet": "资产负债表",
+    "cash_flow": "现金流量表",
+    "dividends": "分红数据",
+}
+
+_FACTOR_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
+    "pb_latest": ("metrics",),
+    "roe_latest": ("metrics",),
+    "gross_margin_latest": ("metrics",),
+    "net_margin_latest": ("metrics",),
+    "revenue_yoy_latest": ("metrics",),
+    "net_income_yoy_latest": ("metrics",),
+    "debt_ratio_latest": ("metrics",),
+    "pe_ttm": ("income",),
+    "ep_ttm": ("income",),
+    "ps_ttm": ("income",),
+    "q_sales_yoy": ("income",),
+    "q_profit_yoy": ("income",),
+    "sales_growth_242d": ("income",),
+    "profit_growth_242d": ("income",),
+    "pcf_ttm": ("cash_flow",),
+    "cash_yield_ttm": ("cash_flow",),
+    "ocf_margin_ttm": ("cash_flow",),
+    "ocf_growth_242d": ("cash_flow",),
+    "roa_ttm": ("income", "balance_sheet"),
+    "ocf_assets_ttm": ("cash_flow", "balance_sheet"),
+    "dividend_yield_ttm": ("dividends",),
+    "dividend_years_3y": ("dividends",),
+}
+
+
+def missing_fundamental_datasets(data_dir: Path, required_factors: Any) -> list[str]:
+    """返回策略所需但本地尚未落盘的财务/分红表名列表 (fail-closed)."""
+    needed_tables: set[str] = set()
+    for name in required_factors or ():
+        for tbl in _FACTOR_REQUIRED_TABLES.get(str(name), ()):
+            needed_tables.add(tbl)
+    missing: list[str] = []
+    for tbl in sorted(needed_tables):
+        path = data_dir / "financials" / tbl / "part.parquet"
+        try:
+            if not path.is_file() or path.stat().st_size <= 0:
+                missing.append(tbl)
+        except OSError:
+            missing.append(tbl)
+    return missing
+
+
+def format_missing_fundamental_error(missing_tables: list[str]) -> str:
+    labels = "、".join(FUNDAMENTAL_TABLE_LABELS.get(t, t) for t in missing_tables)
+    return f"缺少财务/分红数据（{labels}），请先前往「财务概况」页同步后再回测"
+
 _METRICS_COLUMNS = (
     "bps",
     "roe",

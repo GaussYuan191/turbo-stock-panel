@@ -293,14 +293,61 @@ class PublicChinaProvider:
         (instrument_sync._preserve_instrument_fields 会 coalesce 历史值)。
         """
         try:
-            return self._eastmoney_instruments(asset_type)
+            items = self._eastmoney_instruments(asset_type)
         except ProviderRequestError as exc:
             if asset_type not in _SINA_LIST_NODES:
                 raise
             logger.warning(
                 "东方财富标的列表不可用 (%s), 回退新浪名单: %s", asset_type, exc
             )
-            return self._sina_instruments(asset_type)
+            items = self._sina_instruments(asset_type)
+        if asset_type == "stock":
+            return self._enrich_stock_shares(items)
+        return items
+
+    def _enrich_stock_shares(self, items: list[dict]) -> list[dict]:
+        """补齐 A 股总股本/流通股本 (从腾讯批量快照总市值/流通市值反算)。
+
+        东财/新浪标的列表不含股本字段，缺失会导致 enriched.turnover_rate 与
+        市值因子全部为空，进而使换手率/市值筛选策略命中 0 只。
+        """
+        missing: dict[str, dict] = {}
+        for item in items:
+            ext = item.setdefault("ext", {})
+            if not ext.get("total_shares") or not ext.get("float_shares"):
+                sym = item.get("symbol")
+                if sym:
+                    missing[str(sym)] = ext
+        if not missing:
+            return items
+        filled = 0
+        try:
+            for symbol, fields in self._quotes(list(missing.keys())):
+                ext = missing.get(symbol)
+                if ext is None or len(fields) <= 45:
+                    continue
+                price = _number(fields[3])
+                if price is None or price <= 0:
+                    price = _number(fields[4])
+                if price is None or price <= 0:
+                    continue
+                float_mv_yi = _number(fields[44])
+                total_mv_yi = _number(fields[45])
+                updated = False
+                if not ext.get("float_shares") and float_mv_yi is not None and float_mv_yi > 0:
+                    ext["float_shares"] = float(round(float_mv_yi * 1e8 / price))
+                    updated = True
+                if not ext.get("total_shares") and total_mv_yi is not None and total_mv_yi > 0:
+                    ext["total_shares"] = float(round(total_mv_yi * 1e8 / price))
+                    updated = True
+                if updated:
+                    filled += 1
+        except Exception as exc:  # noqa: BLE001 — 股本补全失败不阻断维表同步
+            logger.warning("腾讯批量快照补齐股本失败 (%d/%d): %s", filled, len(missing), exc)
+            return items
+        if filled:
+            logger.info("public_cn 股本补齐完成: %d/%d 只", filled, len(missing))
+        return items
 
     def _sina_instruments(self, asset_type: str) -> list[dict]:
         node = _SINA_LIST_NODES[asset_type]
@@ -467,6 +514,11 @@ class PublicChinaProvider:
             if not _SYMBOL.fullmatch(symbol):
                 continue
             listing = row.get("listing_date")
+            ext: dict = {"listing_date": str(listing) if listing else None}
+            if row.get("total_shares") is not None:
+                ext["total_shares"] = row.get("total_shares")
+            if row.get("float_shares") is not None:
+                ext["float_shares"] = row.get("float_shares")
             rows.append(
                 {
                     "symbol": symbol,
@@ -475,7 +527,7 @@ class PublicChinaProvider:
                     "region": row.get("region") or "CN",
                     "name": row.get("name"),
                     "type": row.get("type") or asset_type,
-                    "ext": {"listing_date": str(listing) if listing else None},
+                    "ext": ext,
                 }
             )
         return rows
@@ -1256,6 +1308,8 @@ class PublicChinaProvider:
         return result
 
     def get_financials(self, table, symbols, latest_only=False):
+        if table == "dividends":
+            return self._get_dividends(symbols, latest_only=latest_only)
         if table not in _FINANCIAL_REPORTS:
             return pl.DataFrame()
         report, fields = _FINANCIAL_REPORTS[table]
@@ -1273,19 +1327,20 @@ class PublicChinaProvider:
             symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
             page = 1
             while True:
-                result = self._eastmoney(
-                    _FINANCIAL_URL,
-                    {
-                        "reportName": report,
-                        "columns": ",".join(columns),
-                        "filter": f"(SECUCODE in ({symbol_filter}))",
-                        "sortColumns": f"{period_field},SECUCODE,NOTICE_DATE",
-                        "sortTypes": "-1,1,-1",
-                        "pageNumber": page,
-                        "pageSize": 250,
-                    },
-                    finance=True,
-                ).get("result")
+                params = {
+                    "reportName": report,
+                    "columns": ",".join(columns),
+                    "filter": f"(SECUCODE in ({symbol_filter}))",
+                    "sortColumns": f"{period_field},SECUCODE,NOTICE_DATE",
+                    "sortTypes": "-1,1,-1",
+                    "pageNumber": page,
+                    "pageSize": 250,
+                }
+                try:
+                    result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                except ProviderRequestError:
+                    time.sleep(0.5)
+                    result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
                 if not result:
                     break
                 for item in result["data"]:
@@ -1314,6 +1369,71 @@ class PublicChinaProvider:
                 if page >= result["pages"] or all(
                     len(periods) == limit for periods in selected.values()
                 ):
+                    break
+                page += 1
+        return pl.DataFrame(rows, infer_schema_length=None)
+
+    def _get_dividends(self, symbols, latest_only=False):
+        """已实施现金分红 (东财 RPT_SHAREBONUS_DET).
+
+        PRETAX_BONUS_RMB 口径为「每10股派现(元)」(如 10派256.00元 -> 256),
+        统一换算为每股派现 cash_div_per_share = PRETAX_BONUS_RMB / 10.0。
+        严格只取 ASSIGN_PROGRESS == '实施分配' 且已除权除息的行, 以除息日作为 announce_date (T+1生效)。
+        """
+        targets = _symbols(symbols)
+        limit = 2 if latest_only else 16
+        rows = []
+        seen: set[tuple[str, str, str]] = set()
+        for index in range(0, len(targets), _FRAME_BATCH):
+            batch = targets[index : index + _FRAME_BATCH]
+            counts: dict[str, int] = {symbol: 0 for symbol in batch}
+            symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
+            page = 1
+            while True:
+                params = {
+                    "reportName": "RPT_SHAREBONUS_DET",
+                    "columns": "SECUCODE,REPORT_DATE,EX_DIVIDEND_DATE,PRETAX_BONUS_RMB,ASSIGN_PROGRESS",
+                    "filter": f"(SECUCODE in ({symbol_filter}))",
+                    "sortColumns": "REPORT_DATE,SECUCODE,EX_DIVIDEND_DATE",
+                    "sortTypes": "-1,1,-1",
+                    "pageNumber": page,
+                    "pageSize": 250,
+                }
+                try:
+                    result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                except ProviderRequestError:
+                    time.sleep(0.5)
+                    result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                if not result:
+                    break
+                for item in result["data"]:
+                    if item.get("ASSIGN_PROGRESS") != "实施分配":
+                        continue
+                    symbol = item.get("SECUCODE")
+                    period = _iso_date(item.get("REPORT_DATE"))
+                    ex_date = _iso_date(item.get("EX_DIVIDEND_DATE"))
+                    pretax = _number(item.get("PRETAX_BONUS_RMB"))
+                    if (
+                        symbol not in counts
+                        or period is None
+                        or ex_date is None
+                        or pretax is None
+                        or pretax <= 0
+                        or counts[symbol] >= limit
+                    ):
+                        continue
+                    key = (symbol, period.isoformat(), ex_date.isoformat())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    rows.append({
+                        "symbol": symbol,
+                        "period_end": period.isoformat(),
+                        "announce_date": ex_date.isoformat(),
+                        "cash_div_per_share": pretax / 10.0,
+                    })
+                    counts[symbol] += 1
+                if page >= result["pages"] or all(c >= limit for c in counts.values()):
                     break
                 page += 1
         return pl.DataFrame(rows, infer_schema_length=None)
