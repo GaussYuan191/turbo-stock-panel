@@ -354,9 +354,13 @@ export function IndustryAnalysis() {
   }, [stats, search, sortMode])
 
   const selected = filteredStats.find(s => s.key === selectedKey) ?? filteredStats[0] ?? null
-  const leading = useMemo(() => [...stats].sort(statSort('heat')).slice(0, 10), [stats])
-  const falling = useMemo(() => [...stats].sort(statSort('down')).slice(0, 10), [stats])
-  const activeIndustry = useMemo(() => [...stats].sort(statSort('amount'))[0] ?? null, [stats])
+  const pricedStats = useMemo(() => stats.filter(s => s.avgPct != null), [stats])
+  const leading = useMemo(() => [...pricedStats].sort(statSort('heat')).slice(0, 10), [pricedStats])
+  const falling = useMemo(() => [...pricedStats].sort(statSort('down')).slice(0, 10), [pricedStats])
+  const activeIndustry = useMemo(
+    () => [...stats].filter(s => s.totalAmount > 0).sort(statSort('amount'))[0] ?? null,
+    [stats],
+  )
   const industryBreadth = useMemo(() => {
     const priced = stats.filter(s => s.avgPct != null)
     return {

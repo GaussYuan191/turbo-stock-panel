@@ -750,10 +750,8 @@ function ResultStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
         <h2 className="text-xl font-bold text-foreground">能力路由检测</h2>
       </div>
       <p className="mt-2.5 text-sm text-secondary leading-relaxed">
-        进入本步时已按默认优先级
-        <span className="text-foreground font-medium"> TickFlow → fuyao </span>
-        自动设置各数据集的路由:前者可用的能力归前者,没有则顺延下一个可用源。后续可随时在
-        <span className="text-foreground font-medium"> 设置 → 数据源 </span>按数据集改选。
+        进入本步时已自动为各标准化数据集匹配当前可用的默认数据源。后续可随时在
+        <span className="text-foreground font-medium"> 设置 → 数据源 </span>按数据集调整路由。
       </p>
 
       {/* 自动路由执行结果 */}
@@ -764,8 +762,8 @@ function ResultStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
         </div>
       )}
       {!applyError && appliedChanges !== null && (
-        <div className="mt-2.5 flex items-start gap-1.5 rounded-btn border border-bull/25 bg-bull/[0.06] px-3 py-2 text-[11px] leading-snug text-secondary">
-          <CheckCircle2 className="h-3.5 w-3.5 mt-px shrink-0 text-bull" />
+        <div className="mt-2.5 flex items-start gap-1.5 rounded-btn border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] leading-snug text-secondary">
+          <CheckCircle2 className="h-3.5 w-3.5 mt-px shrink-0 text-emerald-600 dark:text-emerald-400" />
           {appliedChanges.length > 0 ? (
             <span>
               已按优先级自动路由:{appliedChanges.map(c => `${c.label} → ${c.to}`).join('、')}
@@ -820,7 +818,7 @@ function ResultStep({ onNext, onBack }: { onNext: () => void; onBack: () => void
                   </span>
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 pl-5 text-[10px] text-muted">
-                  <span className="truncate">生效源:{r.effective_display}</span>
+                  <span className="truncate">生效源：{r.effective_display || '当前默认源'}</span>
                   <span className="shrink-0 text-muted/50">·</span>
                   <span className="shrink-0">{r.desc}</span>
                 </div>
@@ -913,8 +911,8 @@ function FinishStep({ onNext, onBack, pending }: { onNext: () => void; onBack: (
       <h1 className="mt-6 text-2xl font-bold text-foreground">一切就绪!</h1>
       <p className="mt-2.5 text-sm text-secondary leading-relaxed max-w-md mx-auto">
         {hasKey
-          ? 'Key 已生效,进入面板后系统会自动引导你获取行情数据,完成后即可使用全部功能。'
-          : '当前为 None 档,进入面板后系统会自动引导你获取历史日K数据(无需 Key),即可开始体验。'}
+          ? '数据源已就绪，进入面板后系统会自动引导你获取行情数据，完成后即可使用全部功能。'
+          : '已启用免 Key 公开数据源，进入面板后系统会引导你获取历史日 K 数据，即可开始体验。'}
       </p>
 
       {/* 首要行动:获取数据 */}
@@ -928,9 +926,9 @@ function FinishStep({ onNext, onBack, pending }: { onNext: () => void; onBack: (
           <Database className="h-4 w-4 text-accent" />
         </div>
         <div className="min-w-0">
-          <div className="text-sm font-medium text-foreground">下一步:获取行情数据</div>
+          <div className="text-sm font-medium text-foreground">下一步：获取行情数据</div>
           <p className="mt-1 text-xs text-secondary leading-relaxed">
-            进入面板后,看板会自动引导你拉取近 1 年全 A 股日K(约 5500 只,预计 1-3 分钟)。同步期间可浏览其他页面。
+            进入面板后，看板会引导你拉取近 1 年全 A 股日 K（约 5500 只，视网络情况约 5-15 分钟）。同步期间可先浏览投研知识库、K 线训练等页面。
           </p>
         </div>
       </motion.div>

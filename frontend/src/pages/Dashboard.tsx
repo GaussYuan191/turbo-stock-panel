@@ -404,14 +404,14 @@ function FetchDataCard({
           <p className="mt-1 text-xs text-secondary leading-relaxed">
             首次使用需获取行情数据后才能查看看板。{isTickflowProvider
               ? '可通过 TickFlow 免费服务器拉取近 1 年全 A 股日K'
-              : `将从当前数据源「${providerLabel}」拉取近 1 年全 A 股日K`}(约 5500 只),预计 1-3 分钟,期间可继续浏览其他页面。
+              : `将从当前数据源「${providerLabel}」拉取近 1 年全 A 股日K`}(约 5500 只)，视网络情况约 5-15 分钟，期间可继续浏览其他页面。
           </p>
           <p className="mt-1 text-[11px] text-warning/80 leading-relaxed">
             ⓘ 获取数据后即可进行策略定制、回测验证、策略扫描等本地分析功能。
           </p>
           <p className="mt-1 text-[11px] text-muted leading-relaxed">
-            💡 配置 fuyao(同花顺 REST) Key 可解锁财务四表 / 龙虎榜 / 盘前风向标 / 竞价异动:
-            <Link to="/settings?tab=data-sources" className="text-accent hover:text-accent/80 transition-colors">前往设置 →</Link>
+            💡 默认免 Key 公开源已支持日K、指数、实时行情、行业资金与龙虎榜；如需更多增强数据源可前往：
+            <Link to="/settings?tab=data-sources" className="text-accent hover:text-accent/80 transition-colors"> 设置 →</Link>
           </p>
 
           {isFetching ? (

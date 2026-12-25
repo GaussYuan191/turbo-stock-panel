@@ -933,7 +933,7 @@ const OPEN_MODAL_KEYS = new Set([
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <HardDrive className="h-4 w-4 text-secondary" />
-                <h3 className="text-sm font-medium text-foreground">存储</h3>
+                <h3 className="whitespace-nowrap shrink-0 text-sm font-medium text-foreground">存储</h3>
                 {statsPending && !status.isError && <span className="text-xs text-muted">{storage ? '上次统计 · 更新中' : '统计中'}</span>}
               </div>
               {isLoading ? (
@@ -1038,7 +1038,7 @@ const OPEN_MODAL_KEYS = new Set([
               </div>
             ) : (
               <div className="px-5 py-8 text-center text-sm text-muted">
-                暂无同步记录 — 点右上角"立即同步"开始。
+                暂无同步记录 — 点上方“立即同步”开始。
               </div>
             )}
           </div>

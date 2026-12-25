@@ -925,6 +925,9 @@ export function Screener() {
       run.mutate({ id: s.id, date: asOf, timeframe: tf, ensure: true })
     } else {
       waitingDailyRun.current = s.id
+      if (!asOf) {
+        toast('本地日线指标尚未就绪，请等待数据同步完成后自动计算或前往「数据」页查看进度')
+      }
     }
   }
 

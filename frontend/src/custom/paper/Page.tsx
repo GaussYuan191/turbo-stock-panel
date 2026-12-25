@@ -1545,36 +1545,36 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
         title="模拟盘"
         subtitle="多账户并行对比 — 同本金 · 同费率 · 点表头排序, 点行展开完整账户操作"
         right={
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               onClick={() => setCreateOpen(true)}
-              className="flex items-center gap-1 rounded-btn bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:bg-accent/90"
+              className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-btn bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:bg-accent/90"
               title="同本金同费率批量创建一批账户, 各绑一条策略/监控规则跟单, 保证对比口径一致"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3 w-3 shrink-0" />
               批量创建账户
             </button>
             <button
               onClick={onCreateSingle}
-              className="flex items-center gap-0.5 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
+              className="flex shrink-0 whitespace-nowrap items-center gap-0.5 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
               title="新建单个虚拟账户 (原流程)"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3 w-3 shrink-0" />
               单账户
             </button>
             <button
               onClick={() => setBaseOpen(true)}
-              className="flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
+              className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
               title="新建账户的默认初始资金与费率 (佣金/印花税/滑点), 创建时自动加载"
             >
-              <SlidersHorizontal className="h-3 w-3" />
+              <SlidersHorizontal className="h-3 w-3 shrink-0" />
               基础配置
             </button>
             <button
               onClick={() => cmpQ.refetch()}
-              className="flex items-center gap-1 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
+              className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-btn border border-border px-2 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
             >
-              <RefreshCw className={cn('h-3 w-3', cmpQ.isFetching && 'animate-spin')} />
+              <RefreshCw className={cn('h-3 w-3 shrink-0', cmpQ.isFetching && 'animate-spin')} />
               刷新
             </button>
           </div>

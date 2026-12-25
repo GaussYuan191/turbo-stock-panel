@@ -194,7 +194,7 @@ export function BacktestHistory() {
 
   // Condition state (default matches StrategyBacktest, max_positions = 5)
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
-  const [start, setStart] = useState(() => todayIso())
+  const [start, setStart] = useState(() => monthsAgoIso(1))
   const [end, setEnd] = useState(() => todayIso())
   const [maxPositions, setMaxPositions] = useState('5')
   const [initialCapital, setInitialCapital] = useState('1000000')
@@ -343,20 +343,7 @@ export function BacktestHistory() {
     setSelectedStrategyIds([])
   }
 
-  // Auto-run once on first mount when no cached result exists
-  const autoStartedRef = useRef(false)
-  useEffect(() => {
-    if (autoStartedRef.current) return
-    if (task?.isPending || (task?.result && task.result.items.length > 0)) {
-      autoStartedRef.current = true
-      return
-    }
-    if (availableStrategies.length > 0) {
-      autoStartedRef.current = true
-      handleRun(false)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [availableStrategies.length])
+  // 不在进入页面时自动触发 56 策略重计算，避免阻塞后台同步/抢占矩阵锁；由用户点击「开始回测」启动。
 
   const liveItems = useMemo(
     () => (task?.isPending ? task.items : task?.result?.items ?? task?.items ?? []),
@@ -1150,8 +1137,17 @@ export function BacktestHistory() {
                             )}
                           </div>
                           {item.status === 'error' ? (
-                            <div className="ml-5 truncate text-[10px] text-danger" title={item.error ?? ''}>
-                              失败：{item.error}
+                            <div className="ml-5 flex flex-wrap items-center gap-1.5 text-[10px] text-danger" title={item.error ?? ''}>
+                              <span className="truncate">失败：{item.error}</span>
+                              {item.error && (item.error.includes('财务') || item.error.includes('分红')) && (
+                                <Link
+                                  to="/financials"
+                                  onClick={e => e.stopPropagation()}
+                                  className="shrink-0 whitespace-nowrap rounded border border-warning/40 bg-warning/10 px-1.5 py-px text-warning hover:bg-warning/20"
+                                >
+                                  去财务概况同步 →
+                                </Link>
+                              )}
                             </div>
                           ) : (
                             <div className="ml-5 truncate text-[10px] text-muted">{item.strategy_id}</div>

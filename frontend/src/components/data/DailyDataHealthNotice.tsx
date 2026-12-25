@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { type DailyDataRevisions, type IntegrityAsset } from '@/lib/api'
 import { useDailyIntegrity, useDataStatus } from '@/lib/useSharedQueries'
 import { DAILY_DATA_QUERY_PREFIXES } from '@/lib/queryKeys'
@@ -9,6 +9,7 @@ import { DAILY_DATA_QUERY_PREFIXES } from '@/lib/queryKeys'
 const LABELS: Record<IntegrityAsset, string> = { stock: '股票', etf: 'ETF', index: '指数' }
 
 export function DailyDataHealthNotice() {
+  const { pathname } = useLocation()
   const health = useDailyIntegrity({ poll: true })
   const status = useDataStatus({ staleTime: 60_000, refetchInterval: q => q.state.data?.stats_pending ? 5_000 : false })
   const qc = useQueryClient()
@@ -57,7 +58,9 @@ export function DailyDataHealthNotice() {
               ? success.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : unknown}</span>
           </div>
         </details>
-        <Link className="ml-auto shrink-0 underline underline-offset-2" to="/data">前往数据页处理</Link>
+        {pathname !== '/data' && (
+          <Link className="ml-auto shrink-0 underline underline-offset-2" to="/data">前往数据页处理</Link>
+        )}
       </div>
       {pending && (
         <div

@@ -13,7 +13,7 @@ import { cn } from '@/lib/cn'
 import { getPageScale } from '@/lib/pageZoom'
 import { toggleAssistant, useAssistantStore } from '../store'
 
-const POS_STORAGE_KEY = 'assistant.fab.pos.v1'
+const POS_STORAGE_KEY = 'assistant.fab.pos.v2'
 const SIZE = 44
 const DRAG_THRESHOLD = 6
 
@@ -65,7 +65,7 @@ function loadPos(): BallPos {
     }
   } catch { /* 存储不可用时用默认位置 */ }
   const z = pageZoom()
-  return clampPos({ x: window.innerWidth / z - SIZE - 24, y: window.innerHeight / z - SIZE - 152 })
+  return clampPos({ x: window.innerWidth / z - SIZE - 24, y: window.innerHeight / z - SIZE - 28 })
 }
 
 function savePos(pos: BallPos) {
