@@ -257,7 +257,7 @@ def test_collect_strategy_hits_inline_matrix_without_monitor_rules():
     assert hits["000001.SZ"][0]["strategy_id"] == "quant_watch_resonance"
     assert hits["000001.SZ"][0]["as_of"] == signal_day.isoformat()
     assert len(calls) == 1
-    assert calls[0] == (signal_day, signal_day, ["symbol", "date", "close", "volume"], "stock")
+    assert calls[0] == (signal_day, signal_day, ["symbol", "date", "close", "volume", "quote_ts"], "stock")
     assert "20/24" in notes[0]  # Independent, not 1/1 personal assets.
 
 
@@ -386,3 +386,43 @@ def test_watch_daily_history_reads_standard_storage_without_change_pct(tmp_path,
     assert actual[0]["change_pct"] is None
     assert actual[-1]["change_pct"] == pytest.approx(rows[-1]["close"] / rows[-2]["close"] - 1)
     assert actual[-1]["raw_close"] == 6.0
+
+
+@pytest.mark.parametrize("stamp_kind,expected", [
+    ("legacy-missing", (20, 24)),
+    ("null", (20, 24)),
+    ("closing", (20, 24)),
+    ("partial", (0, 0)),
+    ("future", (0, 0)),
+    ("malformed", (0, 0)),
+])
+def test_market_reference_checks_persisted_quote_time_even_when_cache_prices_match(tmp_path, stamp_kind, expected):
+    from app.custom.quant_watch.engine import _watch_breadth_ma20
+    from app.market_time import CN_TZ
+    from app.tickflow.repository import KlineRepository
+
+    day = date(2026, 12, 25)
+    close_ts = int(datetime(2026, 12, 25, 15, tzinfo=CN_TZ).timestamp() * 1000)
+    page = _inline_stock_breadth(day).with_columns(pl.lit(close_ts).alias("quote_ts"))
+    saved = page.select("symbol", "date", "close", "volume")
+    stamps = {
+        "null": None,
+        "closing": close_ts,
+        "partial": close_ts - 4 * 60 * 60 * 1000,
+        "future": close_ts + 24 * 60 * 60 * 1000,
+        "malformed": "unknown",
+    }
+    if stamp_kind in stamps:
+        stamp = pl.lit(stamps[stamp_kind])
+        if stamp_kind != "malformed":
+            stamp = stamp.cast(pl.Int64)
+        saved = saved.with_columns(stamp.alias("quote_ts"))
+    part = tmp_path / "kline_daily_enriched" / f"date={day}"
+    part.mkdir(parents=True)
+    saved.write_parquet(part / "part.parquet")
+    repo = KlineRepository.__new__(KlineRepository)
+    repo.store = SimpleNamespace(data_dir=tmp_path)
+    repo._enriched_cache = page
+    repo._enriched_cache_date = day
+    repo.get_enriched_generation_snapshot = lambda _: SimpleNamespace(through=lambda end: "stable")
+    assert _watch_breadth_ma20(repo, day) == expected

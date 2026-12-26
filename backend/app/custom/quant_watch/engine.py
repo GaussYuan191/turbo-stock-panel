@@ -973,7 +973,8 @@ def _watch_breadth_ma20(repo, day: date) -> tuple[int, int]:
         if snapshot_day != day or page is None or not set(columns).issubset(page.columns) or page.is_empty():
             return 0, 0
         persisted = repo.get_persisted_enriched_range(
-            day, day, ["symbol", "date", "close", "volume"], asset_type="stock"
+            # Canonical schema inserts null for a legacy missing quote_ts.
+            day, day, ["symbol", "date", "close", "volume", "quote_ts"], asset_type="stock"
         )
         if persisted is None or not {"symbol", "date", "close", "volume"}.issubset(persisted.columns):
             return 0, 0
@@ -986,13 +987,23 @@ def _watch_breadth_ma20(repo, day: date) -> tuple[int, int]:
         # Explicitly timestamped intraday bars cannot confirm a daily signal,
         # even if they linger in the cache/partition after the close. Official
         # vendor daily bars without an intraday quote timestamp remain eligible.
-        if "quote_ts" in page.columns:
-            close_ts = int(datetime(day.year, day.month, day.day, 15, tzinfo=CN_TZ).timestamp() * 1000)
-            next_day_ts = int((datetime(day.year, day.month, day.day, tzinfo=CN_TZ) + timedelta(days=1)).timestamp() * 1000)
+        close_ts = int(datetime(day.year, day.month, day.day, 15, tzinfo=CN_TZ).timestamp() * 1000)
+        next_day_ts = int((datetime(day.year, day.month, day.day, tzinfo=CN_TZ) + timedelta(days=1)).timestamp() * 1000)
+
+        def completed_quotes(frame: pl.DataFrame) -> pl.DataFrame:
+            if "quote_ts" not in frame.columns:
+                return frame
             ts = pl.col("quote_ts").cast(pl.Float64, strict=False)
-            page = page.filter(pl.col("quote_ts").is_null() | (
+            # Only actual null means no intraday timestamp. A non-null bad
+            # string, out-of-date quote, or partial session is not unknown-ok.
+            return frame.filter(pl.col("quote_ts").is_null() | (
                 ts.is_finite() & (ts >= close_ts) & (ts < next_day_ts)
             ))
+
+        # A partition may have been revised while the in-memory cache still
+        # has identical OHLC/volume. Contradictory timestamps on either side
+        # make the row ineligible, not a completed market-wide observation.
+        page, persisted = completed_quotes(page), completed_quotes(persisted)
         raw = persisted.select("symbol", pl.col("close").cast(pl.Float64, strict=False).alias("saved_close"),
                               pl.col("volume").cast(pl.Float64, strict=False).alias("saved_volume"))
         valid = page.select(columns).with_columns([
