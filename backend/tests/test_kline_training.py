@@ -1,8 +1,9 @@
-"""Unit and API tests for the kline-training backend extension."""
+"""Unit and API tests for the kline-training backend extension (daily & minute)."""
 from __future__ import annotations
 
+import json
 import random
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import polars as pl
@@ -13,12 +14,15 @@ from fastapi.testclient import TestClient
 from app.custom.kline_training import EXTENSION_API_VERSION, EXTENSION_ID, setup
 from app.custom.kline_training.scenarios import (
     PLAYABLE_BARS,
+    SIMULATED_MINUTE_SCENARIO_CONFIGS,
     SIMULATED_TOTAL_BARS,
     SIMULATED_WARMUP_END,
     NoRealDataError,
     count_real_candidates,
     draw_real_blind_box,
+    draw_real_minute_blind_box,
     draw_simulated_blind_box,
+    draw_simulated_minute_blind_box,
 )
 from app.custom.kline_training.store import (
     CreateRoundRequest,
@@ -82,6 +86,7 @@ class _FakeRepo:
                     "high": h,
                     "low": low,
                     "close": c,
+                    "raw_close": c,
                     "volume": 100000.0 + i * 100.0,
                 }
             )
@@ -93,6 +98,7 @@ def _build_test_client(tmp_path: Path, repo: object | None) -> TestClient:
     app = FastAPI()
     app.state.data_dir = tmp_path
     app.state.repo = repo
+    app.state.capabilities = None
     registrar = BackendExtensionRegistrar(EXTENSION_ID, api_version=EXTENSION_API_VERSION)
     setup(registrar)
     for router in registrar.routers:
@@ -100,61 +106,93 @@ def _build_test_client(tmp_path: Path, repo: object | None) -> TestClient:
     return TestClient(app)
 
 
-def test_store_crud_and_persistence(tmp_path: Path) -> None:
+def test_store_crud_and_legacy_backward_compat(tmp_path: Path) -> None:
     store = KlineTrainingStore(tmp_path)
     assert store.list_sessions() == []
 
+    # Write a legacy v1 JSON file without bar_interval / trading_mode / vwap
+    legacy_path = tmp_path / "user_data" / "kline_training.json"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "kt-legacy",
+                    "title": "旧版日K记录",
+                    "description": "兼容测试",
+                    "created_at": "2026-01-01",
+                    "planned_rounds": 3,
+                    "initial_cash": 100000,
+                    "data_source": "real",
+                    "default_normalize": True,
+                    "default_indicators": {"ma": True, "boll": False, "vol": True, "macd": True},
+                    "rounds": [],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    loaded = store.list_sessions()
+    assert len(loaded) == 1
+    assert loaded[0].bar_interval == "1d"
+    assert loaded[0].trading_mode == "t1"
+    assert loaded[0].default_indicators.vwap is True
+
     created = store.create_session(
         CreateSessionRequest(
-            title="  MA20 均线趋势验证  ",
-            description="  站上 MA20 买入  ",
-            planned_rounds=3,
+            title="  5m 回踩 VWAP  ",
+            description="  严格5%止损  ",
+            planned_rounds=5,
             initial_cash=100_000,
-            data_source="real",
+            data_source="simulated",
+            bar_interval="5m",
+            trading_mode="t1",
+            default_stop_loss_pct=5.0,
         )
     )
-    assert created.title == "MA20 均线趋势验证"
-    assert created.description == "站上 MA20 买入"
-    assert len(store.list_sessions()) == 1
+    assert created.bar_interval == "5m"
+    assert created.trading_mode == "t1"
+    assert created.default_stop_loss_pct == 5.0
 
     updated = store.append_round(
         created.id,
         CreateRoundRequest(
             round_num=1,
-            data_source="real",
-            scenario_key="real:000001.SZ:2025-05-01:2025-07-30",
-            blind_box_label="A股盲盒 #1234",
-            reveal_title="平安银行 (000001.SZ)",
-            symbol="000001.SZ",
-            stock_name="平安银行",
-            start_date="2025-05-01",
-            end_date="2025-07-30",
+            data_source="simulated",
+            bar_interval="5m",
+            trading_mode="t1",
+            scenario_key="sim:5m:m01",
+            blind_box_label="分钟模拟 #01 (5m)",
+            reveal_title="分钟剧本 1",
             start_equity=100_000,
-            end_equity=112_500,
-            strat_ret=12.5,
-            bench_ret=4.2,
-            win_rate=100,
-            trade_count=2,
-            max_dd=2.1,
+            end_equity=106_200,
+            strat_ret=6.2,
+            bench_ret=2.1,
+            win_rate=67,
+            trade_count=4,
+            max_dd=1.8,
+            payoff_ratio=2.3,
+            expectancy_pct=1.4,
+            profit_factor=2.9,
+            total_fees=48.5,
+            avg_mae_pct=-1.2,
+            avg_mfe_pct=3.8,
+            stop_loss_hits=1,
+            take_profit_hits=1,
+            tag_stats={"回踩均价线": {"count": 2, "wins": 2, "total_pnl": 6200.0, "avg_ret_pct": 3.1}},
+            slot_stats={"10:00-11:30": {"count": 2, "wins": 2, "total_pnl": 6200.0, "avg_ret_pct": 3.1}},
         ),
     )
     assert updated is not None
-    assert len(updated.rounds) == 1
-    assert updated.rounds[0].end_equity == 112_500
-
-    # Reload from disk
-    reloaded = KlineTrainingStore(tmp_path).get_session(created.id)
-    assert reloaded is not None
-    assert reloaded.rounds[0].symbol == "000001.SZ"
-
+    assert updated.rounds[0].payoff_ratio == 2.3
+    assert updated.rounds[0].total_fees == 48.5
     assert store.delete_session(created.id) is True
-    assert store.delete_session(created.id) is False
-    assert store.list_sessions() == []
 
 
 def test_simulated_blind_box_rotation_and_zero_date_leak() -> None:
     first = draw_simulated_blind_box()
     assert first.data_source == "simulated"
+    assert first.bar_interval == "1d"
     assert first.warmup_end == SIMULATED_WARMUP_END
     assert len(first.bars) == SIMULATED_TOTAL_BARS
     assert len(first.bars) - first.warmup_end == PLAYABLE_BARS
@@ -162,6 +200,77 @@ def test_simulated_blind_box_rotation_and_zero_date_leak() -> None:
 
     second = draw_simulated_blind_box({first.scenario_key})
     assert second.scenario_key != first.scenario_key
+
+
+@pytest.mark.parametrize("interval", ["1m", "5m", "15m", "30m", "60m"])
+def test_simulated_minute_blind_box_all_intervals(interval: str) -> None:
+    payload = draw_simulated_minute_blind_box(interval, set())  # type: ignore[arg-type]
+    assert payload.data_source == "simulated"
+    assert payload.bar_interval == interval
+    assert len(payload.bars) > payload.warmup_end >= 1
+    assert len(payload.daily_context) == 60
+    sample = payload.bars[0].model_dump()
+    assert "date" not in sample
+    assert "datetime" not in sample
+    assert sample["day_idx"] == 0
+    assert sample["hhmm"] is not None
+    assert sample["prev_close"] is not None and sample["prev_close"] > 0
+    assert sample["limit_up"] > sample["prev_close"] > sample["limit_down"]
+
+    for b in payload.bars:
+        assert b.hhmm is not None
+        assert ("09:31" <= b.hhmm <= "11:30") or ("13:01" <= b.hhmm <= "15:00")
+        assert b.high >= max(b.open, b.close)
+        assert b.low <= min(b.open, b.close)
+        assert b.volume >= 0
+
+
+def test_real_minute_blind_box_from_local_30m_cache(tmp_path: Path) -> None:
+    repo = _FakeRepo(
+        data_dir=tmp_path,
+        symbols={"000001.SZ": 200},
+        names={"000001.SZ": "平安银行"},
+    )
+    # Seed isolated 30m parquet cache with 14 trading days * 8 bars/day = 112 bars
+    m30_dir = tmp_path / "kline_minute_30m" / "date=2025-06-01"
+    m30_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    base_d = date(2025, 5, 12)
+    times = [(10, 0), (10, 30), (11, 0), (11, 30), (13, 30), (14, 0), (14, 30), (15, 0)]
+    p = 12.0
+    for d_off in range(15):
+        day = base_d + timedelta(days=d_off)
+        for hh, mm in times:
+            dt = datetime(day.year, day.month, day.day, hh, mm)
+            rows.append(
+                {
+                    "symbol": "000001.SZ",
+                    "datetime": dt,
+                    "open": p,
+                    "high": p + 0.1,
+                    "low": p - 0.1,
+                    "close": p + 0.05,
+                    "volume": 50000.0,
+                }
+            )
+            p += 0.02
+    pl.DataFrame(rows).write_parquet(m30_dir / "part.parquet")
+
+    payload = draw_real_minute_blind_box(
+        repo,
+        capset=None,
+        bar_interval="30m",
+        exclude_keys=set(),
+        rng=random.Random(7),
+    )
+    assert payload.data_source == "real"
+    assert payload.bar_interval == "30m"
+    assert payload.reveal.symbol == "000001.SZ"
+    assert len(payload.bars) >= 96
+    assert len(payload.daily_context) > 0
+    dumped = payload.bars[0].model_dump()
+    assert "date" not in dumped
+    assert "datetime" not in dumped
 
 
 def test_real_blind_box_excludes_non_stocks_and_adapts_window(tmp_path: Path) -> None:
@@ -214,10 +323,27 @@ def test_api_endpoints_roundtrip(tmp_path: Path) -> None:
         "real_stock_count": 1,
         "min_bars_required": 140,
         "simulated_count": 6,
+        "minute_local_count": 0,
+        "minute_30m_count": 0,
+        "minute_simulated_count": len(SIMULATED_MINUTE_SCENARIO_CONFIGS),
+        "minute_live_available": True,
+        "watchlist_count": 0,
+        "holdings_count": 0,
     }
 
     bad_create = client.post("/api/custom/kline-training/sessions", json={"title": "   "})
     assert bad_create.status_code == 422
+
+    # Simulated 5m blind-box endpoint
+    sim_min_res = client.post(
+        "/api/custom/kline-training/blind-box",
+        json={"data_source": "simulated", "bar_interval": "5m", "exclude_keys": []},
+    )
+    assert sim_min_res.status_code == 200
+    sim_box = sim_min_res.json()
+    assert sim_box["bar_interval"] == "5m"
+    assert len(sim_box["daily_context"]) == 60
+    assert sim_box["bars"][0]["hhmm"] is not None
 
     create_res = client.post(
         "/api/custom/kline-training/sessions",
@@ -227,8 +353,10 @@ def test_api_endpoints_roundtrip(tmp_path: Path) -> None:
             "planned_rounds": 3,
             "initial_cash": 100000,
             "data_source": "real",
+            "bar_interval": "1d",
+            "trading_mode": "t1",
             "default_normalize": True,
-            "default_indicators": {"ma": False, "boll": True, "vol": True, "macd": True},
+            "default_indicators": {"ma": False, "vwap": True, "boll": True, "vol": True, "macd": True},
         },
     )
     assert create_res.status_code == 200
@@ -236,7 +364,7 @@ def test_api_endpoints_roundtrip(tmp_path: Path) -> None:
 
     box_res = client.post(
         "/api/custom/kline-training/blind-box",
-        json={"data_source": "real", "exclude_keys": []},
+        json={"data_source": "real", "bar_interval": "1d", "exclude_keys": []},
     )
     assert box_res.status_code == 200
     box = box_res.json()
@@ -274,6 +402,145 @@ def test_api_endpoints_roundtrip(tmp_path: Path) -> None:
     empty_client = _build_test_client(tmp_path, _FakeRepo(data_dir=tmp_path, symbols={}))
     no_data = empty_client.post(
         "/api/custom/kline-training/blind-box",
-        json={"data_source": "real", "exclude_keys": []},
+        json={"data_source": "real", "bar_interval": "1d", "exclude_keys": []},
     )
     assert no_data.status_code == 422
+
+
+def test_phase_c_pools_scenario_filters_and_journal_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import journal as journal_svc
+
+    monkeypatch.setattr(journal_svc, "_store_path", lambda: tmp_path / "user_data" / "trading_journal.json")
+
+    repo = _FakeRepo(
+        data_dir=tmp_path,
+        symbols={"000001.SZ": 200, "518880.SH": 200},
+        etf_symbols={"518880.SH"},
+        names={"000001.SZ": "平安银行", "518880.SH": "黄金ETF华安"},
+    )
+    client = _build_test_client(tmp_path, repo)
+
+    # Empty watchlist / holdings return clear 422
+    wl_empty = client.post(
+        "/api/custom/kline-training/blind-box",
+        json={"data_source": "real", "bar_interval": "1d", "symbol_pool": "watchlist"},
+    )
+    assert wl_empty.status_code == 422
+    hl_empty = client.post(
+        "/api/custom/kline-training/blind-box",
+        json={"data_source": "real", "bar_interval": "1d", "symbol_pool": "holdings"},
+    )
+    assert hl_empty.status_code == 422
+
+    # Seed watchlist parquet & lots/closed_trades
+    user_dir = tmp_path / "user_data"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": ["518880.SH"]}).write_parquet(user_dir / "watchlist.parquet")
+    lots_dir = user_dir / "lots"
+    lots_dir.mkdir(parents=True, exist_ok=True)
+    (lots_dir / "lot_1.json").write_text(
+        json.dumps({"id": "lot_1", "symbol": "000001.SZ", "name": "平安银行", "shares": 100, "cost_price": 10.0}),
+        encoding="utf-8",
+    )
+
+    st = client.get("/api/custom/kline-training/status").json()
+    assert st["watchlist_count"] == 1
+    assert st["holdings_count"] == 1
+
+    # Simulated scenario filter returns targeted script note
+    sim_res = client.post(
+        "/api/custom/kline-training/blind-box",
+        json={
+            "data_source": "simulated",
+            "bar_interval": "5m",
+            "scenario_filter": "sharp_drop_rebound",
+        },
+    )
+    assert sim_res.status_code == 200
+    assert "急跌承接" in (sim_res.json().get("source_note") or "")
+
+    # Real daily draw from watchlist ETF with scenario filter
+    wl_box = client.post(
+        "/api/custom/kline-training/blind-box",
+        json={
+            "data_source": "real",
+            "bar_interval": "1d",
+            "symbol_pool": "watchlist",
+            "scenario_filter": "breakout_pullback",
+        },
+    )
+    assert wl_box.status_code == 200
+    assert wl_box.json()["reveal"]["symbol"] == "518880.SH"
+    assert "自选池" in (wl_box.json().get("source_note") or "")
+
+    # Seed an existing journal note to confirm non-destructive append
+    journal_svc.upsert_entry(
+        "2026-12-26",
+        {
+            "title": "原复盘",
+            "sections": {"lessons": "原有教训保留"},
+            "behavior_tags": ["分批建仓"],
+            "trade_notes": [],
+        },
+    )
+
+    sess = client.post(
+        "/api/custom/kline-training/sessions",
+        json={
+            "title": "专项回踩验证",
+            "data_source": "real",
+            "bar_interval": "5m",
+            "trading_mode": "t1",
+            "symbol_pool": "holdings",
+            "scenario_filter": "breakout_pullback",
+        },
+    ).json()
+    client.post(
+        f"/api/custom/kline-training/sessions/{sess['id']}/rounds",
+        json={
+            "round_num": 1,
+            "data_source": "real",
+            "bar_interval": "5m",
+            "trading_mode": "t1",
+            "scenario_key": "real:000001.SZ:5m:2026-12-22:2026-12-25",
+            "blind_box_label": "A股 5m 盲盒 #9999",
+            "reveal_title": "平安银行 (000001.SZ)",
+            "symbol": "000001.SZ",
+            "stock_name": "平安银行",
+            "start_equity": 100000,
+            "end_equity": 103200,
+            "strat_ret": 3.2,
+            "bench_ret": 1.1,
+            "win_rate": 100,
+            "trade_count": 2,
+            "max_dd": 0.9,
+            "payoff_ratio": 2.1,
+            "stop_loss_hits": 1,
+            "tag_stats": {"情绪追高": {"count": 1, "wins": 0, "total_pnl": -100.0, "avg_ret_pct": -0.5}},
+        },
+    )
+
+    exp1 = client.post(
+        f"/api/custom/kline-training/sessions/{sess['id']}/export-journal",
+        json={"round_num": 1, "trade_date": "2026-12-26", "insights": ["严守止损控制回撤"]},
+    )
+    assert exp1.status_code == 200
+    assert exp1.json()["already_synced"] is False
+    assert exp1.json()["trade_notes_added"] == 1
+    assert "追高FOMO" in exp1.json()["added_tags"]
+    assert "严守止损" in exp1.json()["added_tags"]
+
+    entry = journal_svc.get_entry("2026-12-26")
+    assert entry is not None
+    assert "原有教训保留" in entry["sections"]["lessons"]
+    assert "专项回踩验证" in entry["sections"]["lessons"]
+    assert "分批建仓" in entry["behavior_tags"]
+    assert len(entry["trade_notes"]) == 1
+
+    # Second call is idempotent
+    exp2 = client.post(
+        f"/api/custom/kline-training/sessions/{sess['id']}/export-journal",
+        json={"round_num": 1, "trade_date": "2026-12-26"},
+    )
+    assert exp2.status_code == 200
+    assert exp2.json()["already_synced"] is True

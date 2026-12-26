@@ -12,10 +12,21 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 DataSourceMode = Literal["real", "simulated"]
+BarInterval = Literal["1m", "5m", "15m", "30m", "60m", "1d"]
+TradingMode = Literal["t1", "base_t", "t0"]
+SymbolPool = Literal["market", "watchlist", "holdings"]
+ScenarioFilter = Literal[
+    "any",
+    "open_divergence",
+    "breakout_pullback",
+    "sharp_drop_rebound",
+    "late_surge",
+]
 
 
 class IndicatorConfig(BaseModel):
     ma: bool = True
+    vwap: bool = True
     boll: bool = False
     vol: bool = True
     macd: bool = True
@@ -24,6 +35,8 @@ class IndicatorConfig(BaseModel):
 class TrainingRoundRecord(BaseModel):
     round_num: int = Field(ge=1)
     data_source: DataSourceMode
+    bar_interval: BarInterval = "1d"
+    trading_mode: TradingMode = "t1"
     scenario_key: str = Field(min_length=1, max_length=200)
     blind_box_label: str = Field(min_length=1, max_length=80)
     reveal_title: str = Field(min_length=1, max_length=200)
@@ -39,6 +52,16 @@ class TrainingRoundRecord(BaseModel):
     win_rate: int = Field(ge=0, le=100)
     trade_count: int = Field(ge=0)
     max_dd: float = Field(ge=0)
+    payoff_ratio: float | None = None
+    expectancy_pct: float | None = None
+    profit_factor: float | None = None
+    total_fees: float = Field(default=0.0, ge=0)
+    avg_mae_pct: float | None = None
+    avg_mfe_pct: float | None = None
+    stop_loss_hits: int = Field(default=0, ge=0)
+    take_profit_hits: int = Field(default=0, ge=0)
+    tag_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
+    slot_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
     completed_at: str = Field(min_length=1, max_length=64)
 
 
@@ -50,6 +73,14 @@ class TrainingSessionRecord(BaseModel):
     planned_rounds: int = Field(ge=1, le=20)
     initial_cash: float = Field(ge=10_000)
     data_source: DataSourceMode = "real"
+    bar_interval: BarInterval = "1d"
+    trading_mode: TradingMode = "t1"
+    symbol_pool: SymbolPool = "market"
+    scenario_filter: ScenarioFilter = "any"
+    fee_rate: float = Field(default=0.00025, ge=0, le=0.01)
+    stamp_duty: float = Field(default=0.0005, ge=0, le=0.01)
+    slippage_bps: float = Field(default=5.0, ge=0, le=100.0)
+    default_stop_loss_pct: float = Field(default=5.0, ge=0, le=30.0)
     default_normalize: bool = True
     default_indicators: IndicatorConfig = Field(default_factory=IndicatorConfig)
     rounds: list[TrainingRoundRecord] = Field(default_factory=list)
@@ -61,6 +92,14 @@ class CreateSessionRequest(BaseModel):
     planned_rounds: int = Field(default=3, ge=1, le=20)
     initial_cash: float = Field(default=100_000, ge=10_000, le=100_000_000)
     data_source: DataSourceMode = "real"
+    bar_interval: BarInterval = "1d"
+    trading_mode: TradingMode = "t1"
+    symbol_pool: SymbolPool = "market"
+    scenario_filter: ScenarioFilter = "any"
+    fee_rate: float = Field(default=0.00025, ge=0, le=0.01)
+    stamp_duty: float = Field(default=0.0005, ge=0, le=0.01)
+    slippage_bps: float = Field(default=5.0, ge=0, le=100.0)
+    default_stop_loss_pct: float = Field(default=5.0, ge=0, le=30.0)
     default_normalize: bool = True
     default_indicators: IndicatorConfig = Field(default_factory=IndicatorConfig)
 
@@ -81,6 +120,8 @@ class CreateSessionRequest(BaseModel):
 class CreateRoundRequest(BaseModel):
     round_num: int = Field(ge=1)
     data_source: DataSourceMode
+    bar_interval: BarInterval = "1d"
+    trading_mode: TradingMode = "t1"
     scenario_key: str = Field(min_length=1, max_length=200)
     blind_box_label: str = Field(min_length=1, max_length=80)
     reveal_title: str = Field(min_length=1, max_length=200)
@@ -96,10 +137,23 @@ class CreateRoundRequest(BaseModel):
     win_rate: int = Field(ge=0, le=100)
     trade_count: int = Field(ge=0)
     max_dd: float = Field(ge=0)
+    payoff_ratio: float | None = None
+    expectancy_pct: float | None = None
+    profit_factor: float | None = None
+    total_fees: float = Field(default=0.0, ge=0)
+    avg_mae_pct: float | None = None
+    avg_mfe_pct: float | None = None
+    stop_loss_hits: int = Field(default=0, ge=0)
+    take_profit_hits: int = Field(default=0, ge=0)
+    tag_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
+    slot_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
 
 
 class BlindBoxRequest(BaseModel):
     data_source: DataSourceMode = "real"
+    bar_interval: BarInterval = "1d"
+    symbol_pool: SymbolPool = "market"
+    scenario_filter: ScenarioFilter = "any"
     exclude_keys: list[str] = Field(default_factory=list, max_length=200)
     scenario_idx: int | None = Field(default=None, ge=0, le=50)
 
@@ -110,6 +164,11 @@ class BlindBoxBar(BaseModel):
     low: float
     close: float
     volume: float
+    day_idx: int | None = None
+    hhmm: str | None = None
+    prev_close: float | None = None
+    limit_up: float | None = None
+    limit_down: float | None = None
 
 
 class BlindBoxReveal(BaseModel):
@@ -123,10 +182,13 @@ class BlindBoxReveal(BaseModel):
 
 class BlindBoxPayload(BaseModel):
     data_source: DataSourceMode
+    bar_interval: BarInterval = "1d"
     scenario_key: str
     blind_box_label: str
     warmup_end: int
     bars: list[BlindBoxBar]
+    daily_context: list[BlindBoxBar] = Field(default_factory=list)
+    source_note: str | None = None
     reveal: BlindBoxReveal
 
 
@@ -134,6 +196,27 @@ class TrainingStatusResponse(BaseModel):
     real_stock_count: int
     min_bars_required: int
     simulated_count: int
+    minute_local_count: int = 0
+    minute_30m_count: int = 0
+    minute_simulated_count: int = 6
+    minute_live_available: bool = True
+    watchlist_count: int = 0
+    holdings_count: int = 0
+
+
+class ExportJournalRequest(BaseModel):
+    round_num: int | None = Field(default=None, ge=1)
+    trade_date: str | None = Field(default=None, max_length=16)
+    insights: list[str] = Field(default_factory=list, max_length=20)
+    user_note: str = Field(default="", max_length=1000)
+
+
+class ExportJournalResponse(BaseModel):
+    ok: bool
+    trade_date: str
+    already_synced: bool
+    added_tags: list[str] = Field(default_factory=list)
+    trade_notes_added: int = 0
 
 
 class KlineTrainingStore:
@@ -193,6 +276,14 @@ class KlineTrainingStore:
             planned_rounds=req.planned_rounds,
             initial_cash=req.initial_cash,
             data_source=req.data_source,
+            bar_interval=req.bar_interval,
+            trading_mode=req.trading_mode,
+            symbol_pool=req.symbol_pool,
+            scenario_filter=req.scenario_filter,
+            fee_rate=req.fee_rate,
+            stamp_duty=req.stamp_duty,
+            slippage_bps=req.slippage_bps,
+            default_stop_loss_pct=req.default_stop_loss_pct,
             default_normalize=req.default_normalize,
             default_indicators=req.default_indicators,
             rounds=[],
