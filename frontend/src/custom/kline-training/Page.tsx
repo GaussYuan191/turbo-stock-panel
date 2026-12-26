@@ -5,6 +5,10 @@ import { PageHeader } from '@/components/PageHeader'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 import {
+  INTERVAL_LABELS,
+  SCENARIO_FILTER_LABELS,
+  SYMBOL_POOL_LABELS,
+  TRADING_MODE_LABELS,
   useCreateTrainingSession,
   useDeleteTrainingSession,
   useKlineTrainingSessions,
@@ -134,11 +138,11 @@ export function KlineTrainingPage() {
     <div className="flex h-full min-h-0 flex-col bg-base">
       <PageHeader
         title="K线训练"
-        subtitle="以“策略验证”为单位发起多轮盲盒训练，沉淀可量化的交易纪律与收益对比"
+        subtitle="支持分钟级（1m/5m/15m/30m/60m）与日K盲盒推演，实盘 T+1、VWAP、1R 止损定仓与行为诊断复盘"
         titleExtra={
           statusQuery.data ? (
             <span className="rounded-full border border-border bg-elevated px-2 py-0.5 text-[11px] text-secondary num">
-              本地可用A股 {realCount.toLocaleString()} 只 · 模拟样本 {statusQuery.data.simulated_count} 套
+              A股 {realCount.toLocaleString()} 只 · 自选 {statusQuery.data.watchlist_count ?? 0} · 持仓交割单 {statusQuery.data.holdings_count ?? 0} · 分钟剧本 {statusQuery.data.minute_simulated_count ?? 6} 套
             </span>
           ) : null
         }
@@ -277,7 +281,7 @@ export function KlineTrainingPage() {
               <EmptyState
                 icon={CandlestickChart}
                 title={sessions.length === 0 ? '还没有策略训练记录' : '没有匹配的策略训练记录'}
-                hint="点击右上角「新增策略训练」，选定待验证的买卖纪律并抽取盲盒 K 线开始推演。"
+                hint="点击右上角「新增策略训练」，默认开启 5 分钟 A股 T+1 盲盒训练，也可以切换为 1m/15m/30m/60m 或日K。"
               />
             </div>
           ) : (
@@ -291,6 +295,8 @@ export function KlineTrainingPage() {
                   ? `加练第 ${sess.rounds.length + 1} 轮`
                   : `继续第 ${sess.rounds.length + 1} / ${sess.planned_rounds} 轮`
                 const isConfirming = confirmDeleteId === sess.id
+                const intervalTag = INTERVAL_LABELS[sess.bar_interval ?? '1d']
+                const modeTag = TRADING_MODE_LABELS[sess.trading_mode ?? 't1']
 
                 return (
                   <article
@@ -308,9 +314,25 @@ export function KlineTrainingPage() {
                             验证进行中
                           </span>
                         )}
-                        <span className="rounded-full border border-border bg-elevated px-2 py-0.5 text-[11px] text-secondary">
-                          {sess.data_source === 'real' ? '本地A股盲盒' : '模拟样本'}
+                        <span className="rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">
+                          {intervalTag}
                         </span>
+                        <span className="rounded-full border border-border bg-elevated px-2 py-0.5 text-[11px] text-secondary">
+                          {modeTag}
+                        </span>
+                        <span className="rounded-full border border-border bg-elevated px-2 py-0.5 text-[11px] text-secondary">
+                          {sess.data_source === 'real' ? '真实盲盒' : '模拟剧本'}
+                        </span>
+                        {sess.symbol_pool && sess.symbol_pool !== 'market' && (
+                          <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+                            {SYMBOL_POOL_LABELS[sess.symbol_pool]}
+                          </span>
+                        )}
+                        {sess.scenario_filter && sess.scenario_filter !== 'any' && (
+                          <span className="rounded-full border border-border bg-elevated px-2 py-0.5 text-[11px] text-secondary">
+                            专项·{SCENARIO_FILTER_LABELS[sess.scenario_filter]}
+                          </span>
+                        )}
                         <h3 className="text-[15px] font-semibold text-foreground">{sess.title}</h3>
                         <span className="text-xs text-muted num">{sess.created_at}</span>
                       </div>
@@ -320,7 +342,7 @@ export function KlineTrainingPage() {
                       </p>
 
                       <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                        <span className="text-muted">指标组合：</span>
+                        <span className="text-muted">指标：</span>
                         {indTags.length > 0 ? (
                           indTags.map((tag) => (
                             <span
