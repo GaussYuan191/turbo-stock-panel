@@ -4,7 +4,7 @@
 > 约束基准：[CONTRIBUTING.md](../CONTRIBUTING.md) · [docs/secondary-development.md](./secondary-development.md) · [docs/research-workbench-backlog.md](./research-workbench-backlog.md)
 
 > [!NOTE]
-> **当前落地状态（2026-12-26）**：**Phase 1（`T01–T04`）** 与 **Phase 2（`T05–T08`）** 已完成开发与验证（默认参数：止损 `5.0%`、`1R = 1.0%`、单股/行业集中度预警 `25%`/`40%`，优先支持**同花顺 THS**交割单 CSV/TSV 导入与去重）；**Phase 3（`T09–T10`）** 仍处于规划阶段。
+> **当前落地状态（2026-12-26）**：**Phase 1（`T01–T04`）**、**Phase 2（`T05–T08`）** 与 **Phase 3（`T09–T10`）** 均已完成开发与验证（默认参数：止损 `5.0%`、`1R = 1.0%`、单股/行业集中度预警 `25%`/`40%`，优先支持**同花顺 THS**交割单 CSV/TSV 导入与去重）。
 
 ---
 
@@ -80,8 +80,8 @@ flowchart LR
 | **T06** | 动态移动止损/保本止损 + 组合现金与相关性风控 | **P1** | 已完成 | L3 | `lots_domain`、`monitor_engine`、`PortfolioOverview` | 4–5 天 | 支持保本触发与回撤移动止损；真实总仓位 % 与 20 日持仓相关性矩阵 |
 | **T07** | 实盘 vs 信号滑点归因 & 错题标签金额化 | **P1** | 已完成 | L2/L3 | `closed_trades`、`journal.py`、`BacktestHistory` | 3–4 天 | 输出入场滑点、MFE/MAE 捕获比、各错题标签真实累计损益金额 |
 | **T08** | 键盘极速盯盘 + `public_cn` 财务加速 + 竞价双快照 + 遗留收尾 | **P1** | 已完成 | L2/L3 | `public_cn/provider.py`、`auction_scan`、`StockPreviewDialog` | 4–5 天 | `Ctrl+P` 命令面板直达、`RPT_LICO_FN_CPD` 自动降级、竞价双节点快照 |
-| **T09** | 多策略资金池组合回测 & 策略相关性矩阵 | **P2** | 规划中 | L3 | `backend/app/backtest/`、`Backtest.tsx` | 5–6 天 | 支持固定权重/波动率倒数合并回测，展示相关性热力图与回撤改善 |
-| **T10** | 策略晋级流水线 & AI 周度实盘交易教练 | **P2** | 规划中 | L2/L3 | `StrategyGuardian`、`paper`、`generate_ai_text_with_tools` | 4–5 天 | WFO 一键进模拟盘并入护 Guardian；退化警示反哺看板与作战室 |
+| **T09** | 多策略资金池组合回测 & 策略相关性矩阵 | **P2** | 已完成 | L3 | `backend/app/backtest/`、`Backtest.tsx` | 5–6 天 | 支持固定权重/波动率倒数合并回测，展示相关性热力图与回撤改善 |
+| **T10** | 策略晋级流水线 & AI 周度实盘交易教练 | **P2** | 已完成 | L2/L3 | `StrategyGuardian`、`paper`、`generate_ai_text_with_tools` | 4–5 天 | WFO 一键进模拟盘并入护 Guardian；退化警示反哺看板与作战室 |
 
 ---
 
