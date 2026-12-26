@@ -1,0 +1,153 @@
+"""Tests for the Overfit Lab L2 extension (synthetic markets, matrix slicing, API)."""
+from __future__ import annotations
+
+from datetime import date
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.custom.overfit_lab import engine as lab_engine
+from app.custom.overfit_lab import router as lab_router
+
+
+def test_generate_synthetic_random_panel_zero_drift_and_limits():
+    p1 = lab_engine._generate_synthetic_random_panel(n_days=120, n_stocks=30, seed=7)
+    p2 = lab_engine._generate_synthetic_random_panel(n_days=120, n_stocks=30, seed=7)
+    assert p1.equals(p2)
+    assert p1.height == 120 * 30
+    assert {"ma5", "ma20", "vol_ratio_5d", "rsi14", "macd_dif", "boll_upper"}.issubset(set(p1.columns))
+
+    chg = p1["change_pct"].to_numpy()
+    assert float(np.max(np.abs(chg))) <= 0.10
+    assert abs(float(np.mean(chg))) < 0.002
+
+
+def test_slice_market_matrix_time_and_symbols():
+    from app.backtest.matrix import (
+        build_market_data_matrix,
+        build_market_matrix_from_signals,
+        make_signal_matrix,
+    )
+
+    panel = lab_engine._generate_synthetic_random_panel(n_days=80, n_stocks=12, seed=11)
+    market = build_market_data_matrix(
+        panel,
+        field_columns={"signal_limit_up", "signal_limit_down"},
+    )
+    sig = make_signal_matrix(
+        market.shape,
+        entry=np.zeros(market.shape, dtype=np.uint8),
+        exit=np.zeros(market.shape, dtype=np.uint8),
+    )
+    mm = build_market_matrix_from_signals(market, sig, entry_delay_bars=1, exit_delay_bars=1)
+
+    t_sliced = lab_engine._slice_market_matrix_time(mm, 10, 50)
+    assert t_sliced.close.shape == (40, 12)
+    assert len(t_sliced.timestamp_labels) == 40
+
+    s_sliced = lab_engine._slice_market_matrix_symbols(mm, np.array([0, 3, 5, 9]))
+    assert s_sliced.close.shape == (80, 4)
+    assert len(s_sliced.symbols) == 4
+
+
+def test_concentration_audit_and_yearly_breakdown():
+    trades = [
+        {"symbol": "600001.SH", "name": "甲", "pnl_amount": 50_000, "exit_date": "2024-05-01"},
+        {"symbol": "600001.SH", "name": "甲", "pnl_amount": 20_000, "exit_date": "2024-06-01"},
+        {"symbol": "600002.SZ", "name": "乙", "pnl_amount": 10_000, "exit_date": "2025-02-01"},
+        {"symbol": "600003.SZ", "name": "丙", "pnl_amount": -5_000, "exit_date": "2025-04-01"},
+        {"symbol": "600004.SZ", "name": "丁", "pnl_amount": 5_000, "exit_date": "2025-08-01"},
+    ]
+    eq = [
+        {"date": "2024-01-02", "value": 1_000_000},
+        {"date": "2024-06-01", "value": 1_070_000},
+        {"date": "2024-12-30", "value": 1_070_000},
+        {"date": "2025-02-01", "value": 1_080_000},
+        {"date": "2025-04-01", "value": 1_075_000},
+        {"date": "2025-08-01", "value": 1_080_000},
+    ]
+    c = lab_engine._compute_concentration(trades, eq, 1_000_000)
+    assert c["total_pnl"] == 80_000
+    assert c["top3_symbols"][0]["symbol"] == "600001.SH"
+    assert len(c["yearly_breakdown"]) == 2
+    assert c["yearly_breakdown"][0]["year"] == "2024"
+
+
+def test_overfit_lab_api_strategies_ledger_and_report(tmp_path, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    lab_engine.save_latest_report(
+        tmp_path,
+        "custom_demo",
+        {
+            "run_id": "r1",
+            "ts": 123456,
+            "strategy_id": "custom_demo",
+            "config": {"start": "2024-01-01", "end": "2025-01-01"},
+            "verdict": {"score": 82, "status": "passed"},
+        },
+    )
+
+    app = FastAPI()
+    app.include_router(lab_router)
+    app.state.strategy_engine = SimpleNamespace(
+        list_strategies=lambda: [
+            {"id": "builtin_a", "name": "内置A", "source": "builtin", "execution_backend": "matrix_native", "timeframes": ["1d"]},
+            {"id": "custom_demo", "name": "自定义示例", "source": "custom", "execution_backend": "polars_expr", "timeframes": ["1d"]},
+            {"id": "min_only", "name": "分钟策略", "source": "custom", "execution_backend": "minute_filter", "timeframes": ["1m"]},
+        ]
+    )
+    client = TestClient(app)
+
+    resp = client.get("/api/custom/overfit-lab/strategies")
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert [it["id"] for it in items] == ["custom_demo", "builtin_a"]
+    assert items[0]["last_report"]["score"] == 82
+
+    rep = client.get("/api/custom/overfit-lab/reports/custom_demo")
+    assert rep.status_code == 200
+    assert rep.json()["verdict"]["status"] == "passed"
+    assert client.get("/api/custom/overfit-lab/reports/missing").status_code == 404
+
+    led = client.get("/api/custom/overfit-lab/ledger?strategy_id=custom_demo")
+    assert led.status_code == 200
+    assert led.json()["total_runs"] == 0
+
+    del_resp = client.delete("/api/custom/overfit-lab/ledger/custom_demo")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["ok"] is True
+
+
+def test_run_synthetic_single_polars_expr():
+    from tivelo_backtest.legacy.simulator import LegacySimulator, MatcherConfig
+
+    panel = lab_engine._generate_synthetic_random_panel(n_days=90, n_stocks=20, seed=5)
+    fake_strategy = SimpleNamespace(
+        id="demo_polars",
+        execution_backend="polars_expr",
+        meta={"id": "demo_polars", "scoring": {}},
+        basic_filter={},
+        filter_fn=lambda df, params: pl.col("close") > pl.col("ma20"),
+    )
+    fake_se = SimpleNamespace(resolve_params=lambda s, p: {})
+    mcfg = MatcherConfig(
+        entry_fill="open_t+1",
+        exit_fill="open_t+1",
+        matching="open_t+1",
+        max_positions=5,
+        commission_pct=0.0002,
+        stamp_tax_pct=0.001,
+        slippage_bps=5.0,
+    )
+    st = lab_engine._run_synthetic_single(
+        fake_strategy, fake_se, {}, panel, mcfg, LegacySimulator()
+    )
+    assert "total_return" in st
+    assert "n_trades" in st
+    assert st["n_trades"] >= 0
+    assert date(2022, 1, 3) <= panel["date"].min()

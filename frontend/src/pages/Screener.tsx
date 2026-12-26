@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { ScanSearch, Search, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal } from 'lucide-react'
+import { ScanSearch, Search, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal, ShieldCheck } from 'lucide-react'
 import { api, genRuleId, type ScreenerStrategy, type ScreenerResult, type ScreenerResultSummary } from '@/lib/api'
 import { useMinuteBatchQuery } from '@/lib/useMinuteBatchQuery'
 import { fetchDailyBatchIncremental } from '@/lib/klineBatchChunked'
@@ -1291,6 +1291,16 @@ export function Screener() {
               <Sparkles className="h-3.5 w-3.5" />
               创建策略 · AI
             </button>
+            <Link
+              to={activeStrategy ? `/overfit-lab?strategy=${encodeURIComponent(activeStrategy)}` : '/overfit-lab'}
+              title="对当前选中（或新增）策略运行大量随机数据反证与 DSR 过拟合检查"
+              className="inline-flex items-center gap-1.5 h-7 px-3 rounded-btn
+                text-xs font-medium text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 bg-emerald-500/10
+                hover:bg-emerald-500/15 transition-colors"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              防过拟合验证
+            </Link>
             {/* 获取策略（占位，敬请期待）— 暂时隐藏 */}
             {SHOW_STRATEGY_STORE && (
               <button

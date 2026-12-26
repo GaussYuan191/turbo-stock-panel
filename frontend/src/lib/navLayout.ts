@@ -47,7 +47,7 @@ export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
   {
     id: 'group:backtest-training',
     label: '回测与训练',
-    pages: ['/backtest', '/backtest-history', '/research/engines', '/kline-training', '/paper'],
+    pages: ['/backtest', '/backtest-history', '/overfit-lab', '/research/engines', '/kline-training', '/paper'],
   },
   {
     id: 'group:monitor-portfolio',
@@ -67,6 +67,7 @@ export const navPageIds = (node: NavNode) => node.type === 'group' ? node.childr
 
 const ANCHORED_AFTER: Record<string, string> = {
   '/backtest-history': '/backtest',
+  '/overfit-lab': '/backtest-history',
   '/event-calendar': '/stock-analysis',
   '/kline-training': '/research/engines',
   '/national-team': '/regime',
