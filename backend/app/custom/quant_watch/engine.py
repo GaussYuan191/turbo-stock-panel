@@ -886,16 +886,29 @@ def _load_holding_costs(data_dir: Path) -> dict[str, tuple[float, float]]:
 def _collect_daily_rows_batch(repo, symbols: list[str], lookback_days: int = 160) -> dict[str, list[dict[str, Any]]]:
     if not symbols:
         return {}
-    cutoff = cn_today() - timedelta(days=lookback_days)
+    today = cn_today()
+    cutoff = today - timedelta(days=lookback_days)
     placeholders = ", ".join("?" for _ in symbols)
+    # kline_enriched is a narrow persisted schema: change_pct is a runtime
+    # indicator, not a stored column. Derive it from consecutive adjusted
+    # closes exactly as the daily indicator pipeline does (decimal ratio).
+    # The first observed close has no predecessor within this warmup window.
     sql = f"""
         SELECT symbol, date, open, high, low, close, raw_close, volume,
-               change_pct, consecutive_limit_ups
-        FROM kline_enriched
-        WHERE symbol IN ({placeholders}) AND date >= ?
+               CASE WHEN isfinite(close) AND close > 0
+                         AND isfinite(prior_close) AND prior_close > 0
+                    THEN close / prior_close - 1 END AS change_pct,
+               consecutive_limit_ups
+        FROM (
+            SELECT symbol, date, open, high, low, close, raw_close, volume,
+                   consecutive_limit_ups,
+                   LAG(close) OVER (PARTITION BY symbol ORDER BY date) AS prior_close
+            FROM kline_enriched
+            WHERE symbol IN ({placeholders}) AND date >= ? AND date <= ?
+        ) observed
         ORDER BY symbol, date ASC
     """
-    params = [*symbols, cutoff]
+    params = [*symbols, cutoff, today]
     try:
         tuples = repo.execute_all(sql, params)
     except Exception as exc:  # noqa: BLE001

@@ -357,3 +357,32 @@ def test_market_reference_rejects_warm_cache_inconsistent_with_persisted_or_intr
     assert _watch_breadth_ma20(
         _inline_repo(page.with_columns(pl.lit(closing).alias("quote_ts")), saved=saved)[0], day
     ) == (20, 24)
+
+
+
+def test_watch_daily_history_reads_standard_storage_without_change_pct(tmp_path, monkeypatch):
+    import duckdb
+
+    from app.custom.quant_watch import engine
+
+    rows = _make_daily_rows(80, breakout=True)
+    today = rows[-1]["date"]
+    # Different raw/adjusted prices around a corporate action: strategy change
+    # is derived from the continuous adjusted "close" like indicator pipeline.
+    rows[-1]["raw_close"] = 6.0
+    frame = pl.DataFrame(rows).drop("change_pct")
+    part = tmp_path / "standard.parquet"
+    frame.write_parquet(part)
+    monkeypatch.setattr(engine, "cn_today", lambda: today)
+    db = duckdb.connect()
+    try:
+        db.read_parquet(str(part)).create_view("kline_enriched")
+        repo = SimpleNamespace(execute_all=lambda sql, params: db.execute(sql, params).fetchall())
+        result = engine._collect_daily_rows_batch(repo, ["000001.SZ"])
+    finally:
+        db.close()
+    actual = result["000001.SZ"]
+    assert len(actual) == len(rows)
+    assert actual[0]["change_pct"] is None
+    assert actual[-1]["change_pct"] == pytest.approx(rows[-1]["close"] / rows[-2]["close"] - 1)
+    assert actual[-1]["raw_close"] == 6.0
