@@ -18,10 +18,12 @@ def get_cockpit_snapshot(
 ):
     repo = getattr(request.app.state, "repo", None)
     quote_service = getattr(request.app.state, "quote_service", None)
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
     data_dir = repo.store.data_dir
     return build_cockpit_snapshot(
         repo,
         quote_service,
         data_dir,
         session_override=session,
+        strategy_engine=strategy_engine,
     )

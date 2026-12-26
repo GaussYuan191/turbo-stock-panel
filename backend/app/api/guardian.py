@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -44,6 +45,20 @@ class GuardianAdoptRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     objective: str = "sharpe"
+
+
+class GuardianPromoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective: str = "sharpe"
+    initial_cash: float = Field(200_000.0, ge=10_000.0, le=1_000_000_000.0)
+    account_name: str | None = None
+    size_mode: Literal["pct_equity", "fixed_amount"] = "pct_equity"
+    size_value: float = Field(20.0, gt=0.0)
+    max_positions: int = Field(5, ge=0, le=50)
+    cooldown_days: int = Field(5, ge=0, le=60)
+    order_type: Literal["next_open", "market", "close"] = "next_open"
+    source: Literal["wfo", "optimizer", "manual"] = "manual"
 
 
 def _manager(request: Request) -> MiningJobManager:
@@ -200,6 +215,145 @@ def rerun_strategy(strategy_id: str, request: Request) -> dict[str, Any]:
     _reject_active_run(manager)
     run = _enqueue_run(manager, request, strategy_ids=[strategy_id])
     return {"ok": True, "strategy_id": strategy_id, "run_id": run.get("run_id")}
+
+
+@router.post("/{strategy_id}/promote")
+def promote_strategy(
+    strategy_id: str,
+    payload: GuardianPromoteRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """T10 策略晋级流水线: 一键创建模拟盘观察账户并同步入护 StrategyGuardian (幂等)."""
+    from app.strategy import paper, paper_auto, paper_watch
+
+    try:
+        validate_primary_objective(payload.objective)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    engine = getattr(request.app.state, "strategy_engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="strategy engine is unavailable")
+    try:
+        strategy = engine.get(strategy_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=f"strategy not found: {strategy_id}") from exc
+
+    strategy_name = str(strategy.meta.get("name") or strategy_id)
+    asset_type = str((strategy.meta.get("asset_types") or ["stock"])[0])
+    data_dir = _data_dir(request)
+
+    # 1. Idempotent Paper observation account + auto_rule
+    paper_account_id: str | None = None
+    paper_account_name: str | None = None
+    paper_rule_id: str | None = None
+    paper_reused = False
+    for acc in paper.list_accounts(data_dir):
+        if acc.get("status") != "active":
+            continue
+        acc_id = str(acc.get("id") or acc.get("account") or acc.get("account_id") or "")
+        if not acc_id:
+            continue
+        for rule in paper_auto.load_auto_rules(data_dir, acc_id):
+            if rule.get("match_kind") == "strategy" and rule.get("match_id") == strategy_id:
+                paper_account_id = acc_id
+                paper_account_name = str(acc.get("name") or acc_id)
+                paper_rule_id = str(rule.get("id") or "")
+                paper_reused = True
+                break
+        if paper_reused:
+            break
+
+    if not paper_reused:
+        src_label = {"wfo": "WFO", "optimizer": "稳健", "manual": "观察"}.get(payload.source, "观察")
+        account_name = (payload.account_name or f"{src_label}·{strategy_name}").strip()
+        paper_account_id = f"promo_{uuid.uuid4().hex[:10]}"
+        paper_account_name = account_name
+        try:
+            paper.create_account(
+                data_dir,
+                payload.initial_cash,
+                account_id=paper.validate_account_id(paper_account_id),
+                name=account_name,
+            )
+            saved_rule = paper_auto.create_auto_rule(
+                data_dir,
+                {
+                    "name": f"晋级·{strategy_name}",
+                    "match_kind": "strategy",
+                    "match_id": strategy_id,
+                    "side": "auto",
+                    "size_mode": payload.size_mode,
+                    "size_value": payload.size_value,
+                    "order_type": payload.order_type,
+                    "cooldown_days": payload.cooldown_days,
+                    "max_positions": payload.max_positions,
+                    "enabled": True,
+                },
+                account_id=paper_account_id,
+            )
+            paper_rule_id = str(saved_rule.get("id") or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        paper_watch.sync_from_state(request.app.state, data_dir)
+
+    # 2. Guardian enrollment (idempotent, soft-handles active run or missing enriched date)
+    store = _store(request)
+    existing_profile = store.get(strategy_id)
+    guardian_already_enrolled = existing_profile is not None
+    guardian_enrolled = guardian_already_enrolled
+    guardian_run_id: str | None = None
+    notes: list[str] = []
+
+    if paper_reused:
+        notes.append(f"已复用模拟盘观察账户「{paper_account_name}」")
+    else:
+        notes.append(f"已创建模拟盘观察账户「{paper_account_name}」")
+
+    if not guardian_already_enrolled:
+        latest = request.app.state.repo.latest_enriched_date(asset_type)
+        if latest is None:
+            notes.append(f"{asset_type} enriched 数据暂不可用，跳过守护基线创建")
+        else:
+            try:
+                store.create_baseline(
+                    strategy_id,
+                    kind="trailing_reference",
+                    data_as_of=latest.isoformat(),
+                    objective=payload.objective,
+                    metrics={},
+                )
+                guardian_enrolled = True
+                notes.append("已加入策略守护")
+            except (GuardianStoreValidationError, GuardianStoreError) as exc:
+                notes.append(f"加入策略守护失败：{exc}")
+    else:
+        notes.append("策略已在守护列表中")
+
+    manager = getattr(request.app.state, "guardian_manager", None)
+    if guardian_enrolled and manager is not None:
+        if _active_run(manager) is None:
+            try:
+                run = _enqueue_run(manager, request, strategy_ids=[strategy_id])
+                guardian_run_id = str(run.get("run_id") or "") or None
+            except Exception as exc:  # noqa: BLE001
+                notes.append(f"守护首检未立即启动：{exc}")
+        else:
+            notes.append("当前已有守护任务在运行，已保留入护配置等待下次复验")
+
+    return {
+        "ok": True,
+        "strategy_id": strategy_id,
+        "strategy_name": strategy_name,
+        "paper_account_id": paper_account_id,
+        "paper_account_name": paper_account_name,
+        "paper_rule_id": paper_rule_id,
+        "paper_reused": paper_reused,
+        "guardian_enrolled": guardian_enrolled,
+        "guardian_already_enrolled": guardian_already_enrolled,
+        "guardian_run_id": guardian_run_id,
+        "note": "；".join(notes),
+    }
 
 
 @router.post("/run")

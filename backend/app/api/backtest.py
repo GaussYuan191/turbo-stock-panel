@@ -2014,3 +2014,71 @@ async def history_batch_cancel(request: Request):
         job.cancel_event.set()
         return {"ok": True}
     return {"ok": False, "message": "任务不存在或已完成"}
+
+
+# ================================================================
+# 多策略资金池组合回测 (T09)
+# ================================================================
+
+class PortfolioBacktestRequest(BaseModel):
+    strategy_ids: list[str]
+    start: date | None = None
+    end: date | None = None
+    allocation_mode: Literal["equal", "fixed", "risk_parity"] = "equal"
+    weights: dict[str, float] | None = None
+    initial_capital: float = 1_000_000.0
+    max_positions: int = 5
+    matching: Literal["close_t", "open_t+1"] = "open_t+1"
+    fees_pct: float = 0.0002
+    slippage_bps: float = 5.0
+    asset_type: str = "stock"
+    price_basis: BacktestPriceBasis = "qfq"
+
+
+@router.post("/portfolio/run")
+def portfolio_backtest_run(req: PortfolioBacktestRequest, request: Request):
+    """合并多策略回测净值曲线, 输出组合收益/回撤改善/峰值敞口与日收益相关性矩阵。"""
+    from app.backtest.portfolio_combiner import PortfolioBacktestConfig, run_portfolio_backtest
+    from app.backtest.strategy import StrategyBacktestService
+    from app.services.heavy_job_limiter import shared_heavy_job_limiter
+
+    deduped_ids = list(dict.fromkeys(s.strip() for s in req.strategy_ids if s and s.strip()))
+    if len(deduped_ids) < 2:
+        raise HTTPException(status_code=400, detail="组合回测至少需要选择 2 个策略")
+    if len(deduped_ids) > 12:
+        raise HTTPException(status_code=400, detail="单次组合回测最多支持 12 个策略")
+    if req.initial_capital <= 0:
+        raise HTTPException(status_code=400, detail="初始资金必须为正数")
+
+    end = req.end or cn_today()
+    start = _resolve_start(req, end, 180)
+    _guard_server_backtest_range(start, end)
+
+    engine = _get_engine(request)
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
+    if strategy_engine is None:
+        raise HTTPException(status_code=503, detail="strategy engine is unavailable")
+
+    cfg = PortfolioBacktestConfig(
+        strategy_ids=deduped_ids,
+        start=start,
+        end=end,
+        allocation_mode=req.allocation_mode,
+        weights=req.weights,
+        initial_capital=req.initial_capital,
+        max_positions=req.max_positions,
+        matching=req.matching,
+        fees_pct=req.fees_pct,
+        slippage_bps=req.slippage_bps,
+        asset_type=req.asset_type,
+        price_basis=req.price_basis,
+    )
+    admit_request(request, COOKIE_NAME)
+    with shared_heavy_job_limiter.slot("normal"):
+        workload.record("backtest.portfolio", "executed")
+        try:
+            service = StrategyBacktestService(engine, strategy_engine)
+            result = run_portfolio_backtest(service, cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _stamp_daily_data(_json_safe(result), None)

@@ -293,23 +293,36 @@ def _load_upcoming_events(data_dir: Path, symbols: list[str], names: dict[str, s
     )
 
 
-def _load_guardian_warnings(data_dir: Path) -> list[dict[str, Any]]:
+def _load_guardian_warnings(
+    data_dir: Path,
+    strategy_engine: Any = None,
+) -> list[dict[str, Any]]:
     try:
-        from app.services import guardian as guardian_svc
+        from app.services.guardian_store import GuardianStore
 
-        overview = guardian_svc.load_overview(data_dir)
-        profiles = overview.get("profiles") or []
+        profiles = GuardianStore(data_dir).list_profiles()
     except Exception:  # noqa: BLE001
         return []
     out: list[dict[str, Any]] = []
     for p in profiles:
         st = p.get("status")
         if st in ("watch", "retired"):
+            sid = str(p.get("strategy_id") or "")
+            name = sid
+            if strategy_engine is not None and sid:
+                try:
+                    name = str(strategy_engine.get(sid).meta.get("name") or sid)
+                except ValueError:
+                    name = sid
+            checks = p.get("checks") or []
+            last_check = checks[-1] if checks and isinstance(checks[-1], dict) else {}
             out.append({
-                "strategy_id": p.get("strategy_id"),
-                "name": p.get("strategy_name") or p.get("strategy_id"),
+                "strategy_id": sid,
+                "name": name,
                 "status": st,
-                "degradation_pct": p.get("degradation_pct"),
+                "status_reason": p.get("status_reason"),
+                "degradation_pct": last_check.get("degradation_pct"),
+                "suggested_action": "建议停用/退役" if st == "retired" else "建议降权观察",
             })
     return out[:10]
 
@@ -322,6 +335,7 @@ def build_cockpit_snapshot(
     session_override: str | None = None,
     now: datetime | None = None,
     max_single_pct: float = 25.0,
+    strategy_engine: Any = None,
 ) -> dict[str, Any]:
     cur = now if now is not None else cn_now()
     today = cur.date() if now is not None else cn_today()
@@ -450,5 +464,5 @@ def build_cockpit_snapshot(
             "summary": closed_summary,
             "items": closed_today,
         },
-        "guardian_warnings": _load_guardian_warnings(data_dir),
+        "guardian_warnings": _load_guardian_warnings(data_dir, strategy_engine=strategy_engine),
     }

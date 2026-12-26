@@ -220,3 +220,24 @@ async def stream_period_summary(req: PeriodSummaryRequest):
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+class WeeklyCoachRequest(BaseModel):
+    days: int = Field(7, ge=5, le=90)
+    use_ai: bool = True
+
+
+@router.post("/weekly-coach")
+async def weekly_coach(request: Request, req: WeeklyCoachRequest):
+    """T10 周度个人交易体检教练（无 AI Key 时自动输出纯统计结构化周报）."""
+    from app.services.weekly_coach import generate_weekly_coach_report
+
+    repo = getattr(request.app.state, "repo", None)
+    data_dir = repo.store.data_dir
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
+    return await generate_weekly_coach_report(
+        data_dir,
+        strategy_engine=strategy_engine,
+        days=req.days,
+        use_ai=req.use_ai,
+    )
