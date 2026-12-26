@@ -68,19 +68,20 @@ def market_breadth_above_ma(
 ) -> np.ndarray:
     """计算逐交易日站上 MA 的有效股票占比 (T, 1), 严格当日因果。
 
-    当标的总数或当日有效样本不足 min_stocks 时返回 1.0,
-    确保 ETF 池、小自选股池及单元测试夹具不被误过滤。
+    样本不足或停牌时不猜测市场状态: 返回 NaN。小池若无需市场过滤应显式关闭。
     """
     n_time, n_assets = market.shape
     if n_assets < min_stocks or n_time == 0:
-        return np.ones((n_time, 1), dtype=np.float64)
+        return np.full((n_time, 1), np.nan, dtype=np.float64)
     close = np.asarray(market.close, dtype=np.float64)
     ma = np.asarray(matrix_feature(market, f"ma{int(ma_period)}"), dtype=np.float64)
     valid = np.isfinite(close) & (close > 0.0) & np.isfinite(ma) & (ma > 0.0)
+    volume = np.asarray(market.volume, dtype=np.float64)
+    valid &= np.isfinite(volume) & (volume > 0.0)
     above = valid & (close > ma)
     valid_cnt = np.sum(valid, axis=1, keepdims=True)
     above_cnt = np.sum(above, axis=1, keepdims=True)
-    out = np.ones((n_time, 1), dtype=np.float64)
+    out = np.full((n_time, 1), np.nan, dtype=np.float64)
     enough = valid_cnt >= min_stocks
     np.divide(above_cnt, valid_cnt, out=out, where=enough)
     return out

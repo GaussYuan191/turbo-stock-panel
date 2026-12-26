@@ -1244,3 +1244,46 @@ def test_strategy_engine_run_all_builds_one_shared_matrix():
     assert build.call_count == 1
     assert results["macd_golden"].total == 1
     assert results["macd_copy"].total == 1
+
+
+def test_parquet_turnover_uses_dated_shares_not_todays_share_count(tmp_path):
+    root = tmp_path / "bars"
+    first = date(2024, 2, 1)
+    for i, shares in enumerate((100_000.0, 200_000.0)):
+        day = first + timedelta(days=i)
+        folder = root / f"date={day}"
+        folder.mkdir(parents=True)
+        pl.DataFrame({"symbol": ["000001.SZ"], "date": [day], "open": [10.0],
+                      "high": [10.0], "low": [10.0], "close": [10.0], "volume": [100.0],
+                      "float_shares": [shares]}).write_parquet(folder / "part.parquet")
+    market = load_market_data_matrix_from_parquet(
+        root, first, first + timedelta(days=1), field_columns={"turnover_rate"},
+        instruments=pl.DataFrame({"symbol": ["000001.SZ"], "float_shares": [900_000.0]}),
+    )
+    np.testing.assert_allclose(market.fields["turnover_rate"][:, 0], [10.0, 5.0])
+
+
+def test_missing_filter_evidence_distinguishes_no_data_from_no_signals():
+    from types import SimpleNamespace
+    market = SimpleNamespace(fields={"total_shares": np.array([np.nan]), "amount": np.array([0.0])})
+    result = matrix_module.missing_filter_evidence(market, {"market_cap_min": 1e9, "amount_min": 1e7})
+    assert result == ["total_shares"]
+    assert matrix_module.missing_filter_evidence(market, {"enabled": False, "float_cap_min": 1}) == []
+
+
+def test_empty_run_diagnostics_handles_param_dependent_factor_inputs_and_raw_price_filter():
+    engine = StrategyEngine(strategy_dirs=[REPO_ROOT / "backend" / "app" / "strategy" / "builtin"])
+    rotation = engine.get("vq_small_cap_rotation").matrix_strategy
+
+    panel = pl.DataFrame({"date": [date(2024, 1, 2)], "symbol": ["600000.SH"],
+                          "open": [2.], "high": [2.], "low": [2.], "close": [2.], "raw_close": [10.],
+                          "volume": [100.], "float_shares": [1000.], "total_shares": [float("nan")]})
+    market = build_market_data_matrix(panel, field_columns={"raw_close", "float_shares", "total_shares"})
+    assert matrix_module.missing_filter_evidence(market, {}, rotation.coverage_fields({})) == ["total_shares"]
+    assert matrix_module.missing_filter_evidence(market, {}, rotation.coverage_fields({"cap_type": "float"})) == []
+    # A raw share price of 10 must pass a price floor of 8, even if rebased to 2.
+    bounds = {"price_min": 8., "float_cap_min": 8000.}
+    assert matrix_module.build_basic_filter_mask(market, bounds).item()
+    assert panel.filter(StrategyEngine._basic_filter_expr(panel, bounds)).height == 1
+    for no_evidence in (panel, panel.drop("total_shares")):
+        assert no_evidence.filter(StrategyEngine._basic_filter_expr(no_evidence, {"market_cap_min": 1.})).height == 0

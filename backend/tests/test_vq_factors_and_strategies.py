@@ -263,9 +263,9 @@ def test_all_vq_strategies_load_and_screener_attaches_fundamentals(tmp_path):
         current=panel.filter(pl.col("date") == as_of),
         history=panel,
     )
-    res_pb = engine.run("vq_positive_roe_low_pb", ctx)
+    res_pb = engine.run("vq_positive_roe_low_pb", ctx, overrides={"params": {"rebalance_mode": "daily"}})
     assert res_pb.total == 1
-    res_ep = engine.run("vq_value_ep_bp", ctx, overrides={"params": {"min_amount_20d_yi": 0.0}})
+    res_ep = engine.run("vq_value_ep_bp", ctx, overrides={"params": {"min_amount_20d_yi": 0.0, "rebalance_only_entry": False}})
     assert res_ep.total == 1
 
 
@@ -384,3 +384,19 @@ def test_pit_dividend_yield_ttm_staleness_and_parity(tmp_path):
         np.testing.assert_allclose(attached["dividend_years_3y"][i], expected_years[i], rtol=1e-5)
         np.testing.assert_allclose(matrices["dividend_years_3y"][i, 0], expected_years[i], rtol=1e-5)
 
+
+
+def test_new_schedule_only_enters_on_rebalance_days_unless_requested():
+    if str(BUILTIN_DIR) not in sys.path:
+        sys.path.insert(0, str(BUILTIN_DIR))
+    from types import SimpleNamespace
+    import _rank_rotation as rr
+    labels = ("2025-01-02", "2025-01-03", "2025-01-06", "2025-02-03")
+    market = SimpleNamespace(shape=(4, 2), timestamp_labels=labels)
+    score = np.array([[9, 1], [1, 9], [9, 1], [1, 9]], dtype=float)
+    def signals(strict):
+        return rr.build_rotation_signal_matrix(market, np.ones_like(score, dtype=bool), score,
+            top_n=1, keep_n=1, rebalance_only_entry=strict, rebalance_mode="monthly",
+            entry_signal_id="in", exit_signal_id="out")
+    assert signals(True).entry.tolist() == [[1, 0], [0, 0], [0, 0], [0, 1]]
+    assert signals(False).entry.tolist() == [[1, 0], [0, 1], [1, 0], [0, 1]]

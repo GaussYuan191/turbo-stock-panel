@@ -24,6 +24,11 @@ vi.mock('@/lib/api', async importOriginal => {
     screenerPrepare: vi.fn(async () => ({ status: 'ready', as_of: state.status.enriched.latest_date })),
     watchlistList: vi.fn(async () => ({ symbols: [] })),
     monitorRulesList: vi.fn(async () => ({ rules: [] })),
+    guardianOverview: vi.fn<typeof original.api.guardianOverview>(async () => ({
+      items: [], active_run: null, combinations: null,
+      config: { guardian_schedule_enabled: false, guardian_watch_pct: 0.2,
+        guardian_retire_pct: 0.5, guardian_k_max: 4, lab_mined_slot_limit: 10 },
+    })),
     minuteRefreshStatus: vi.fn(async () => ({ enabled: false, running: false })),
   } }
 })
@@ -172,6 +177,7 @@ it('clears a failed minute run when opening a counted daily card, without recalc
   expect(host.textContent).not.toContain(errorMessage)
   expect(api.screenerRunPreset).toHaveBeenCalledTimes(1)
   expect(api.screenerRunAll).not.toHaveBeenCalled()
+  expect(api.guardianOverview).toHaveBeenCalledTimes(1)
   expect(fetch).not.toHaveBeenCalled()
 })
 

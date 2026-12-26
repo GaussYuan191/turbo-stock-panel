@@ -65,6 +65,9 @@ export interface CompactBacktestStats {
 }
 
 export interface MarketContextInfo {
+  benchmark_note?: string
+  prior_regimes?: { lookback: number; threshold: number; rows: {regime: string; days: number; mean_daily_excess: number | null}[] }
+
   benchmark_total_return: number
   benchmark_annual_return: number
   benchmark_sharpe: number
@@ -310,6 +313,9 @@ export interface OverfitLabReport {
   universe_and_basis_audit?: {
     pit_universe: {
       st_mask_mode: 'pit_interval' | 'static_fallback'
+      st_evidence_scope?: string
+      st_evidence_note?: string
+      st_interval_symbols?: number
       st_history_rows: number
       st_history_symbols: number
       st_imported_rows: number
@@ -328,7 +334,7 @@ export interface OverfitLabReport {
   }
   dsr_ledger: LedgerSummary
   verdict: {
-    score: number
+    score: number | null
     base_score?: number
     status: 'passed' | 'watch' | 'high_risk' | 'insufficient'
     summary: string

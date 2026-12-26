@@ -2094,6 +2094,16 @@ class StrategyBacktestService:
                 except ValueError as exc:
                     return _err(str(exc))
             if not sim_signal_matrix.entry.any():
+                from app.backtest.matrix import missing_filter_evidence
+
+                required_data = getattr(s.matrix_strategy, "coverage_fields", None)
+                missing = missing_filter_evidence(
+                    sim_market_data, pipeline_config.basic_filter,
+                    tuple(required_data(params)) if callable(required_data) else (),
+                )
+                if missing:
+                    return _err("缺少策略或已启用基础过滤所需的有效字段：" + "、".join(missing)
+                                + "；不能判断买入信号，不计为零收益。")
                 return _err("在指定区间内未产生买入信号")
 
             raw_candidates = int(sim_signal_matrix.entry.sum())

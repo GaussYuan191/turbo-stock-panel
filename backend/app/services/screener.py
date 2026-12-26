@@ -85,8 +85,11 @@ _PRIOR_PARTITION_SCAN = 10
 
 
 def _join_instruments(df: pl.DataFrame, instruments: pl.DataFrame) -> pl.DataFrame:
-    if instruments.is_empty():
+    if instruments is None or instruments.is_empty():
         return df
+    from app.strategy.listing_filter import attach_listing_dates
+
+    df = attach_listing_dates(df, instruments)
     if "name" not in df.columns:
         columns = [c for c in ["symbol", "name", "total_shares", "float_shares"] if c in instruments.columns]
         return df.join(instruments.select(columns), on="symbol", how="left")
@@ -320,10 +323,7 @@ class ScreenerService:
             if cached is not None and not cached.is_empty():
                 # JOIN instruments (repo 缓存不含 name 等列)
                 instruments = self.repo.get_instruments_asset(self.asset_type)
-                if instruments is not None and not instruments.is_empty() and "name" not in cached.columns:
-                    inst_cols = [c for c in ["symbol", "name", "total_shares", "float_shares"]
-                                 if c in instruments.columns]
-                    cached = cached.join(instruments.select(inst_cols), on="symbol", how="left")
+                cached = _join_instruments(cached, instruments)
                 elapsed = (time.perf_counter() - t0) * 1000
                 logger.info("_load_enriched_history(%s, %d): repo cache hit, %.1fms, %d rows",
                             target_date, lookback_days, elapsed, len(cached))
@@ -410,10 +410,7 @@ class ScreenerService:
                 historical_shares=self.repo.get_historical_shares(),
             )
 
-        if instruments is not None and not instruments.is_empty():
-            inst_cols = [c for c in ["symbol", "name", "total_shares", "float_shares"] if c in instruments.columns]
-            if "name" not in df_full.columns:
-                df_full = df_full.join(instruments.select(inst_cols), on="symbol", how="left")
+        df_full = _join_instruments(df_full, instruments)
 
         # 裁剪掉 warmup 部分, 只保留 lookback 范围 (减少 group_by 开销)。
         # 按交易日计数: 从数据里实际存在的交易日序列取最后 lookback_days 个交易日,

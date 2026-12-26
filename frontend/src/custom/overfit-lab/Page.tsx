@@ -114,13 +114,13 @@ function scorePillCls(score: number): string {
   return 'border-red-500/35 bg-red-500/10 text-red-700 dark:text-red-300'
 }
 
-function ScoreRing({ score, status }: { score: number; status: keyof typeof VERDICT_META }) {
+function ScoreRing({ score, status }: { score: number | null; status: keyof typeof VERDICT_META }) {
   const meta = VERDICT_META[status]
   const size = 76
   const strokeW = 7
   const r = (size - strokeW) / 2
   const c = 2 * Math.PI * r
-  const pct = status === 'insufficient' ? 0 : Math.max(0, Math.min(100, score)) / 100
+  const pct = status === 'insufficient' ? 0 : Math.max(0, Math.min(100, score ?? 0)) / 100
   return (
     <div className="relative flex h-[76px] w-[76px] shrink-0 items-center justify-center">
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
@@ -833,10 +833,10 @@ export function OverfitLabPage() {
                     </span>
                     {mktRegMeta && mktCtx && (
                       <span className={cn('rounded border px-1.5 py-0.5 font-mono text-[10px]', mktRegMeta.cls)}>
-                        等权基准 {fmtPct(mktCtx.benchmark_total_return, 1)} · {mktRegMeta.label}
+                        样本等权 {fmtPct(mktCtx.benchmark_total_return, 1)} · 整段事后归类：{mktRegMeta.label}
                       </span>
                     )}
-                    {report.holdout_vault?.mode_applied === 'evaluate_holdout' && (
+                    {report.holdout_vault?.evaluated && (
                       <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
                         Holdout 盲测验收
                       </span>
@@ -848,6 +848,15 @@ export function OverfitLabPage() {
                     )}
                   </div>
                   <p className="text-xs text-secondary">{report.verdict.summary}</p>
+                  {mktCtx?.prior_regimes && (
+                    <div className="text-xs text-secondary">
+                      <p>事前分期：以前一收盘为止的 60 个交易日累计涨跌幅划分（±5%）；以下是各期平均每日超额，不是预测。</p>
+                      <p>{mktCtx.prior_regimes.rows.map(r =>
+                        `${REGIME_CTX_META[r.regime]?.label ?? r.regime}：${r.days} 天，${r.mean_daily_excess == null ? '无样本' : fmtPct(r.mean_daily_excess, 2)}`
+                      ).join('　/　')}</p>
+                      <p className="text-muted">{mktCtx.benchmark_note}</p>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] font-mono text-muted">
                     <span>区间 {report.config.start} ~ {report.config.end}</span>
                     <span>矩阵 {report.matrix_shape.bars}日 × {report.matrix_shape.symbols}股</span>
@@ -1404,7 +1413,7 @@ export function OverfitLabPage() {
                           ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                           : 'border-border bg-elevated text-secondary',
                       )}>
-                        {pit.st_mask_mode === 'pit_interval' ? `点时 ST 掩码 (${pit.st_history_symbols} 只)` : '静态 ST 名称过滤'}
+                        {pit.st_mask_mode === 'pit_interval' ? `部分历史区间 (${pit.st_interval_symbols ?? pit.st_history_symbols} 只)` : (pit.st_evidence_scope === 'observed_dates_only' ? '仅有日期快照' : '缺少可信历史区间')}
                       </span>
                     </div>
                     <button
@@ -1421,6 +1430,7 @@ export function OverfitLabPage() {
                       扫描本地退市股与 ST
                     </button>
                   </div>
+                  <p className="text-[11px] text-muted">{pit.st_evidence_note ?? '已有记录不代表全市场历史完整；避免把今天的股本或股票池当作当时已知数据。'}</p>
                   <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
                     <div className="rounded-btn border border-border/60 bg-base/50 p-2">
                       <div className="text-[10px] text-muted">推荐研究复权基准</div>

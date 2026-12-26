@@ -267,3 +267,62 @@ def test_daily_excess_returns_exclude_calendar_gaps():
     strat, bench = lab_engine._curve_daily_returns_aligned(eq, labels, np.array([0., .2, .25, .10]))
     np.testing.assert_allclose(strat, [.1])
     np.testing.assert_allclose(bench, [.1])
+
+
+def test_equal_weight_index_keeps_suspended_sleeve_and_large_valid_return():
+    # Day 1 owns 50% each. Day 2 B is suspended: book stays at last close.
+    # Day 3 B reopens at 60% of previous close: that loss must hit the benchmark.
+    mm = SimpleNamespace(close=np.array([[10., 10.], [10., np.nan], [10., 6.]]),
+                         tradable=np.array([[1, 1], [1, 0], [1, 1]], dtype=bool),
+                         timestamp_labels=["2025-01-06", "2025-01-07", "2025-01-08"])
+    bench = lab_engine._compute_equal_weight_benchmark(mm)
+    np.testing.assert_allclose(bench["daily_returns"], [0., 0., -.2])
+    assert lab_engine._sub_universe_bench_return(mm) == -.2
+    assert lab_engine._slice_bench_return(np.array([1., 1.3, 1.43]), 1, 3) == .1
+
+
+def test_formal_holdout_cannot_substitute_automatic_split():
+    n = 150
+    panel = lab_engine._generate_synthetic_random_panel(n_days=n, n_stocks=4, seed=2)
+    from app.backtest.matrix import build_market_data_matrix, build_market_matrix_from_signals, make_signal_matrix
+    m = build_market_data_matrix(panel, field_columns={"signal_limit_up", "signal_limit_down"})
+    mm = build_market_matrix_from_signals(m, make_signal_matrix(m.shape, entry=np.zeros(m.shape, np.uint8),
+        exit=np.zeros(m.shape, np.uint8)), entry_delay_bars=1, exit_delay_bars=1)
+    result = lab_engine._compute_temporal_oos(mm, None, None, lab_engine._compute_equal_weight_benchmark(mm),
+        purge_bars=5, holdout_cutoff=date.fromisoformat(mm.timestamp_labels[-3][:10]),
+        holdout_mode="evaluate_holdout", rng=np.random.default_rng(1))
+    assert result["status"] == "skipped" and result["split_type"] == "insufficient"
+    assert result["oos_window"] is None
+
+
+def test_old_cached_report_cannot_certify_new_signal_code(tmp_path):
+    import json
+    p = lab_engine._reports_dir(tmp_path) / "old.json"
+    p.parent.mkdir(parents=True)
+    original = json.dumps({"strategy_id": "old", "verdict": {"status": "passed", "score": 99}})
+    p.write_text(original)
+    stored = lab_engine.load_latest_report(tmp_path, "old")["verdict"]
+    assert stored["historical_score"] == 99 and stored["status"] == "insufficient" and stored["score"] is None
+    assert lab_engine.list_report_summaries(tmp_path)["old"]["score"] is None
+    assert p.read_text() == original
+
+
+def test_regime_label_does_not_use_the_return_credited_to_it():
+    dates = [str(np.datetime64("2024-01-01") + np.timedelta64(i, "D")) for i in range(65)]
+    eq = np.ones(65)
+    eq[61:] = 2
+    bench = {"equity": eq, "labels": dates, "daily_returns": np.r_[0, np.diff(eq)/eq[:-1]]}
+    curve = [{"date": d, "value": v} for d, v in zip(dates, eq)]
+    by = {r["regime"]: r for r in lab_engine._prior_regime_attribution(curve, bench)["rows"]}
+    assert by["range"]["days"] == 1  # the shock was not bullish *before* its open
+    assert by["bull"]["days"] == 3 and by["bull"]["mean_daily_excess"] == 0.0
+    assert by["bear"]["days"] == 0 and by["bear"]["mean_daily_excess"] is None
+
+
+def test_cscv_requires_ordered_dates_and_all_valuations():
+    from datetime import timedelta
+    days = [str(date(2025, 1, 1) + timedelta(days=d)) for d in range(12)]
+    a = [{"date": d, "value": 100 + i} for i, d in enumerate(days)]
+    assert lab_engine._cscv_candidate_returns(a)[0] == tuple(days)
+    assert lab_engine._cscv_candidate_returns([*a[:-1], a[0]]) is None
+    assert lab_engine._cscv_candidate_returns([*a[:-1], {"date": days[-1], "value": None}]) is None
