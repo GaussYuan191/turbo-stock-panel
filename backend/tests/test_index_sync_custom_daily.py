@@ -120,17 +120,42 @@ def _etf_df() -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------- 指数日K
-def test_custom_provider_takes_over_index_daily(harness):
+@pytest.mark.parametrize(
+    ("symbols_override", "expected_symbols"),
+    [
+        (
+            None,
+            [
+                "000001.SH", "000010.SH", "000300.SH", "000680.SH", "000688.SH",
+                "000852.SH", "000905.SH", "399001.SZ", "399006.SZ", "899050.BJ",
+            ],
+        ),
+        (
+            ["399001.SZ", "000001.SH", "399001.SZ"],
+            ["000001.SH", "399001.SZ"],
+        ),
+    ],
+    ids=["local-plus-page-indices", "explicit-override"],
+)
+def test_custom_provider_takes_over_index_daily(harness, symbols_override, expected_symbols):
     provider = _FakeProvider(frames=[_index_df()])
     _route(harness, provider)
     repo = _FakeRepo(harness.tmp_path)
+    # The local instruments may be incomplete. Default sync still includes all
+    # fixed display indices plus local indices, but must exclude ETF instruments.
+    # An explicit override remains an exact, deduplicated scope.
+    harness.monkeypatch.setattr(repo, "get_index_instruments", lambda: pl.DataFrame({
+        "symbol": ["000001.SH", "399001.SZ", "000010.SH", "510300.SH"],
+        "asset_type": ["index", "index", "index", "etf"],
+    }))
 
     # TickFlow 无 KLINE_DAILY_BATCH 能力 (纯自定义源部署) 也要能同步成功
-    rows = index_sync.sync_and_persist_index_daily(repo, _Caps(ok=False))
+    rows = index_sync.sync_and_persist_index_daily(repo, _Caps(ok=False), symbols_override=symbols_override)
 
     assert rows == 2
+    assert len(provider.iter_calls) == 1
     assert provider.iter_calls[0]["asset_type"] == "index"
-    assert provider.iter_calls[0]["symbols"] == ["000001.SH", "399001.SZ"]
+    assert provider.iter_calls[0]["symbols"] == expected_symbols
     assert repo.index_rows and repo.index_rows[0].height == 2
     assert repo.index_enriched and repo.index_enriched[0].height == 2
     assert repo.refreshed == 1
