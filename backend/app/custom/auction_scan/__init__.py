@@ -260,7 +260,8 @@ class AuctionScanCollector(ExtCollector):
             context.params, "min_auction_vol_ratio", MIN_AUCTION_VOL_RATIO, minimum=0.0,
         )
 
-        collected_at = cn_now().replace(microsecond=0).isoformat()
+        now_cn = cn_now()
+        collected_at = now_cn.replace(microsecond=0).isoformat()
         rows, stats = scan_auction_snapshots(
             snapshots,
             vol_ma5_map,
@@ -271,6 +272,8 @@ class AuctionScanCollector(ExtCollector):
             min_open_gap_pct=min_gap,
             min_auction_vol_ratio=min_ratio,
         )
+        # T08: 09:19 可撤单临界与 09:25 定格双快照对比 (向后兼容, 可选附加 cancel_diff_pct)
+        rows = _apply_dual_auction_snapshot(context.data_dir, now_cn, context.target_date, snapshots, rows)
         if stats.evaluated == 0 and stats.skipped_missing_baseline > 0 and not vol_ma5_map:
             raise RuntimeError(
                 "本地缺少历史日K成交量基准（前5日均量），无法计算竞价量比，请先同步日K数据"
@@ -314,6 +317,56 @@ def build_default_auction_scan_config() -> ExtConfig:
             timeout_seconds=60,
         ),
     )
+
+
+def _apply_dual_auction_snapshot(
+    data_dir: Path,
+    now_cn: datetime,
+    target_date: date,
+    snapshots: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """09:18-09:21 留存可撤单临界量能快照; 09:22+ 对比计算撤单率变化 (cancel_diff_pct)."""
+    import json
+    import os
+
+    hhmm = now_cn.hour * 100 + now_cn.minute
+    snap_path = data_dir / "user_data" / "auction_pre_0919.json"
+    day_iso = target_date.isoformat()
+
+    if 918 <= hhmm <= 921:
+        vol_map: dict[str, float] = {}
+        for s in snapshots:
+            sym = str(s.get("symbol") or "")
+            vol = _to_finite_float(s.get("volume"))
+            if sym and vol is not None and vol > 0:
+                vol_map[sym] = vol
+        if vol_map:
+            snap_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = snap_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"date": day_iso, "volumes": vol_map}), encoding="utf-8")
+            os.replace(tmp, snap_path)
+        return rows
+
+    if hhmm >= 922 and snap_path.exists():
+        try:
+            saved = json.loads(snap_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return rows
+        if saved.get("date") != day_iso:
+            return rows
+        pre_vols = saved.get("volumes") or {}
+        enriched: list[dict[str, Any]] = []
+        for r in rows:
+            sym = str(r.get("symbol") or "")
+            pre_v = _to_finite_float(pre_vols.get(sym))
+            cur_v = _to_finite_float(r.get("volume") or r.get("auction_volume"))
+            if pre_v and pre_v > 0 and cur_v is not None:
+                enriched.append({**r, "cancel_diff_pct": round((cur_v - pre_v) / pre_v * 100.0, 2)})
+            else:
+                enriched.append(r)
+        return enriched
+    return rows
 
 
 def ensure_auction_scan_config(data_dir: Path) -> ExtConfig:

@@ -173,23 +173,50 @@ def _normalize_sections(raw: Any) -> dict[str, str]:
     }
 
 
-def _normalize_plans(raw: Any, default_prefix: str = "plan") -> list[dict[str, str]]:
+PLAN_CONDITION_TYPES: tuple[str, ...] = (
+    "text",
+    "price_above",
+    "price_below",
+    "pct_above",
+    "pct_below",
+)
+
+
+def _normalize_plans(raw: Any, default_prefix: str = "plan") -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     for idx, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
         cond = str(item.get("condition") or "").strip()
         action = str(item.get("action") or "").strip()
-        if not cond and not action:
+        symbol = str(item.get("symbol") or "").strip().upper()
+        ctype = str(item.get("condition_type") or "text").strip()
+        if ctype not in PLAN_CONDITION_TYPES:
+            ctype = "text"
+        trigger_val = _finite(item.get("trigger_value"))
+        if not cond and not action and not (symbol and ctype != "text" and trigger_val is not None):
             continue
-        out.append({
+        plan_obj: dict[str, Any] = {
             "id": str(item.get("id") or f"{default_prefix}_{idx + 1}"),
             "target": str(item.get("target") or "").strip(),
             "condition": cond,
             "action": action,
-        })
+            "symbol": symbol,
+            "condition_type": ctype,
+            "trigger_value": round(trigger_val, 4) if trigger_val is not None else None,
+        }
+        stop_val = _finite(item.get("stop_price"))
+        target_val = _finite(item.get("target_price"))
+        if stop_val is not None:
+            plan_obj["stop_price"] = round(stop_val, 4)
+        if target_val is not None:
+            plan_obj["target_price"] = round(target_val, 4)
+        linked = item.get("linked_rule_id")
+        if linked:
+            plan_obj["linked_rule_id"] = str(linked).strip()
+        out.append(plan_obj)
     return out
 
 
@@ -692,6 +719,10 @@ def build_journal_snapshot(
     }
     prev_plan_source = _find_prev_plan_source(as_of_str, prev_trade_date)
     existing_entry = get_entry(as_of_str)
+    closed_today = [
+        t for t in lots_domain.load_closed_trades(settings.data_dir)
+        if (t.get("sell_date") or "") == as_of_str
+    ]
 
     return {
         "trade_date": as_of_str,
@@ -702,6 +733,7 @@ def build_journal_snapshot(
             "holdings": holdings,
             "paper_fills": paper_fills,
             "watchlist": watchlist_hl,
+            "closed_trades": closed_today,
         },
         "prev_plan_source": prev_plan_source,
         "entry": existing_entry,
@@ -812,6 +844,59 @@ def build_journal_stats(days: int = 30) -> dict[str, Any]:
             "good_count": good_n,
         })
 
+    # T07: 关联已平仓实盘台账, 计算每个行为/错题标签的真实累计盈亏金额
+    all_closed = lots_domain.load_closed_trades(settings.data_dir)
+    entry_tags_by_date = {e["trade_date"]: list(e.get("behavior_tags") or []) for e in all_entries}
+    pnl_attr_map: dict[str, dict[str, Any]] = {}
+    realized_total_trades = 0
+    realized_total_pnl = 0.0
+    realized_has_pnl = False
+    r_values: list[float] = []
+    for ct in all_closed:
+        pnl = _finite(ct.get("realized_pnl"))
+        if pnl is None:
+            continue
+        realized_total_trades += 1
+        realized_total_pnl += pnl
+        realized_has_pnl = True
+        rv = _finite(ct.get("r_multiple"))
+        if rv is not None:
+            r_values.append(rv)
+        tags = [str(t).strip() for t in (ct.get("behavior_tags") or []) if str(t).strip()]
+        if not tags:
+            tags = entry_tags_by_date.get(str(ct.get("sell_date") or ""), [])
+        for tag in dict.fromkeys(tags):
+            bucket = pnl_attr_map.setdefault(
+                tag,
+                {
+                    "tag": tag,
+                    "is_good": tag in _GOOD_SET,
+                    "trade_count": 0,
+                    "total_pnl": 0.0,
+                    "win_count": 0,
+                    "loss_count": 0,
+                },
+            )
+            bucket["trade_count"] += 1
+            bucket["total_pnl"] += pnl
+            if pnl > 0:
+                bucket["win_count"] += 1
+            elif pnl < 0:
+                bucket["loss_count"] += 1
+
+    behavior_pnl_attribution = sorted(
+        [
+            {
+                **b,
+                "total_pnl": round(b["total_pnl"], 2),
+                "avg_pnl": round(b["total_pnl"] / b["trade_count"], 2) if b["trade_count"] > 0 else 0.0,
+            }
+            for b in pnl_attr_map.values()
+        ],
+        key=lambda x: abs(x["total_pnl"]),
+        reverse=True,
+    )
+
     return {
         "total_entries": total_entries,
         "window_days": days,
@@ -829,6 +914,12 @@ def build_journal_stats(days: int = 30) -> dict[str, Any]:
         },
         "trend_series": trend_series,
         "calendar_days": calendar_days,
+        "behavior_pnl_attribution": behavior_pnl_attribution,
+        "realized_summary": {
+            "total_trades": realized_total_trades,
+            "total_realized_pnl": round(realized_total_pnl, 2) if realized_has_pnl else None,
+            "avg_r_multiple": round(sum(r_values) / len(r_values), 2) if r_values else None,
+        },
     }
 
 
@@ -1117,3 +1208,207 @@ async def period_summary_stream(days: int = 20) -> AsyncIterator[str]:
         yield json.dumps({"type": "error", "message": "AI 未返回正文，请检查模型配置后重试"}, ensure_ascii=False)
         return
     yield json.dumps({"type": "done"}, ensure_ascii=False)
+
+
+# ── T02: 结构化 If-Then 预案 → 监控规则桥接 & 盘后自动初判 ──────────────
+def plan_to_monitor_rule(
+    trade_date: str,
+    plan_id: str,
+    data_dir: Path,
+    repo: Any = None,
+    *,
+    default_channels: list[str] | None = None,
+) -> dict[str, Any]:
+    """将复盘预案映射为幂等的监控规则 (change_pct 显式转小数比值)."""
+    import hashlib
+
+    from app.strategy import monitor_rules
+
+    day = _validate_date_str(trade_date)
+    with _STORE_LOCK:
+        store = _read_store_unlocked()
+        entry = (store.get("entries") or {}).get(day)
+        if not entry:
+            raise KeyError(f"未找到 {day} 的复盘总结")
+        plans = entry.get("tomorrow_plans") or []
+        plan = next((p for p in plans if p.get("id") == plan_id), None)
+        if plan is None:
+            raise KeyError(f"未找到预案 {plan_id}")
+
+        symbol = str(plan.get("symbol") or "").strip().upper()
+        ctype = str(plan.get("condition_type") or "text").strip()
+        trigger_val = _finite(plan.get("trigger_value"))
+        if not symbol:
+            raise ValueError("该预案未填写证券代码，无法生成监控规则")
+        if ctype == "text" or ctype not in PLAN_CONDITION_TYPES:
+            raise ValueError("纯文本预案不支持一键转监控，请选择突破/跌破价格或涨跌幅条件")
+        if trigger_val is None:
+            raise ValueError("请先填写有效的触发阈值")
+
+        short_hash = hashlib.sha1(f"{day}:{plan_id}".encode()).hexdigest()[:10]
+        rule_id = f"jp_{day.replace('-', '')}_{short_hash}"
+
+        if ctype == "price_above":
+            cond = {"field": "close", "op": ">=", "value": round(trigger_val, 4)}
+            desc = f"突破 ¥{trigger_val:g}"
+        elif ctype == "price_below":
+            cond = {"field": "close", "op": "<=", "value": round(trigger_val, 4)}
+            desc = f"跌破 ¥{trigger_val:g}"
+        elif ctype == "pct_above":
+            # monitor.py 中 change_pct 为小数比值 (0.0366 == +3.66%)
+            cond = {"field": "change_pct", "op": ">=", "value": round(trigger_val / 100.0, 6)}
+            desc = f"涨幅 ≥ {trigger_val:g}%"
+        else:
+            cond = {"field": "change_pct", "op": "<=", "value": round(trigger_val / 100.0, 6)}
+            desc = f"跌幅 ≤ {trigger_val:g}%"
+
+        asset_type = "stock"
+        if repo is not None:
+            try:
+                asset_type = repo.resolve_asset_type(symbol) or "stock"
+            except Exception:  # noqa: BLE001
+                asset_type = "stock"
+
+        action_text = str(plan.get("action") or "").strip()
+        msg = f"复盘预案({day}) · {symbol} {desc}"
+        if action_text:
+            msg += f" → {action_text}"
+
+        rule: dict[str, Any] = {
+            "id": rule_id,
+            "name": f"预案 · {symbol} {desc}",
+            "type": "price",
+            "asset_type": asset_type,
+            "scope": "symbols",
+            "symbols": [symbol],
+            "conditions": [cond],
+            "logic": "and",
+            "cooldown_seconds": 86400,
+            "severity": "warn",
+            "message": msg,
+            "enabled": True,
+            "webhook_channels": list(default_channels or []),
+        }
+        existing_rule = monitor_rules.load_one(data_dir, rule_id)
+        if existing_rule and existing_rule.get("created_at"):
+            rule["created_at"] = existing_rule["created_at"]
+        monitor_rules.validate(rule)
+        rule = monitor_rules.normalize(rule)
+        monitor_rules.save_one(data_dir, rule)
+
+        plan["linked_rule_id"] = rule_id
+        entry["updated_at"] = cn_now().isoformat()
+        _write_store_unlocked(store)
+        return {"rule": rule, "entry": _normalize_entry(day, entry)}
+
+
+def verify_prev_plans(trade_date: str, repo: Any) -> dict[str, Any]:
+    """基于目标交易日原始 OHLC 对前一篇结构化预案进行盘后自动初判 (不覆盖人工已填结论)."""
+    day_str = _validate_date_str(trade_date)
+    target_day = date.fromisoformat(day_str)
+    prev_source = _find_prev_plan_source(day_str, target_day - timedelta(days=1))
+    if not prev_source:
+        return {"trade_date": day_str, "prev_plan_date": None, "verdicts": [], "verified_count": 0}
+
+    existing_entry = get_entry(day_str)
+    existing_map = {
+        v.get("plan_id"): v for v in (existing_entry.get("prev_plan_verdicts") if existing_entry else []) or []
+    }
+    verdicts: list[dict[str, Any]] = []
+    verified_count = 0
+
+    for plan in prev_source.get("tomorrow_plans") or []:
+        pid = str(plan.get("id") or "")
+        prev_v = existing_map.get(pid) or {}
+        symbol = str(plan.get("symbol") or "").strip().upper()
+        ctype = str(plan.get("condition_type") or "text").strip()
+        trigger_val = _finite(plan.get("trigger_value"))
+
+        base = {
+            "plan_id": pid,
+            "target": plan.get("target") or symbol,
+            "condition": plan.get("condition") or "",
+            "action": plan.get("action") or "",
+            "verdict": prev_v.get("verdict") or "pending",
+            "note": prev_v.get("note") or "",
+        }
+        # 保留人工已判定的非 pending 结果
+        if base["verdict"] != "pending" or not symbol or ctype == "text" or trigger_val is None or repo is None:
+            verdicts.append(base)
+            continue
+
+        auto_verdict = "untriggered"
+        auto_note = "当日停牌或无行情数据"
+        try:
+            df = repo.get_daily(symbol, start=target_day - timedelta(days=10), end=target_day)
+        except Exception:  # noqa: BLE001
+            df = None
+
+        if df is not None and not df.is_empty():
+            sort_col = "trade_date" if "trade_date" in df.columns else ("date" if "date" in df.columns else None)
+            if sort_col:
+                df = df.sort(sort_col)
+            rows = df.to_dicts()
+            bar = next((r for r in rows if str(r.get(sort_col or "trade_date") or "")[:10] == day_str), None)
+            if bar is not None:
+                bar_idx = rows.index(bar)
+                prev_close = _finite(rows[bar_idx - 1].get("close")) if bar_idx > 0 else None
+                high = _finite(bar.get("high"))
+                low = _finite(bar.get("low"))
+                close = _finite(bar.get("close"))
+                if ctype == "price_above" and high is not None and close is not None:
+                    if high >= trigger_val and close >= trigger_val:
+                        auto_verdict = "matched"
+                        auto_note = f"自动初判：最高 {high:.2f} 突破且收盘站上 {close:.2f} (阈值 {trigger_val:g})"
+                    elif high >= trigger_val:
+                        auto_verdict = "missed"
+                        auto_note = f"自动初判：盘中最高 {high:.2f} 触及，但收盘回落至 {close:.2f}"
+                    else:
+                        auto_verdict = "untriggered"
+                        auto_note = f"自动初判：最高 {high:.2f} 未达 {trigger_val:g}"
+                elif ctype == "price_below" and low is not None and close is not None:
+                    if low <= trigger_val and close <= trigger_val:
+                        auto_verdict = "matched"
+                        auto_note = f"自动初判：最低 {low:.2f} 跌破且收盘 {close:.2f} (阈值 {trigger_val:g})"
+                    elif low <= trigger_val:
+                        auto_verdict = "missed"
+                        auto_note = f"自动初判：盘中最低 {low:.2f} 触及，但收盘收回至 {close:.2f}"
+                    else:
+                        auto_verdict = "untriggered"
+                        auto_note = f"自动初判：最低 {low:.2f} 未破 {trigger_val:g}"
+                elif ctype in ("pct_above", "pct_below") and prev_close and prev_close > 0 and close is not None:
+                    close_pct = (close / prev_close - 1.0) * 100.0
+                    high_pct = (high / prev_close - 1.0) * 100.0 if high is not None else close_pct
+                    low_pct = (low / prev_close - 1.0) * 100.0 if low is not None else close_pct
+                    if ctype == "pct_above":
+                        if close_pct >= trigger_val:
+                            auto_verdict = "matched"
+                            auto_note = f"自动初判：收盘涨幅 {close_pct:+.2f}% ≥ {trigger_val:g}%"
+                        elif high_pct >= trigger_val:
+                            auto_verdict = "missed"
+                            auto_note = f"自动初判：盘中最高 {high_pct:+.2f}% 触及，收盘 {close_pct:+.2f}%"
+                        else:
+                            auto_verdict = "untriggered"
+                            auto_note = f"自动初判：最高涨幅 {high_pct:+.2f}% 未达 {trigger_val:g}%"
+                    else:
+                        if close_pct <= trigger_val:
+                            auto_verdict = "matched"
+                            auto_note = f"自动初判：收盘涨跌 {close_pct:+.2f}% ≤ {trigger_val:g}%"
+                        elif low_pct <= trigger_val:
+                            auto_verdict = "missed"
+                            auto_note = f"自动初判：盘中最低 {low_pct:+.2f}% 触及，收盘 {close_pct:+.2f}%"
+                        else:
+                            auto_verdict = "untriggered"
+                            auto_note = f"自动初判：最低涨跌 {low_pct:+.2f}% 未破 {trigger_val:g}%"
+
+        base["verdict"] = auto_verdict
+        base["note"] = auto_note
+        verified_count += 1
+        verdicts.append(base)
+
+    return {
+        "trade_date": day_str,
+        "prev_plan_date": prev_source.get("trade_date"),
+        "verdicts": verdicts,
+        "verified_count": verified_count,
+    }

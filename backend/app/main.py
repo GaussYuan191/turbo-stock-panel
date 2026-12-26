@@ -20,6 +20,7 @@ from app.api import (
     analysis,
     backtest,
     chart_indicators,
+    cockpit,
     config_backup,
     data,
     definitions,
@@ -46,6 +47,7 @@ from app.api import (
     pipeline,
     position_policies,
     regime,
+    risk,
     rps,
     screener,
     sector_rotation,
@@ -835,6 +837,8 @@ app.include_router(monitor_rules.router)
 app.include_router(config_backup.router)
 app.include_router(import_center.router)
 app.include_router(lots.router)
+app.include_router(risk.router)
+app.include_router(cockpit.router)
 app.include_router(alerts.router)
 app.include_router(events.router)
 app.include_router(rps.router)

@@ -1340,7 +1340,13 @@ class PublicChinaProvider:
                     result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
                 except ProviderRequestError:
                     time.sleep(0.5)
-                    result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                    try:
+                        result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                    except ProviderRequestError:
+                        if table != "metrics":
+                            raise
+                        # 东财 RPT_F10_FINANCE_MAINFINADATA 繁忙时降级到 RPT_LICO_FN_CPD
+                        return self._get_metrics_fallback_cpd(batch, limit=limit)
                 if not result:
                     break
                 for item in result["data"]:
@@ -1371,6 +1377,48 @@ class PublicChinaProvider:
                 ):
                     break
                 page += 1
+        return pl.DataFrame(rows, infer_schema_length=None)
+
+    def _get_metrics_fallback_cpd(self, batch: list[str], *, limit: int = 8) -> pl.DataFrame:
+        """业绩快报/主要指标降级源 (RPT_LICO_FN_CPD), 仅在主表繁忙报错时触发."""
+        symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
+        cpd_fields = {
+            "BASIC_EPS": "eps",
+            "WEIGHTAVG_ROE": "roe",
+            "BPS": "bps",
+            "TOTAL_OPERATE_INCOME": "revenue",
+            "PARENT_NETPROFIT": "net_profit",
+        }
+        selected: dict[str, set[date]] = {symbol: set() for symbol in batch}
+        rows = []
+        params = {
+            "reportName": "RPT_LICO_FN_CPD",
+            "columns": "SECUCODE,REPORTDATE,NOTICE_DATE,UPDATE_DATE," + ",".join(cpd_fields),
+            "filter": f"(SECUCODE in ({symbol_filter}))",
+            "sortColumns": "REPORTDATE,SECUCODE,NOTICE_DATE",
+            "sortTypes": "-1,1,-1",
+            "pageNumber": 1,
+            "pageSize": 250,
+        }
+        result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+        for item in (result or {}).get("data") or []:
+            symbol = item.get("SECUCODE")
+            period = _iso_date(item.get("REPORTDATE"))
+            notice = _iso_date(item.get("NOTICE_DATE"))
+            if symbol not in selected or notice is None or period is None or notice < period:
+                continue
+            if len(selected[symbol]) == limit or period in selected[symbol]:
+                continue
+            update = _iso_date(item.get("UPDATE_DATE"))
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "period_end": period.isoformat(),
+                    "announce_date": max(notice, update or notice).isoformat(),
+                    **{key: _number(item.get(src)) for src, key in cpd_fields.items()},
+                }
+            )
+            selected[symbol].add(period)
         return pl.DataFrame(rows, infer_schema_length=None)
 
     def _get_dividends(self, symbols, latest_only=False):

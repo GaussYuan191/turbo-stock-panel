@@ -118,6 +118,38 @@ def delete_entry(trade_date: str):
     return {"ok": True}
 
 
+@router.post("/entries/{trade_date}/plans/{plan_id}/to-monitor")
+def plan_to_monitor(trade_date: str, plan_id: str, request: Request):
+    from app.api.monitor_rules import _sync_engine
+    from app.services import preferences
+
+    repo = getattr(request.app.state, "repo", None)
+    data_dir = repo.store.data_dir
+    try:
+        res = journal_svc.plan_to_monitor_rule(
+            trade_date,
+            plan_id,
+            data_dir,
+            repo,
+            default_channels=preferences.get_webhook_default_channels(),
+        )
+    except KeyError as err:
+        raise HTTPException(404, str(err)) from err
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+    _sync_engine(request)
+    return {"ok": True, **res}
+
+
+@router.post("/entries/{trade_date}/verify-plans")
+def verify_plans(trade_date: str, request: Request):
+    repo = getattr(request.app.state, "repo", None)
+    try:
+        return journal_svc.verify_prev_plans(trade_date, repo)
+    except ValueError as err:
+        raise HTTPException(400, str(err)) from err
+
+
 @router.get("/stats")
 def get_stats(days: int = Query(default=30, ge=5, le=365)):
     return journal_svc.build_journal_stats(days=days)
