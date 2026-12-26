@@ -201,12 +201,15 @@ function EventsAndGuardianCard({ snap }: { snap?: CockpitSnapshot }) {
       {(snap?.guardian_warnings.length ?? 0) > 0 && (
         <div className="mt-2 space-y-1">
           {snap!.guardian_warnings.map(g => (
-            <div key={g.strategy_id} className="flex items-center justify-between rounded border border-warning/30 bg-warning/5 px-2.5 py-1 text-[11px]">
-              <span className="flex items-center gap-1.5 text-warning">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                策略「{g.name}」处于 {g.status === 'retired' ? '已退役' : '观察'}
+            <div key={g.strategy_id} className="flex items-center justify-between gap-2 rounded border border-warning/30 bg-warning/5 px-2.5 py-1 text-[11px]">
+              <span className="flex min-w-0 items-center gap-1.5 text-warning">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  策略「{g.name}」{g.status === 'retired' ? '已退役·建议停用' : '观察期·建议降权'}
+                  {typeof g.degradation_pct === 'number' ? ` (退化 ${(g.degradation_pct * 100).toFixed(1)}%)` : ''}
+                </span>
               </span>
-              <Link to="/backtest?tab=guardian" className="text-accent hover:underline">查看</Link>
+              <Link to="/backtest?tab=robustness" className="shrink-0 text-accent hover:underline">查看</Link>
             </div>
           ))}
         </div>

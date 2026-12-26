@@ -12,7 +12,7 @@ import {
   Square,
   Target,
 } from 'lucide-react'
-import { api, friendlyStreamError, type JournalStats } from '@/lib/api'
+import { api, friendlyStreamError, type JournalStats, type WeeklyCoachReport } from '@/lib/api'
 import { MarkdownRenderer } from '@/components/financials/MarkdownRenderer'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
@@ -218,6 +218,38 @@ export function JournalAnalyticsView({
   const [aiStreaming, setAiStreaming] = useState(false)
   const [aiError, setAiError] = useState('')
   const [abortCtrl, setAbortCtrl] = useState<AbortController | null>(null)
+  const [coachDays, setCoachDays] = useState(7)
+  const [coachUseAi, setCoachUseAi] = useState(true)
+  const [coachLoading, setCoachLoading] = useState(false)
+  const [coachReport, setCoachReport] = useState<WeeklyCoachReport | null>(null)
+  const [coachError, setCoachError] = useState('')
+
+  const runWeeklyCoach = async () => {
+    if (coachLoading) return
+    setCoachLoading(true)
+    setCoachError('')
+    try {
+      const res = await api.journalWeeklyCoach({ days: coachDays, use_ai: coachUseAi })
+      setCoachReport(res)
+      toast(res.ai_enhanced ? 'AI 教练周报已生成' : '纯统计结构化周报已生成', 'success')
+    } catch (err) {
+      setCoachError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCoachLoading(false)
+    }
+  }
+
+  const exportWeeklyCoach = () => {
+    if (!coachReport) return
+    const blob = new Blob([coachReport.markdown], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `周度交易体检_${coachReport.period_start}_${coachReport.period_end}.md`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast('已导出周度体检周报', 'success')
+  }
 
   const runAiSummary = async () => {
     if (aiStreaming) return
@@ -524,6 +556,155 @@ export function JournalAnalyticsView({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* T10: 周度个人交易体检教练 */}
+      <div className="rounded-card border border-accent/30 bg-surface/90 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles className="h-4 w-4 text-accent" />
+            <span className="text-sm font-semibold text-foreground">周度个人交易体检教练</span>
+            <div className="flex items-center gap-1 rounded-btn border border-border bg-base p-0.5">
+              {[7, 14, 30].map(d => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setCoachDays(d)}
+                  className={cn(
+                    'rounded-[5px] px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    coachDays === d ? 'bg-accent text-white' : 'text-secondary hover:text-foreground',
+                  )}
+                >
+                  近 {d} 天
+                </button>
+              ))}
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-secondary">
+              <input
+                type="checkbox"
+                checked={coachUseAi}
+                onChange={e => setCoachUseAi(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-border accent-accent"
+              />
+              AI 深度增强
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            {coachReport && (
+              <button
+                type="button"
+                onClick={exportWeeklyCoach}
+                className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2.5 py-1 text-xs text-secondary hover:text-foreground"
+              >
+                <Download className="h-3.5 w-3.5" /> 导出周报 MD
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={runWeeklyCoach}
+              disabled={coachLoading}
+              className="inline-flex items-center gap-1.5 rounded-btn bg-accent px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+            >
+              {coachLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {coachLoading ? '生成中…' : '生成周度体检报告'}
+            </button>
+          </div>
+        </div>
+
+        {coachError && (
+          <div className="rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+            {coachError}
+          </div>
+        )}
+
+        {!coachReport && !coachLoading && !coachError && (
+          <div className="text-xs text-muted">
+            一键汇总本周期已平仓战绩、错题标签真实金额漏损、下周持仓事件雷区与策略守护状态；未配置 AI Key 时自动输出纯统计结构化体检周报。
+          </div>
+        )}
+
+        {coachReport && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span
+                className={cn(
+                  'rounded-full border px-2 py-0.5 font-medium',
+                  coachReport.ai_enhanced
+                    ? 'border-accent/40 bg-accent/10 text-accent'
+                    : 'border-border bg-elevated text-secondary',
+                )}
+              >
+                {coachReport.ai_enhanced ? 'AI 教练增强' : '纯统计结构化周报'}
+              </span>
+              {coachReport.ai_note && <span className="text-muted">{coachReport.ai_note}</span>}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+              <div className="rounded-btn border border-border bg-elevated/40 px-3 py-2">
+                <div className="text-[11px] text-secondary">本周期平仓净盈亏</div>
+                <div className={cn('mt-0.5 font-mono text-sm font-bold', coachReport.closed_trades_summary.total_pnl >= 0 ? 'text-bull' : 'text-bear')}>
+                  {coachReport.closed_trades_summary.total_pnl >= 0 ? '+' : ''}¥{coachReport.closed_trades_summary.total_pnl.toLocaleString()}
+                </div>
+                <div className="text-[10px] text-muted">
+                  {coachReport.closed_trades_summary.count} 笔 · 胜率 {coachReport.closed_trades_summary.win_rate_pct != null ? `${coachReport.closed_trades_summary.win_rate_pct}%` : '—'}
+                  {coachReport.closed_trades_summary.avg_r_multiple != null ? ` · ${coachReport.closed_trades_summary.avg_r_multiple}R` : ''}
+                </div>
+              </div>
+              <div className="rounded-btn border border-border bg-elevated/40 px-3 py-2">
+                <div className="text-[11px] text-secondary">头号错题漏损</div>
+                <div className="mt-0.5 truncate font-mono text-sm font-bold text-bear">
+                  {coachReport.top_costly_mistakes[0]
+                    ? `¥${coachReport.top_costly_mistakes[0].total_pnl.toLocaleString()}`
+                    : '—'}
+                </div>
+                <div className="truncate text-[10px] text-muted">
+                  {coachReport.top_costly_mistakes[0]?.tag ?? '暂无负向标签'}
+                </div>
+              </div>
+              <div className="rounded-btn border border-border bg-elevated/40 px-3 py-2">
+                <div className="text-[11px] text-secondary">下周持仓事件雷区</div>
+                <div className="mt-0.5 font-mono text-sm font-bold text-warning">
+                  {coachReport.upcoming_events_count} 项
+                </div>
+                <div className="text-[10px] text-muted">覆盖 {coachReport.open_symbols_count} 只在持标的</div>
+              </div>
+              <div className="rounded-btn border border-border bg-elevated/40 px-3 py-2">
+                <div className="text-[11px] text-secondary">策略守护警示</div>
+                <div className={cn('mt-0.5 font-mono text-sm font-bold', coachReport.guardian_summary.watch + coachReport.guardian_summary.retired > 0 ? 'text-warning' : 'text-emerald-600 dark:text-emerald-400')}>
+                  {coachReport.guardian_summary.watch + coachReport.guardian_summary.retired} 个
+                </div>
+                <div className="text-[10px] text-muted">
+                  观察 {coachReport.guardian_summary.watch} · 退役 {coachReport.guardian_summary.retired}
+                </div>
+              </div>
+            </div>
+
+            {coachReport.action_items.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {coachReport.action_items.map((item, idx) => (
+                  <span
+                    key={idx}
+                    title={item.detail}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px]',
+                      item.severity === 'danger'
+                        ? 'border-danger/35 bg-danger/10 text-danger'
+                        : item.severity === 'warning'
+                          ? 'border-warning/35 bg-warning/10 text-warning'
+                          : 'border-border bg-elevated text-secondary',
+                    )}
+                  >
+                    {item.title}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="rounded-btn border border-border/70 bg-base/40 p-3 text-xs">
+              <MarkdownRenderer content={coachReport.markdown} />
+            </div>
           </div>
         )}
       </div>

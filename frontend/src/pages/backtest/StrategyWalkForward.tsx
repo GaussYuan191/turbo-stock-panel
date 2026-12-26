@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
-import { Play, Square, TrendingDown, GitBranch, CheckCircle2 } from 'lucide-react'
+import { Play, Square, TrendingDown, GitBranch, CheckCircle2, Rocket } from 'lucide-react'
 import { api, type StrategyDetail } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { fmtPct } from '@/lib/format'
@@ -90,6 +91,26 @@ export function StrategyWalkForward() {
   const [testDays, setTestDays] = useState('63')
   const [stepDays, setStepDays] = useState('63')
   const [applying, setApplying] = useState(false)
+  const [promoting, setPromoting] = useState(false)
+  const [promotedNote, setPromotedNote] = useState<string | null>(null)
+  const qc = useQueryClient()
+
+  const onPromote = async () => {
+    if (!sweep.selected || promoting) return
+    setPromoting(true)
+    setPromotedNote(null)
+    try {
+      const res = await api.guardianPromote(sweep.selected.id, { objective, source: 'wfo' })
+      qc.invalidateQueries({ queryKey: QK.paperAccounts })
+      qc.invalidateQueries({ queryKey: QK.guardianOverview })
+      setPromotedNote(res.note)
+      toast(res.note || '已晋级至模拟盘并加入守护', 'success')
+    } catch (e) {
+      toast(`晋级失败 · ${String((e as Error)?.message || e)}`, 'error')
+    } finally {
+      setPromoting(false)
+    }
+  }
 
   // 折预览: 运行前实时显示折数/窗口切分 (不回测)
   const foldPreview = useQuery({
@@ -305,13 +326,33 @@ export function StrategyWalkForward() {
                     {' '}{Object.entries(result.folds[result.folds.length - 1].best_params!).map(([k, v]) => `${k}=${String(v)}`).join(', ')}
                   </div>
                 </div>
-                <button
-                  onClick={() => onApplyLatestFold()}
-                  disabled={applying}
-                  className="shrink-0 inline-flex items-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> {applying ? '应用中…' : '应用到策略'}
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    onClick={() => onApplyLatestFold()}
+                    disabled={applying}
+                    className="inline-flex items-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> {applying ? '应用中…' : '应用到策略'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPromote()}
+                    disabled={promoting}
+                    title="自动创建虚拟资金模拟盘观察账户并绑定自动跟单，同时加入策略守护定期检测是否失效退化"
+                    className="inline-flex items-center gap-1.5 rounded-btn border border-accent/40 bg-surface px-3 py-1.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-40"
+                  >
+                    <Rocket className="h-3.5 w-3.5" /> {promoting ? '处理中…' : '转入模拟盘跟踪 + 开启衰减守护'}
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="text-[10px] text-muted">
+              提示：「转入模拟盘跟踪 + 开启衰减守护」会自动用虚拟资金建观察账户实盘跟单检验，并定期检测策略是否退化失效（退化时全站亮灯提醒）。
+            </div>
+            {promotedNote && (
+              <div className="flex flex-wrap items-center gap-2 rounded-card border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-400">
+                <span>{promotedNote}</span>
+                <Link to="/paper" className="underline hover:opacity-80">前往模拟盘 →</Link>
               </div>
             )}
 

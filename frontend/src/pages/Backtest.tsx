@@ -1,21 +1,27 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, BookmarkCheck, FlaskConical, Info, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, BookmarkCheck, FlaskConical, Info, Layers, ShieldCheck } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 import { RobustnessValidation } from './backtest/RobustnessValidation'
 import { StrategyBacktest } from './backtest/StrategyBacktest'
+import { PortfolioBacktest } from './backtest/PortfolioBacktest'
 import { useQuery } from '@tanstack/react-query'
 import { api, type ResearchCandidate } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 
-type Tab = 'strategy' | 'robustness'
+type Tab = 'strategy' | 'portfolio' | 'robustness'
 
 const MODES: Record<Tab, { title: string; subtitle: string; icon: typeof FlaskConical }> = {
   strategy: {
     title: '策略',
     subtitle: '现有策略评估与候选沉淀',
     icon: FlaskConical,
+  },
+  portfolio: {
+    title: '策略组合',
+    subtitle: '多策略资金池合并回测与相关性矩阵',
+    icon: Layers,
   },
   robustness: {
     title: '验证',
@@ -167,6 +173,7 @@ export function Backtest() {
             onLoadConsumed={() => setPendingLoad(null)}
           />
         )}
+        {activeTab === 'portfolio' && <PortfolioBacktest />}
         {activeTab === 'robustness' && <RobustnessValidation />}
       </section>
 

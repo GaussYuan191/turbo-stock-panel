@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { DailyResultStaleNotice } from '@/components/data/DailyDataHealthNotice'
-import { Play, Square, Trophy, Mountain, GitBranch, CheckCircle2 } from 'lucide-react'
+import { Play, Square, Trophy, Mountain, GitBranch, CheckCircle2, Rocket } from 'lucide-react'
 import { api, type StrategyDetail } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { fmtPct } from '@/lib/format'
@@ -76,6 +77,26 @@ export function StrategyOptimizer() {
   const [kSegments, setKSegments] = useState(4)
   const [minTrades, setMinTrades] = useState(30)
   const [applying, setApplying] = useState(false)
+  const [promoting, setPromoting] = useState(false)
+  const [promotedNote, setPromotedNote] = useState<string | null>(null)
+  const qc = useQueryClient()
+
+  const onPromote = async () => {
+    if (!sweep.selected || promoting) return
+    setPromoting(true)
+    setPromotedNote(null)
+    try {
+      const res = await api.guardianPromote(sweep.selected.id, { objective, source: 'optimizer' })
+      qc.invalidateQueries({ queryKey: QK.paperAccounts })
+      qc.invalidateQueries({ queryKey: QK.guardianOverview })
+      setPromotedNote(res.note)
+      toast(res.note || '已晋级至模拟盘并加入守护', 'success')
+    } catch (e) {
+      toast(`晋级失败 · ${String((e as Error)?.message || e)}`, 'error')
+    } finally {
+      setPromoting(false)
+    }
+  }
 
   // 刷新/切页后: 恢复未完成的稳健优化任务
   useEffect(() => {
@@ -272,13 +293,33 @@ export function StrategyOptimizer() {
                     {bestRow.degradation != null && ` · 乐观偏差 ${num(bestRow.degradation)}${bestRow.degradation_pct != null ? ` (${fmtPct(bestRow.degradation_pct)})` : ''}`}
                   </div>
                 )}
-                <button
-                  onClick={() => onApply(result.best_params!, '来源: 稳健优化冠军 (含退化/高原判据)')}
-                  disabled={applying}
-                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> {applying ? '应用中…' : '应用参数到策略'}
-                </button>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => onApply(result.best_params!, '来源: 稳健优化冠军 (含退化/高原判据)')}
+                    disabled={applying}
+                    className="inline-flex items-center gap-1.5 rounded-btn bg-accent px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90 disabled:opacity-40"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> {applying ? '应用中…' : '应用参数到策略'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPromote()}
+                    disabled={promoting}
+                    title="自动创建虚拟资金模拟盘观察账户并绑定自动跟单，同时加入策略守护定期检测是否失效退化"
+                    className="inline-flex items-center gap-1.5 rounded-btn border border-accent/40 bg-surface px-3 py-1.5 text-[11px] font-medium text-accent hover:bg-accent/10 disabled:opacity-40"
+                  >
+                    <Rocket className="h-3.5 w-3.5" /> {promoting ? '处理中…' : '转入模拟盘跟踪 + 开启衰减守护'}
+                  </button>
+                </div>
+                <div className="mt-1.5 text-[10px] text-muted">
+                  自动用虚拟资金建观察账户实盘跟单检验，并每周自动检测策略是否退化失效（退化时全站亮灯提醒）
+                </div>
+                {promotedNote && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+                    <span>{promotedNote}</span>
+                    <Link to="/paper" className="underline hover:opacity-80">前往模拟盘 →</Link>
+                  </div>
+                )}
               </div>
             )}
 

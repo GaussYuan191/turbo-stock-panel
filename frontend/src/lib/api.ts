@@ -1306,8 +1306,228 @@ export interface CockpitSnapshot {
     strategy_id: string
     name: string
     status: string
+    status_reason?: string | null
     degradation_pct?: number | null
+    suggested_action?: string | null
   }>
+}
+
+export type PortfolioAllocationMode = 'equal' | 'fixed' | 'risk_parity'
+
+export interface PortfolioBacktestRequest {
+  strategy_ids: string[]
+  start?: string | null
+  end?: string | null
+  allocation_mode?: PortfolioAllocationMode
+  weights?: Record<string, number>
+  initial_capital?: number
+  max_positions?: number
+  matching?: 'close_t' | 'open_t+1'
+  fees_pct?: number
+  slippage_bps?: number
+  asset_type?: string
+  price_basis?: 'qfq' | 'hfq'
+}
+
+export interface PortfolioMemberStats {
+  total_return: number | null
+  annual_return: number | null
+  max_drawdown: number | null
+  volatility: number | null
+  sharpe: number | null
+  calmar: number | null
+}
+
+export interface PortfolioStockSummary {
+  symbol: string
+  name: string
+  strategies: Array<{ strategy_id: string; strategy_name: string }>
+  strategy_count: number
+  trade_count: number
+  win_count: number
+  loss_count: number
+  win_rate: number | null
+  weighted_pnl_amount: number | null
+  avg_pnl_pct: number | null
+  best_pnl_pct: number | null
+  worst_pnl_pct: number | null
+  avg_duration: number | null
+  first_entry_date: string
+  last_exit_date: string
+  holding: boolean
+}
+
+export interface PortfolioTradeItem {
+  strategy_id: string
+  strategy_name: string
+  weight: number
+  symbol: string
+  name: string
+  entry_date: string
+  exit_date: string
+  entry_price: number | null
+  exit_price: number | null
+  pnl_pct: number | null
+  pnl_amount: number | null
+  weighted_pnl_amount: number | null
+  duration: number | null
+  exit_reason: string
+  holding: boolean
+}
+
+export interface PortfolioBacktestResult {
+  run_id: string
+  allocation_mode: PortfolioAllocationMode
+  initial_capital: number
+  start: string
+  end: string
+  trading_days: number
+  elapsed_ms: number
+  portfolio_curve: Array<{ date: string; value: number; drawdown: number; exposure: number }>
+  member_curves: Record<string, Array<{ date: string; nav: number }>>
+  benchmark_curve?: Array<{ date: string; value?: number; close?: number }>
+  members: Array<{
+    strategy_id: string
+    strategy_name: string
+    weight: number
+    stats: PortfolioMemberStats
+    avg_exposure: number
+    n_trades: number | null
+    win_rate?: number | null
+    profit_loss_ratio?: number | null
+    weighted_contribution?: number | null
+  }>
+  failed_strategies: Array<{ strategy_id: string; strategy_name: string; error: string }>
+  stats: PortfolioMemberStats & {
+    peak_exposure: number | null
+    peak_exposure_date: string | null
+    avg_exposure: number | null
+  }
+  improvement: {
+    avg_single_sharpe: number | null
+    sharpe_improvement: number | null
+    avg_single_calmar: number | null
+    calmar_improvement: number | null
+    avg_single_max_drawdown: number | null
+    worst_single_max_drawdown: number | null
+    drawdown_improvement: number | null
+  }
+  correlation: {
+    labels: string[]
+    strategy_ids: string[]
+    matrix: Array<Array<number | null>>
+    pair_counts: number[][]
+    high_corr_pairs: Array<{
+      a_id: string
+      a_name: string
+      b_id: string
+      b_name: string
+      correlation: number
+      overlap_days: number
+    }>
+  }
+  diversification?: {
+    avg_pairwise_corr: number | null
+    overlap_stocks_count: number
+    total_stocks_count: number
+    level: 'high_overlap' | 'moderate' | 'good' | 'unknown'
+    advice: string
+  }
+  stocks?: PortfolioStockSummary[]
+  trades?: PortfolioTradeItem[]
+  total_stocks_count?: number
+  overlap_stocks_count?: number
+  total_trades_count?: number
+}
+
+export interface GuardianPromoteRequest {
+  objective?: string
+  initial_cash?: number
+  account_name?: string
+  size_mode?: 'pct_equity' | 'fixed_amount'
+  size_value?: number
+  max_positions?: number
+  cooldown_days?: number
+  order_type?: 'next_open' | 'market' | 'close'
+  source?: 'wfo' | 'optimizer' | 'manual'
+}
+
+export interface GuardianPromoteResponse {
+  ok: boolean
+  strategy_id: string
+  strategy_name: string
+  paper_account_id: string | null
+  paper_account_name: string | null
+  paper_rule_id: string | null
+  paper_reused: boolean
+  guardian_enrolled: boolean
+  guardian_already_enrolled: boolean
+  guardian_run_id: string | null
+  note: string
+}
+
+export interface WeeklyCoachReport {
+  period_start: string
+  period_end: string
+  days: number
+  generated_at: string
+  closed_trades_summary: {
+    count: number
+    win_count: number
+    loss_count: number
+    win_rate_pct: number | null
+    total_pnl: number
+    total_fees: number
+    avg_r_multiple: number | null
+    best_trade: { symbol: string; sell_date: string; realized_pnl: number; realized_pnl_pct: number } | null
+    worst_trade: { symbol: string; sell_date: string; realized_pnl: number; realized_pnl_pct: number } | null
+  }
+  discipline_summary: {
+    window_entries: number
+    avg_discipline_score: number | null
+    plan_hit_rate_pct: number | null
+  }
+  top_costly_mistakes: Array<{
+    tag: string
+    is_good: boolean
+    trade_count: number
+    win_count: number
+    loss_count: number
+    total_pnl: number
+    avg_pnl: number
+  }>
+  top_positive_tags: Array<{
+    tag: string
+    is_good: boolean
+    trade_count: number
+    win_count: number
+    loss_count: number
+    total_pnl: number
+    avg_pnl: number
+  }>
+  upcoming_events: Array<{ date: string; symbol?: string; category?: string; title?: string; event_type?: string }>
+  upcoming_events_count: number
+  open_symbols_count: number
+  guardian_summary: {
+    total: number
+    active: number
+    watch: number
+    retired: number
+    warnings: Array<{
+      strategy_id: string
+      name: string
+      status: string
+      status_reason?: string | null
+      degradation_pct?: number | null
+      suggested_action: string
+    }>
+  }
+  action_items: Array<{ severity: 'danger' | 'warning' | 'info'; title: string; detail: string }>
+  deterministic_markdown: string
+  markdown: string
+  ai_enhanced: boolean
+  ai_status: 'enhanced' | 'unconfigured' | 'disabled' | 'fallback'
+  ai_note: string | null
 }
 
 export interface JournalPlanVerdict {
@@ -6455,6 +6675,24 @@ export const api = {
       `/api/backtest/guardian/${encodeURIComponent(strategyId)}/adopt`,
       { method: 'POST', body: JSON.stringify({ objective }) },
     ),
+
+  guardianPromote: (strategyId: string, body: GuardianPromoteRequest = {}) =>
+    request<GuardianPromoteResponse>(
+      `/api/backtest/guardian/${encodeURIComponent(strategyId)}/promote`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  portfolioBacktestRun: (body: PortfolioBacktestRequest) =>
+    request<PortfolioBacktestResult>('/api/backtest/portfolio/run', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  journalWeeklyCoach: (body: { days?: number; use_ai?: boolean } = {}) =>
+    request<WeeklyCoachReport>('/api/journal/weekly-coach', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   guardianDrop: (strategyId: string) =>
     request<{ ok: boolean; strategy_id: string }>(

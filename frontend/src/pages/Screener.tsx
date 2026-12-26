@@ -1031,6 +1031,24 @@ export function Screener() {
 
   // 策略监控: 查询规则, 建立 assetType:strategyId → ruleId 映射 (只看 type=strategy 且 enabled)
   const monitorRules = useQuery({ queryKey: QK.monitorRules, queryFn: api.monitorRulesList })
+  const guardianOverviewQ = useQuery({
+    queryKey: QK.guardianOverview,
+    queryFn: api.guardianOverview,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const guardianStatusMap = useMemo(() => {
+    const m = new Map<string, { status: string; degradation_pct?: number | null }>()
+    for (const item of guardianOverviewQ.data?.items ?? []) {
+      if (item.strategy_id && (item.status === 'watch' || item.status === 'retired')) {
+        m.set(item.strategy_id, {
+          status: item.status,
+          degradation_pct: item.last_check?.degradation_pct ?? null,
+        })
+      }
+    }
+    return m
+  }, [guardianOverviewQ.data])
   const strategyMonitorMap = useMemo(() => {
     const m = new Map<string, string>()
     for (const r of monitorRules.data?.rules ?? []) {
@@ -1123,6 +1141,8 @@ export function Screener() {
         returnPct={vs?.total_return_pct ?? null}
         regimeRank={vs?.regime_rank ?? null}
         validationTitle={validationTitle}
+        guardianStatus={guardianStatusMap.get(s.id)?.status ?? null}
+        guardianDegradationPct={guardianStatusMap.get(s.id)?.degradation_pct ?? null}
       />
     )
   })

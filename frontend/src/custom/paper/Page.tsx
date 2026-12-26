@@ -1164,6 +1164,16 @@ function AutoRulesPanel({ acc }: { acc: string }) {
   const rulesQ = useQuery({ queryKey: QK.paperAutoRules(acc), queryFn: () => api.paperAutoRules(acc) })
   const rules = rulesQ.data?.rules ?? []
   const [creating, setCreating] = useState(false)
+  const guardianQ = useQuery({ queryKey: QK.guardianOverview, queryFn: api.guardianOverview, staleTime: 60_000, retry: false })
+  const guardianWarnMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const it of guardianQ.data?.items ?? []) {
+      if (it.strategy_id && (it.status === 'watch' || it.status === 'retired')) {
+        m.set(it.strategy_id, it.status)
+      }
+    }
+    return m
+  }, [guardianQ.data])
 
   const invalidate = () => qc.invalidateQueries({ queryKey: QK.paperAutoRules(acc) })
 
@@ -1200,6 +1210,19 @@ function AutoRulesPanel({ acc }: { acc: string }) {
               <span className="w-28 shrink-0 truncate font-medium">{r.name}</span>
               <span className="w-20 shrink-0 text-muted">{r.match_kind === 'strategy' ? '跟策略' : '跟规则'}</span>
               <span className="w-32 shrink-0 truncate font-mono text-[11px] text-muted" title={r.match_id}>{r.match_id}</span>
+              {r.match_kind === 'strategy' && guardianWarnMap.has(r.match_id) && (
+                <span
+                  title={`策略守护状态: ${guardianWarnMap.get(r.match_id) === 'retired' ? '已退役（建议停用跟单）' : '观察期（建议降权）'}`}
+                  className={cn(
+                    'shrink-0 rounded border px-1 py-px text-[9px] font-medium',
+                    guardianWarnMap.get(r.match_id) === 'retired'
+                      ? 'border-danger/40 bg-danger/10 text-danger'
+                      : 'border-warning/40 bg-warning/10 text-warning',
+                  )}
+                >
+                  {guardianWarnMap.get(r.match_id) === 'retired' ? '退役·建议停用' : '观察·建议降权'}
+                </span>
+              )}
               <span className={cn('w-8 shrink-0 font-medium', r.side === 'buy' ? 'text-bull' : r.side === 'sell' ? 'text-bear' : 'text-accent')} title={r.side === 'auto' ? '自动: 入场信号买入 · 出场信号全平' : undefined}>{r.side === 'auto' ? '自动' : r.side === 'buy' ? '买' : '卖'}</span>
               <span className="w-24 shrink-0 font-mono text-[11px] text-muted">
                 {r.size_mode === 'fixed_amount' ? fmtMoney(r.size_value, 0) : `${r.size_value}% 权益`}
@@ -1513,6 +1536,16 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
   })
 
   const rows = cmpQ.data?.accounts ?? []
+  const guardianQ = useQuery({ queryKey: QK.guardianOverview, queryFn: api.guardianOverview, staleTime: 60_000, retry: false })
+  const guardianWarnMap = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const it of guardianQ.data?.items ?? []) {
+      if (it.strategy_id && (it.status === 'watch' || it.status === 'retired')) {
+        m.set(it.strategy_id, it.status)
+      }
+    }
+    return m
+  }, [guardianQ.data])
   const executionQ = useQuery({ queryKey: executionListKey, queryFn: executionApi.list, enabled: rows.length > 0, refetchInterval: 60_000, retry: false })
   const executionByAccount = new Map(executionQ.data?.bindings.map(b => [b.account, b]))
   // 收益口径固定排序: 统计卡「收益最高」与净值叠加「收益前 8 名」不受表头排序影响
@@ -1700,15 +1733,27 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                                   {executionByAccount.get(r.account)!.name} · {executionByAccount.get(r.account)!.enabled ? '参数跟单' : '已暂停'}
                                 </span>}
                                 {r.status === 'frozen' && <span className="rounded-full bg-warning/15 px-1.5 py-px text-[9px] leading-4 text-warning">冻结</span>}
-                                {(r.auto_rules ?? []).slice(0, 2).map((ar, j) => (
-                                  <span
-                                    key={`${ar.match_id}-${j}`}
-                                    className={cn('max-w-32 truncate rounded-full px-1.5 py-px text-[9px] leading-4', ar.enabled ? 'bg-accent/10 text-accent' : 'bg-elevated text-muted')}
-                                    title={`${ar.name} · ${ar.match_kind === 'strategy' ? '跟策略' : '跟规则'} ${ar.match_id}${ar.side === 'sell' ? ' · 卖出方向' : ''}`}
-                                  >
-                                    {ar.name}{ar.side === 'sell' ? '·卖' : ''}
-                                  </span>
-                                ))}
+                                {(r.auto_rules ?? []).slice(0, 2).map((ar, j) => {
+                                  const gStat = ar.match_kind === 'strategy' ? guardianWarnMap.get(ar.match_id) : undefined
+                                  return (
+                                    <span
+                                      key={`${ar.match_id}-${j}`}
+                                      className={cn(
+                                        'max-w-36 truncate rounded-full px-1.5 py-px text-[9px] leading-4',
+                                        gStat === 'retired'
+                                          ? 'bg-danger/15 text-danger'
+                                          : gStat === 'watch'
+                                            ? 'bg-warning/15 text-warning'
+                                            : ar.enabled
+                                              ? 'bg-accent/10 text-accent'
+                                              : 'bg-elevated text-muted',
+                                      )}
+                                      title={`${ar.name} · ${ar.match_kind === 'strategy' ? '跟策略' : '跟规则'} ${ar.match_id}${ar.side === 'sell' ? ' · 卖出方向' : ''}${gStat ? ` · 守护${gStat === 'retired' ? '退役·建议停用' : '观察·建议降权'}` : ''}`}
+                                    >
+                                      {ar.name}{ar.side === 'sell' ? '·卖' : ''}{gStat ? (gStat === 'retired' ? '·退' : '·察') : ''}
+                                    </span>
+                                  )
+                                })}
                                 {(r.auto_rules?.length ?? 0) > 2 && (
                                   <span className="shrink-0 text-[9px] text-muted" title={r.auto_rules!.slice(2).map(a => a.name).join(' / ')}>+{r.auto_rules!.length - 2}</span>
                                 )}

@@ -116,6 +116,10 @@ interface StrategyCardProps {
   regimeRank?: number | null
   /** 验证详情悬浮提示 */
   validationTitle?: string
+  /** 策略守护健康状态 (watch / retired) */
+  guardianStatus?: string | null
+  /** 策略守护最近退化比例 (小数) */
+  guardianDegradationPct?: number | null
 }
 
 export function StrategyCard({
@@ -123,7 +127,16 @@ export function StrategyCard({
   loading, cardSize,
   onRun, disabled, onSettings, monitored, onToggleMonitor, timeframeBadge, dataTime, computing, awaitRun,
   regimeLabel, returnPct, regimeRank, validationTitle,
+  guardianStatus, guardianDegradationPct,
 }: StrategyCardProps) {
+  const isGuardianWarn = guardianStatus === 'watch' || guardianStatus === 'retired'
+  const guardianLabel = guardianStatus === 'retired' ? '退役·停用' : '观察·降权'
+  const guardianTitle = isGuardianWarn
+    ? `策略守护状态: ${guardianStatus === 'retired' ? '已退役（建议停用）' : '观察期（建议降权）'}${typeof guardianDegradationPct === 'number' ? ` · 退化 ${(guardianDegradationPct * 100).toFixed(1)}%` : ''}`
+    : undefined
+  const guardianBadgeCls = guardianStatus === 'retired'
+    ? 'border-danger/40 bg-danger/10 text-danger'
+    : 'border-warning/40 bg-warning/10 text-warning'
   const cs = CARD_STYLES[cardSize]
   const activeCls = active
     ? 'border-accent/50 bg-accent/10 shadow-[0_0_10px_rgba(59,130,246,0.1)]'
@@ -157,6 +170,9 @@ export function StrategyCard({
               <span className={`text-[9px] px-1 py-px rounded border font-medium leading-tight shrink-0 ${badgeCls}`}>{srcLabel}</span>
               {timeframeBadge && (
                 <span className="text-[9px] px-1 py-px rounded border font-medium leading-tight shrink-0 border-sky-500/30 bg-sky-500/10 text-sky-400">{timeframeBadge}</span>
+              )}
+              {isGuardianWarn && (
+                <span title={guardianTitle} className={`text-[9px] px-1 py-px rounded border font-medium leading-tight shrink-0 ${guardianBadgeCls}`}>{guardianLabel}</span>
               )}
               <span className="text-xs font-medium truncate flex-1 min-w-0 text-foreground">{name}</span>
             </div>
@@ -215,6 +231,9 @@ export function StrategyCard({
               {timeframeBadge && (
                 <span className="text-[9px] px-1 py-px rounded border font-medium leading-tight shrink-0 border-sky-500/30 bg-sky-500/10 text-sky-400">{timeframeBadge}</span>
               )}
+              {isGuardianWarn && (
+                <span title={guardianTitle} className={`text-[9px] px-1 py-px rounded border font-medium leading-tight shrink-0 ${guardianBadgeCls}`}>{guardianLabel}</span>
+              )}
               <span className="text-xs font-medium truncate flex-1 min-w-0 text-foreground">{name}</span>
               {count != null && !loading && (
                 <span className={`text-xs font-mono font-bold tabular-nums shrink-0 ${countCls}`}>{count}</span>
@@ -261,6 +280,9 @@ export function StrategyCard({
           <button onClick={onRun} disabled={disabled}
             className="flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-wait flex-1 min-w-0 text-left">
             <span className="text-[8px] px-0.5 rounded bg-secondary/10 text-muted border border-border font-medium leading-tight shrink-0">{srcLabel}</span>
+            {isGuardianWarn && (
+              <span title={guardianTitle} className={`text-[8px] px-0.5 rounded border font-medium leading-tight shrink-0 ${guardianBadgeCls}`}>{guardianStatus === 'retired' ? '退' : '察'}</span>
+            )}
             <span className="text-[10px] font-medium truncate flex-1 min-w-0 text-foreground">{name}</span>
             {hasReturn && (
               <span className={`text-[9px] font-mono font-medium tabular-nums shrink-0 ${returnCls}`}>
