@@ -1316,7 +1316,7 @@ class StrategyBacktestService:
         try:
             sim_range = self._date_range_mask(panel, first.start, sim_end)
             sim_columns = [
-                column for column in feature_plan.matrix_columns | {LEGACY_PRICE_SCALE}
+                column for column in feature_plan.matrix_columns | {LEGACY_PRICE_SCALE, "limit_up_price", "limit_down_price", "raw_open"}
                 if column in panel.columns
             ]
             sim_panel = panel.filter(sim_range).select(sorted(sim_columns))
@@ -2190,7 +2190,7 @@ class StrategyBacktestService:
             if dynamic:
                 panel = replay.execution_panel(panel, LEGACY_PRICE_SCALE)
             sim_columns = [
-                column for column in feature_plan.matrix_columns | {LEGACY_PRICE_SCALE}
+                column for column in feature_plan.matrix_columns | {LEGACY_PRICE_SCALE, "limit_up_price", "limit_down_price", "raw_open"}
                 if column in panel.columns
             ]
             sim_panel = panel.filter(sim_range).select(sorted(sim_columns))
@@ -2322,6 +2322,17 @@ class StrategyBacktestService:
         result.stats["shared_market_data"] = prepared is not None
         result.stats["matrix_data_cache_hit"] = matrix_data_cache_hit
         result.stats["matrix_data_cache_status"] = matrix_data_cache_status
+        raw_state = getattr(market_matrix, "open_buy_state", None)
+        open_quoted = raw_state is not None
+        open_evidence = {
+            "open_limit_source": "dated_raw_open_and_exchange_limit" if open_quoted else "legacy_daily_one_price_only",
+            "open_limit_buy_known_rows": int((raw_state >= 0).sum()) if open_quoted else 0,
+            "open_limit_sell_known_rows": int((market_matrix.open_sell_state >= 0).sum()) if open_quoted else 0,
+            "open_limit_total_rows": int(market_matrix.close.size),
+        }
+        result.stats.update(open_evidence)
+        if evidence is not None:
+            evidence.runtime.update(open_evidence)
         result.stats["matrix_data_cache_timing_ms"] = dict(matrix_data_cache_timing_ms)
         if prepared is not None:
             result.stats["shared_market_data_bytes"] = prepared.market_data.nbytes

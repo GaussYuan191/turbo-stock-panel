@@ -22,6 +22,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import polars as pl
+from tivelo_backtest.research.auction import OPEN_LIMIT_FIELDS, OPEN_QUOTE_FIELDS, auction_states
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
@@ -65,7 +66,7 @@ except ImportError:
 
 _MATRIX_CACHE_VERSION = 1
 # Price-limit rules are baked into the mmap fields and lock arrays.
-_DIRECT_MATRIX_LOADER_VERSION = 8
+_DIRECT_MATRIX_LOADER_VERSION = 9
 _MATRIX_AXIS_INDEX_VERSION = 1
 _ARROW_BATCH_SIZE = 131_072
 _SCORE_ASSET_CHUNK_SIZE = 256
@@ -592,9 +593,14 @@ def build_market_data_matrix(
         "signal_limit_down",
     }
     wanted_fields = set(field_columns or ()) - core_columns
+    if OPEN_LIMIT_FIELDS.intersection(panel.columns):
+        wanted_fields.update(OPEN_QUOTE_FIELDS.intersection(panel.columns))
     fields: dict[str, np.ndarray] = {}
     for column in sorted(wanted_fields):
         if column == "price_limit_pct":
+            continue
+        if column in OPEN_QUOTE_FIELDS and column in panel.columns and not panel[column].dtype.is_numeric():
+            fields[column] = np.full(shape, np.nan, dtype=np.float32)
             continue
         if column in panel.columns and panel[column].dtype.is_numeric():
             fields[column] = float_matrix(column)
@@ -682,6 +688,7 @@ def load_market_data_matrix_from_daily_panel(
     """Build with the same daily scanner, field projection and limit masks as Parquet."""
     dataset = pads.dataset(panel.to_arrow())
     _validate_matrix_dataset_schema(dataset)
+    field_columns = frozenset(field_columns) | _physical_auction_fields(dataset)
     return _build_market_data_matrix_from_dataset(
         dataset, start, end, _normalize_matrix_cache_fields(field_columns), None, instruments,
         batch_size=_ARROW_BATCH_SIZE, cache_status="none", cancel_event=cancel_event,
@@ -752,6 +759,10 @@ def load_market_data_matrix_from_parquet(
         partitioning=partitioning,
     )
     _validate_matrix_dataset_schema(dataset)
+    # Cache hits must preserve the physical inputs even if a signal requests no price fields.
+    physical = _physical_auction_fields(dataset)
+    requested_fields |= physical
+    build_fields |= physical
 
     if cache_root is None:
         return _build_market_data_matrix_from_dataset(
@@ -860,6 +871,11 @@ def load_market_data_matrix_from_parquet(
     )
 
 
+def _physical_auction_fields(dataset: pads.Dataset) -> frozenset[str]:
+    declared = set(dataset.schema.names)
+    return OPEN_QUOTE_FIELDS & declared if OPEN_LIMIT_FIELDS.intersection(declared) else frozenset()
+
+
 def _validate_matrix_dataset_schema(dataset: pads.Dataset) -> None:
     available = set(dataset.schema.names)
     required = {"symbol", "date", "open", "high", "low", "close", "volume"}
@@ -920,6 +936,9 @@ def _resolve_matrix_storage_fields(
     )
     instrument_columns = set(instruments.columns) if instruments is not None else set()
     matrix_fields = set(parquet_fields)
+    if OPEN_LIMIT_FIELDS.intersection(available):
+        # Arrow null-typed price columns still mean "declared, unknown".
+        matrix_fields.update(OPEN_QUOTE_FIELDS & available & wanted_fields)
     vector_fields = {
         name
         for name in ("total_shares", "float_shares")
@@ -2462,7 +2481,10 @@ def build_market_matrix_from_signals(
         exit_signal_code,
     )
 
+    buy_auction, sell_auction = auction_states(market.fields, market.open.shape)
     return MarketMatrix(
+        open_buy_state=buy_auction,
+        open_sell_state=sell_auction,
         timestamps=market.timestamps,
         timestamp_labels=market.timestamp_labels,
         session_ids=market.session_ids,

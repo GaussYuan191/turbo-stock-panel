@@ -286,6 +286,8 @@ def _slice_market_matrix_time(mm: MarketMatrix, t0: int, t1: int) -> MarketMatri
         exit_signal_ids=mm.exit_signal_ids,
         entry_price=_slice_optional_2d_time(mm.entry_price, t0, t1),
         price_scale=_slice_optional_2d_time(mm.price_scale, t0, t1),
+        open_sell_state=_slice_optional_2d_time(mm.open_sell_state, t0, t1),
+        open_buy_state=_slice_optional_2d_time(mm.open_buy_state, t0, t1),
     )
 
 
@@ -319,6 +321,8 @@ def _slice_market_matrix_symbols(mm: MarketMatrix, cols: np.ndarray) -> MarketMa
         exit_signal_ids=mm.exit_signal_ids,
         entry_price=_slice_optional_2d_cols(mm.entry_price, cols),
         price_scale=_slice_optional_2d_cols(mm.price_scale, cols),
+        open_sell_state=_slice_optional_2d_cols(mm.open_sell_state, cols),
+        open_buy_state=_slice_optional_2d_cols(mm.open_buy_state, cols),
     )
 
 
@@ -916,7 +920,10 @@ def _run_placebo_slice(
             "sharpe_histogram": [],
         }
     eligible_per_day = [
-        np.flatnonzero(np.asarray(mm.tradable[t], dtype=bool) & ~np.asarray(mm.limit_up_locked[t], dtype=bool))
+        np.flatnonzero(np.asarray(mm.tradable[t], dtype=bool) & (
+            ~np.asarray(mm.limit_up_locked[t], dtype=bool) if matcher_cfg.entry_fill == "close_t"
+            else (mm.open_buy_state[t] == 0 if mm.open_buy_state is not None else True)
+        ))
         for t in range(t_len)
     ]
     pl_returns: list[float] = []
