@@ -26,6 +26,10 @@ class Fold:
     train_end: date
     test_start: date
     test_end: date
+    purge_start: date | None = None
+    purge_end: date | None = None
+    embargo_start: date | None = None
+    embargo_end: date | None = None
 
 
 def generate_folds(
@@ -34,32 +38,68 @@ def generate_folds(
     train_days: int,
     test_days: int,
     step_days: int,
+    *,
+    purge_bars: int = 0,
+    embargo_bars: int = 0,
 ) -> list[Fold]:
-    """滚动窗口 fold 切分: 训练窗口固定长度, 测试窗口紧接其后, 按 step 前移。
+    """滚动窗口 fold 切分: 训练窗口固定长度, 可选清洗间隔(purge)与禁运期(embargo), 按 step 前移。
 
     测试区间超出 end 即停止。数据区间放不下一折则抛错。
     """
     if train_days <= 0 or test_days <= 0 or step_days <= 0:
         raise ValueError("train_days / test_days / step_days 必须为正")
+    if purge_bars < 0 or embargo_bars < 0:
+        raise ValueError("purge_bars / embargo_bars 不能为负")
 
     folds: list[Fold] = []
     i = 0
     train_start = start
+    prev_embargo_end: date | None = None
     while True:
         train_end = train_start + timedelta(days=train_days)
-        # 测试区间从训练末日的次日开始: 回测区间是闭区间, 若 test_start==train_end 则
-        # 该日 K 线同时进训练优化与 OOS 首日, 构成前视泄漏。后移一天隔断。
-        test_start = train_end + timedelta(days=1)
+        if purge_bars > 0:
+            purge_start: date | None = train_end + timedelta(days=1)
+            purge_end: date | None = train_end + timedelta(days=purge_bars)
+            test_start = purge_end + timedelta(days=1)
+        else:
+            purge_start = None
+            purge_end = None
+            # 测试区间从训练末日的次日开始: 回测区间是闭区间, 若 test_start==train_end 则
+            # 该日 K 线同时进训练优化与 OOS 首日, 构成前视泄漏。后移一天隔断。
+            test_start = train_end + timedelta(days=1)
+        if embargo_bars > 0 and prev_embargo_end is not None and test_start <= prev_embargo_end:
+            shift = (prev_embargo_end - test_start).days + 1
+            train_start = train_start + timedelta(days=shift)
+            continue
         test_end = test_start + timedelta(days=test_days)
         if test_end > end:
             break
-        folds.append(Fold(i, train_start, train_end, test_start, test_end))
+        if embargo_bars > 0:
+            embargo_start: date | None = test_end + timedelta(days=1)
+            embargo_end: date | None = test_end + timedelta(days=embargo_bars)
+        else:
+            embargo_start = None
+            embargo_end = None
+        folds.append(
+            Fold(
+                i,
+                train_start,
+                train_end,
+                test_start,
+                test_end,
+                purge_start=purge_start,
+                purge_end=purge_end,
+                embargo_start=embargo_start,
+                embargo_end=embargo_end,
+            )
+        )
         i += 1
+        prev_embargo_end = embargo_end
         train_start = train_start + timedelta(days=step_days)
 
     if not folds:
         raise ValueError(
-            f"数据区间不足以切出至少一折 (需 train+test={train_days + test_days}天, "
+            f"数据区间不足以切出至少一折 (需 train+purge+test={train_days + purge_bars + test_days}天, "
             f"实有 {(end - start).days}天)"
         )
     return folds
@@ -134,6 +174,8 @@ class WalkForwardConfig:
     train_days: int = 252
     test_days: int = 63
     step_days: int = 63
+    purge_bars: int = 0
+    embargo_bars: int = 0
     direction: str | None = None
     min_trades_oos: int = 10            # 每折 OOS 段最小交易数 (<=0 关闭)
     max_workers: int = 4
@@ -203,7 +245,15 @@ class WalkForwardService:
 
         t0 = time.perf_counter()
         direction = cfg.direction or default_direction(cfg.objective)
-        folds = generate_folds(cfg.start, cfg.end, cfg.train_days, cfg.test_days, cfg.step_days)
+        folds = generate_folds(
+            cfg.start,
+            cfg.end,
+            cfg.train_days,
+            cfg.test_days,
+            cfg.step_days,
+            purge_bars=cfg.purge_bars,
+            embargo_bars=cfg.embargo_bars,
+        )
         n_total = len(folds)
 
         shared_prepared = self._prepare_shared_matrix(cfg, folds)
@@ -240,8 +290,12 @@ class WalkForwardService:
                 "index": f.index,
                 "train_start": str(f.train_start),
                 "train_end": str(f.train_end),
+                "purge_start": str(f.purge_start) if f.purge_start else None,
+                "purge_end": str(f.purge_end) if f.purge_end else None,
                 "test_start": str(f.test_start),
                 "test_end": str(f.test_end),
+                "embargo_start": str(f.embargo_start) if f.embargo_start else None,
+                "embargo_end": str(f.embargo_end) if f.embargo_end else None,
             }
             missing_window = None
             if shared_market_data is not None:
@@ -361,6 +415,28 @@ class WalkForwardService:
 
         summary = aggregate_oos(valid_records, cfg.objective, direction)
 
+        # DSR 多重检验校正: 汇总 OOS 折夏普并按计划折数惩罚
+        from app.backtest.research_ledger import compute_dsr_report
+
+        fold_sharpes = [
+            float(f["oos_stats"]["sharpe"])
+            for f in valid_records
+            if isinstance((f.get("oos_stats") or {}).get("sharpe"), (int, float))
+            and not isinstance(f["oos_stats"]["sharpe"], bool)
+            and f["oos_stats"]["sharpe"] == f["oos_stats"]["sharpe"]
+        ]
+        mean_oos_sharpe = (sum(fold_sharpes) / len(fold_sharpes)) if fold_sharpes else None
+        oos_obs = sum(
+            int((f.get("oos_stats") or {}).get("trading_days") or 63)
+            for f in valid_records
+        )
+        dsr = compute_dsr_report(
+            sharpe=mean_oos_sharpe,
+            n_obs=max(5, oos_obs) if valid_records else None,
+            n_trials=max(1, n_total),
+            trial_sharpes=fold_sharpes,
+        )
+
         shared_matrix_bytes = (
             shared_prepared.market_data.nbytes if shared_prepared is not None else 0
         )
@@ -391,12 +467,15 @@ class WalkForwardService:
         return {
             "objective": cfg.objective,
             "direction": direction,
+            "purge_bars": int(cfg.purge_bars),
+            "embargo_bars": int(cfg.embargo_bars),
             "n_folds": len(valid_records),
             "n_skipped": len(skipped),
             "n_planned_folds": n_total,
             "folds": valid_records,
             "skipped": skipped,
             "summary": summary,
+            "dsr": dsr,
             "cache_telemetry": cache_telemetry,
             "shared_market_data": shared_prepared is not None,
             "shared_market_data_bytes": shared_matrix_bytes,

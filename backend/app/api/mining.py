@@ -63,6 +63,8 @@ class MiningStartRequest(BaseModel):
     max_combination_factors: int = Field(4, ge=1, le=MAX_COMBINATION_SIZE)
     beam_width: int = Field(12, ge=1, le=MAX_BEAM_WIDTH)
     max_finalists: int = Field(MAX_FINALISTS, ge=1, le=MAX_FINALISTS)
+    allow_holdout: bool = False
+    unlock_reason: str = ""
     force: bool = False
 
     @field_validator("start", "end", mode="before")
@@ -132,6 +134,8 @@ class MiningAutoStartRequest(BaseModel):
     stamp_tax_pct: float = Field(0.0005, ge=0.0, le=0.05, allow_inf_nan=False)
     slippage_bps: float = Field(5.0, ge=0.0, le=1000.0, allow_inf_nan=False)
     correlation_threshold: float = Field(0.75, gt=0.0, le=1.0, allow_inf_nan=False)
+    allow_holdout: bool = False
+    unlock_reason: str = ""
     force: bool = False
 
     @field_validator("start", "end", mode="before")
@@ -257,20 +261,46 @@ def list_runs(
 @router.post("/runs")
 def start_run(payload: MiningStartRequest, request: Request) -> dict[str, Any]:
     _require_mining_lock(request)
+    from app.backtest.holdout_vault import clamp_end_for_holdout
+    from app.market_time import cn_today
+
     manager = _manager(request)
-    worker_request = payload.model_dump(mode="json", exclude={"force"})
+    data_dir = request.app.state.repo.store.data_dir
+    worker_request = payload.model_dump(
+        mode="json",
+        exclude={"force", "allow_holdout", "unlock_reason"},
+    )
     try:
+        all_dates = enriched_partition_dates(data_dir, payload.asset_type)
+        req_end = payload.end or (all_dates[-1] if all_dates else cn_today())
+        holdout_info = clamp_end_for_holdout(
+            data_dir,
+            req_end,
+            source="mining",
+            strategy_id=",".join(payload.strategy_ids) or "factor_mining",
+            reference_date=all_dates[-1] if all_dates else cn_today(),
+            allow_holdout=bool(payload.allow_holdout),
+            unlock_reason=payload.unlock_reason,
+        )
+        effective_end = holdout_info["effective_end"]
+        if payload.start is not None and payload.start >= effective_end:
+            raise ValueError(
+                f"Holdout Vault 截断后区间无效 ({payload.start} >= {effective_end})，"
+                "请调整起始日或显式解锁盲测仓"
+            )
+        if holdout_info["clamped"]:
+            worker_request["end"] = effective_end.isoformat()
         _validate_selected_strategies(
             request.app.state.strategy_engine,
             payload.strategy_ids,
             payload.asset_type,
         )
         require_mining_availability(
-            request.app.state.repo.store.data_dir,
+            data_dir,
             asset_type=payload.asset_type,
             budget_profile=payload.budget_profile,
             start=payload.start,
-            end=payload.end,
+            end=effective_end if holdout_info["clamped"] else payload.end,
         )
         fingerprint = build_data_fingerprint(
             request.app.state.repo,
@@ -298,6 +328,11 @@ def start_run(payload: MiningStartRequest, request: Request) -> dict[str, Any]:
         )
         projected = _project_run(manager.store, manifest)
         projected["reused"] = existing is not None
+        projected["holdout_vault"] = {
+            **holdout_info,
+            "effective_end": effective_end.isoformat(),
+            "requested_end": holdout_info["requested_end"].isoformat(),
+        }
         return projected
     except (MiningRunValidationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -342,13 +377,34 @@ def start_auto_run(payload: MiningAutoStartRequest, request: Request) -> dict[st
 
     manager = _manager(request)
     data_dir = request.app.state.repo.store.data_dir
+    from app.backtest.holdout_vault import clamp_end_for_holdout
+    from app.market_time import cn_today
+
     try:
+        all_dates = enriched_partition_dates(data_dir, payload.asset_type)
+        ref_date = all_dates[-1] if all_dates else cn_today()
+        req_end = payload.end or ref_date
+        holdout_info = clamp_end_for_holdout(
+            data_dir,
+            req_end,
+            source="auto_mining",
+            strategy_id="auto_mining",
+            reference_date=ref_date,
+            allow_holdout=bool(payload.allow_holdout),
+            unlock_reason=payload.unlock_reason,
+        )
+        effective_end = holdout_info["effective_end"]
+        if payload.start is not None and payload.start >= effective_end:
+            raise ValueError(
+                f"Holdout Vault 截断后区间无效 ({payload.start} >= {effective_end})，"
+                "请调整起始日或显式解锁盲测仓"
+            )
         require_mining_availability(
             data_dir,
             asset_type=payload.asset_type,
             budget_profile=payload.budget_profile,
             start=payload.start,
-            end=payload.end,
+            end=effective_end if holdout_info["clamped"] else payload.end,
         )
         engine = getattr(request.app.state, "backtest_engine", None)
         if engine is None:
@@ -356,8 +412,7 @@ def start_auto_run(payload: MiningAutoStartRequest, request: Request) -> dict[st
 
             engine = BacktestEngine(request.app.state.repo)
             request.app.state.backtest_engine = engine
-        all_dates = enriched_partition_dates(data_dir, payload.asset_type)
-        screen_end = payload.end or (all_dates[-1] if all_dates else date.today())
+        screen_end = effective_end
         screening = screen_all_factors(
             engine,
             asset_type=payload.asset_type,
@@ -382,7 +437,11 @@ def start_auto_run(payload: MiningAutoStartRequest, request: Request) -> dict[st
         "symbols": None,
         "asset_type": payload.asset_type,
         "start": payload.start.isoformat() if payload.start else None,
-        "end": payload.end.isoformat() if payload.end else None,
+        "end": (
+            effective_end.isoformat()
+            if holdout_info["clamped"]
+            else (payload.end.isoformat() if payload.end else None)
+        ),
         "budget_profile": payload.budget_profile,
         "commission_pct": payload.commission_pct,
         "stamp_tax_pct": payload.stamp_tax_pct,
@@ -415,7 +474,16 @@ def start_auto_run(payload: MiningAutoStartRequest, request: Request) -> dict[st
         ) from exc
     except MiningRunStoreError as exc:
         raise HTTPException(status_code=500, detail="failed to persist mining run") from exc
-    return {"started": True, "run": _project_run(manager.store, manifest), "screening": screening}
+    return {
+        "started": True,
+        "run": _project_run(manager.store, manifest),
+        "screening": screening,
+        "holdout_vault": {
+            **holdout_info,
+            "effective_end": effective_end.isoformat(),
+            "requested_end": holdout_info["requested_end"].isoformat(),
+        },
+    }
 
 
 @router.get("/runs/{run_id}/result")

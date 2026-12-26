@@ -219,6 +219,8 @@ def run_backtest(
     start: str | None = None,
     end: str | None = None,
     asset_type: str = "stock",
+    entry_fill: str | None = None,
+    exit_fill: str | None = None,
     strategy=None,
     repo=None,
 ) -> dict[str, Any]:
@@ -239,6 +241,13 @@ def run_backtest(
     if strategy is not None:
         validate_minute_backtest_coverage(strategy, repo, start_date, asset_type)
 
+    cfg_kwargs: dict[str, Any] = {}
+    if entry_fill in ("close_t", "open_t+1"):
+        cfg_kwargs["matching"] = entry_fill
+        cfg_kwargs["entry_fill"] = entry_fill
+    if exit_fill in ("close_t", "open_t+1", "signal_next_minute"):
+        cfg_kwargs["exit_fill"] = exit_fill
+
     cfg = StrategyBacktestConfig(
         strategy_id=strategy_id,
         symbols=None,
@@ -246,6 +255,7 @@ def run_backtest(
         end=end_date,
         params=params,
         asset_type=asset_type,
+        **cfg_kwargs,
         # 其余成本/撮合口径走默认 (与 api/backtest.py 的 /strategy/run 默认一致)
     )
     # 与其它重回测端点一致: 走共享重任务限流 (容量 2), 防并发迭代/手动回测叠加挤爆内存
@@ -321,6 +331,8 @@ async def execute_tool(
                 start=args.get("start"),
                 end=args.get("end"),
                 asset_type=asset_type,
+                entry_fill=args.get("entry_fill"),
+                exit_fill=args.get("exit_fill"),
                 strategy=strategy,
                 repo=repo,
             )

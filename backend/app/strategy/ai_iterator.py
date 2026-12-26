@@ -8,10 +8,12 @@ services.tool_catalog 做工具目录 + 回测桥。
 from __future__ import annotations
 
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 from pprint import pformat
 from typing import Any
 
+from app.market_time import cn_today
 from app.services import tool_catalog
 from app.services.ai_provider import generate_ai_text_with_tools
 from app.strategy.ai_generator import AIStrategyGenerator, _SYSTEM_PREFIX, find_meta_assignment
@@ -31,12 +33,161 @@ _ITERATION_SUFFIX = """
 - run_backtest(strategy_id, params?, start?, end?, asset_type?): 回测已保存策略, 返回精简指标 (总收益/年化/最大回撤/夏普/胜率/盈亏比/交易次数等)
 
 迭代纪律 (不可违反):
-1. 每轮先用 run_backtest 回测当前草稿, 拿基准指标, 再诊断问题。
-2. 一次只改一个主题 (先修一个短板), 改动依据必须来自回测指标或目录检索结果, 不凭想象调参。
-3. run_backtest 是只读操作, 不修改策略文件; 你只能输出改进后的完整策略代码。
-4. 输出改进版前用一行说明改了什么、预期哪些指标变化; 若已无明显改进空间, 原样输出当前代码。
-5. 最终只输出完整策略 Python 文件 (用 ```python 代码块包裹)。
+1. 每轮先用 run_backtest 回测当前草稿, 拿训练期基准指标, 再诊断问题。
+2. 一次只改一个主题 (先修一个短板), 改动依据必须来自训练期指标或目录检索结果, 不凭想象调参。
+3. 严控自由度: 核心可调参数 ≤ 4 个，避免为修复个别历史回撤点硬编码特例规则。
+4. run_backtest 是只读操作且已被锁定在训练区间内, 不修改策略文件; 你只能输出改进后的完整策略代码。
+5. 输出改进版前用一行说明改了什么、预期哪些指标变化; 若已无明显改进空间, 原样输出当前代码。
+6. 最终只输出完整策略 Python 文件 (用 ```python 代码块包裹)。
 """
+
+
+def _resolve_isolation_windows(
+    *,
+    train_start: str | None,
+    train_end: str | None,
+    val_start: str | None,
+    val_end: str | None,
+    purge_days: int,
+    data_dir: Path | None = None,
+) -> tuple[str, str, str, str, int]:
+    """解析并校验训练期与锁定盲测期边界（中间强制保留 purge_days 自然日隔离）。"""
+    purge = max(0, int(purge_days))
+    today = cn_today()
+    if train_end is None and val_start is None:
+        v_end = date.fromisoformat(val_end) if val_end else today
+        v_start = v_end - timedelta(days=90)
+        t_end = v_start - timedelta(days=purge + 1)
+        t_start = date.fromisoformat(train_start) if train_start else (t_end - timedelta(days=245))
+    else:
+        v_end = date.fromisoformat(val_end) if val_end else today
+        if val_start is not None:
+            v_start = date.fromisoformat(val_start)
+        else:
+            v_start = date.fromisoformat(train_end) + timedelta(days=purge + 1)  # type: ignore[arg-type]
+        if train_end is not None:
+            t_end = date.fromisoformat(train_end)
+        else:
+            t_end = v_start - timedelta(days=purge + 1)
+        t_start = date.fromisoformat(train_start) if train_start else (t_end - timedelta(days=245))
+
+    # 若项目级 Holdout Vault 已启用，确保训练截止日绝不越过盲测仓边界
+    if data_dir is not None:
+        try:
+            from app.backtest.holdout_vault import get_vault_status
+
+            vault = get_vault_status(data_dir, reference_date=today)
+            cutoff_str = vault.get("cutoff_date")
+            if vault.get("enabled") and cutoff_str:
+                cutoff_d = date.fromisoformat(str(cutoff_str)[:10])
+                if t_end > cutoff_d:
+                    t_end = cutoff_d
+                    if v_start <= t_end + timedelta(days=purge):
+                        v_start = t_end + timedelta(days=purge + 1)
+                    if v_end < v_start:
+                        v_end = v_start
+                    if t_start >= t_end:
+                        t_start = t_end - timedelta(days=245)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not (t_start < t_end < v_start <= v_end):
+        raise ValueError(
+            f"训练/盲测窗口非法: train={t_start}~{t_end}, val={v_start}~{v_end} "
+            "(必须满足 train_start < train_end < val_start <= val_end)"
+        )
+    return t_start.isoformat(), t_end.isoformat(), v_start.isoformat(), v_end.isoformat(), purge
+
+
+def _clamp_backtest_args(
+    args: dict[str, Any],
+    *,
+    train_start: str,
+    train_end: str,
+) -> dict[str, Any]:
+    """硬钳制 LLM 工具调用的回测窗口，严禁越过 train_end 窥探盲测期。"""
+    clamped = dict(args)
+    raw_end = clamped.get("end")
+    if not raw_end or str(raw_end)[:10] > train_end:
+        clamped["end"] = train_end
+    raw_start = clamped.get("start")
+    if not raw_start:
+        clamped["start"] = train_start
+    elif str(raw_start)[:10] >= clamped["end"]:
+        clamped["start"] = train_start
+    return clamped
+
+
+def _build_holdout_verdict(
+    *,
+    train_window: tuple[str, str],
+    val_window: tuple[str, str],
+    purge_days: int,
+    train_stats: dict[str, Any] | None,
+    holdout_payload: dict[str, Any] | None,
+) -> dict[str, Any]:
+    base = {
+        "train_window": {"start": train_window[0], "end": train_window[1]},
+        "val_window": {"start": val_window[0], "end": val_window[1]},
+        "purge_days": purge_days,
+        "fill": "open_t+1",
+        "train_stats": train_stats,
+    }
+    if not holdout_payload or not holdout_payload.get("ok"):
+        return {
+            **base,
+            "holdout_stats": None,
+            "sharpe_degradation": None,
+            "return_degradation": None,
+            "verdict": "error",
+            "reasons": [
+                (holdout_payload or {}).get("error") or "盲测回测执行失败"
+            ],
+        }
+    holdout_stats = (holdout_payload.get("result") or {}).get("stats") or {}
+    t_sr = _to_float((train_stats or {}).get("sharpe"))
+    h_sr = _to_float(holdout_stats.get("sharpe"))
+    t_ret = _to_float((train_stats or {}).get("total_return"))
+    h_ret = _to_float(holdout_stats.get("total_return"))
+    sr_deg = round(t_sr - h_sr, 4) if (t_sr is not None and h_sr is not None) else None
+    ret_deg = round(t_ret - h_ret, 4) if (t_ret is not None and h_ret is not None) else None
+
+    reasons: list[str] = []
+    if h_sr is not None and t_sr is not None and t_sr > 0.3 and h_sr < 0:
+        reasons.append(f"盲测夏普转负 ({h_sr:.2f} vs 训练 {t_sr:.2f})")
+    elif sr_deg is not None and t_sr is not None and t_sr > 0.5 and sr_deg / t_sr > 0.6:
+        reasons.append(f"盲测夏普较训练退化超过 60% ({h_sr:.2f} vs {t_sr:.2f})")
+    if h_ret is not None and h_ret < -0.05 and (t_ret is not None and t_ret > 0.05):
+        reasons.append(f"训练正收益 ({t_ret:.1%}) 但盲测亏损 ({h_ret:.1%})")
+    n_trades = holdout_stats.get("n_trades")
+    if isinstance(n_trades, (int, float)) and n_trades < 3:
+        reasons.append(f"盲测成交过少 ({int(n_trades)} 笔)，统计显著性不足")
+
+    if any("转负" in r or "盲测亏损" in r for r in reasons):
+        verdict = "overfit"
+    elif reasons:
+        verdict = "warning"
+    else:
+        verdict = "passed"
+
+    return {
+        **base,
+        "holdout_stats": holdout_stats,
+        "sharpe_degradation": sr_deg,
+        "return_degradation": ret_deg,
+        "verdict": verdict,
+        "reasons": reasons,
+    }
+
+
+def _to_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and abs(f) != float("inf") else None
 
 
 class AIStrategyIterator:
@@ -53,15 +204,37 @@ class AIStrategyIterator:
         data_dir: str,
         execution_backend: str | None = None,
         repo=None,
+        train_start: str | None = None,
+        train_end: str | None = None,
+        val_start: str | None = None,
+        val_end: str | None = None,
+        purge_days: int = 30,
+        enforce_isolation: bool = True,
     ) -> dict[str, Any]:
-        """执行有界迭代, 返回:
+        """执行有界迭代 (默认开启训练/盲测隔离), 返回:
         {
             "draft_strategy_id": str,
             "rounds": [{"round": int, "stats": dict | None, "backtest_error": str | None, "change_summary": str}, ...],
             "final_code": str,
             "final_meta": dict,
+            "holdout_validation": dict | None,
         }
         """
+        t_start: str | None = None
+        t_end: str | None = None
+        v_start: str | None = None
+        v_end: str | None = None
+        eff_purge = max(0, int(purge_days))
+        if enforce_isolation:
+            t_start, t_end, v_start, v_end, eff_purge = _resolve_isolation_windows(
+                train_start=train_start,
+                train_end=train_end,
+                val_start=val_start,
+                val_end=val_end,
+                purge_days=eff_purge,
+                data_dir=Path(data_dir),
+            )
+
         generator = AIStrategyGenerator(execution_backend=execution_backend, data_dir=Path(data_dir))
         tools = tool_catalog.build_tool_schemas()
 
@@ -82,9 +255,22 @@ class AIStrategyIterator:
         for round_no in range(1, self._max_rounds + 1):
             backtests: list[dict] = []
             full = await generate_ai_text_with_tools(
-                self._iteration_messages(generator, current_code, prompt, draft_id),
+                self._iteration_messages(
+                    generator,
+                    current_code,
+                    prompt,
+                    draft_id,
+                    train_window=(t_start, t_end) if (enforce_isolation and t_start and t_end) else None,
+                ),
                 tools,
-                execute_tool=self._make_execute_tool(engine, data_dir, draft_id, backtests, repo=repo),
+                execute_tool=self._make_execute_tool(
+                    engine,
+                    data_dir,
+                    draft_id,
+                    backtests,
+                    repo=repo,
+                    train_window=(t_start, t_end) if (enforce_isolation and t_start and t_end) else None,
+                ),
                 max_rounds=_CYCLE_TOOL_BUDGET,
                 temperature=0.3,
                 max_tokens=None,
@@ -92,7 +278,12 @@ class AIStrategyIterator:
             # stats 是本轮「改动前」的 current_code 回测基准。
             # 只接收执行器实际返回的当前草稿结果，模型漏调或回测了其他策略时补测。
             payload = backtests[-1] if backtests else await self._run_backtest(
-                data_dir, draft_id, engine=engine, repo=repo,
+                data_dir,
+                draft_id,
+                engine=engine,
+                repo=repo,
+                start=t_start if enforce_isolation else None,
+                end=t_end if enforce_isolation else None,
             )
             evidence = _backtest_evidence(payload)
             final_text = _last_assistant_content(full)
@@ -127,25 +318,98 @@ class AIStrategyIterator:
 
         # 循环耗尽且末轮是改进版时, final 版从未被回测, 补一次作为末行证据
         if not final_backtested:
-            final_payload = await self._run_backtest(data_dir, draft_id, engine=engine, repo=repo)
+            final_payload = await self._run_backtest(
+                data_dir,
+                draft_id,
+                engine=engine,
+                repo=repo,
+                start=t_start if enforce_isolation else None,
+                end=t_end if enforce_isolation else None,
+            )
             rounds.append({
                 "round": len(rounds) + 1,
                 **_backtest_evidence(final_payload),
-                "change_summary": "最终版回测",
+                "change_summary": "最终版训练期回测" if enforce_isolation else "最终版回测",
             })
+
+        holdout_validation: dict[str, Any] | None = None
+        last_train_stats = next(
+            (r.get("stats") for r in reversed(rounds) if isinstance(r.get("stats"), dict)),
+            None,
+        )
+        if enforce_isolation and t_start and t_end and v_start and v_end:
+            holdout_payload = await self._run_backtest(
+                data_dir,
+                draft_id,
+                engine=engine,
+                repo=repo,
+                start=v_start,
+                end=v_end,
+                entry_fill="open_t+1",
+                exit_fill="open_t+1",
+            )
+            holdout_validation = _build_holdout_verdict(
+                train_window=(t_start, t_end),
+                val_window=(v_start, v_end),
+                purge_days=eff_purge,
+                train_stats=last_train_stats,
+                holdout_payload=holdout_payload,
+            )
+
+        try:
+            from app.backtest.research_ledger import record_experiment
+
+            h_stats = (holdout_validation or {}).get("holdout_stats") or {}
+            record_experiment(
+                Path(data_dir),
+                strategy_id=draft_id,
+                source="ai_iterate",
+                n_trials_added=max(1, len(rounds)),
+                sharpe=h_stats.get("sharpe") if h_stats else (last_train_stats or {}).get("sharpe"),
+                total_return=h_stats.get("total_return") if h_stats else (last_train_stats or {}).get("total_return"),
+                max_drawdown=h_stats.get("max_drawdown") if h_stats else (last_train_stats or {}).get("max_drawdown"),
+                n_trades=h_stats.get("n_trades") if h_stats else (last_train_stats or {}).get("n_trades"),
+                entry_fill="open_t+1" if holdout_validation else None,
+                exit_fill="open_t+1" if holdout_validation else None,
+                start=v_start if holdout_validation else t_start,
+                end=v_end if holdout_validation else t_end,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
         return {
             "draft_strategy_id": draft_id,
             "rounds": rounds,
             "final_code": current_code,
             "final_meta": current_meta,
+            "holdout_validation": holdout_validation,
         }
 
-    async def _run_backtest(self, data_dir: str, draft_id: str, *, engine=None, repo=None) -> dict:
+    async def _run_backtest(
+        self,
+        data_dir: str,
+        draft_id: str,
+        *,
+        engine=None,
+        repo=None,
+        start: str | None = None,
+        end: str | None = None,
+        entry_fill: str | None = None,
+        exit_fill: str | None = None,
+    ) -> dict:
         """补测当前草稿，并保留失败原因供迭代证据展示。"""
+        args: dict[str, Any] = {"strategy_id": draft_id}
+        if start:
+            args["start"] = start
+        if end:
+            args["end"] = end
+        if entry_fill:
+            args["entry_fill"] = entry_fill
+        if exit_fill:
+            args["exit_fill"] = exit_fill
         try:
             return await tool_catalog.execute_tool(
-                tool_catalog.RUN_BACKTEST, {"strategy_id": draft_id},
+                tool_catalog.RUN_BACKTEST, args,
                 engine=engine, repo=repo, data_dir=data_dir,
             )
         except Exception as exc:  # noqa: BLE001 — 草稿仍可返回给用户查看和修正
@@ -177,15 +441,22 @@ class AIStrategyIterator:
         current_code: str,
         prompt: str,
         draft_id: str,
+        *,
+        train_window: tuple[str, str] | None = None,
     ) -> list[dict]:
         system = _SYSTEM_PREFIX + generator._get_guide() + _ITERATION_SUFFIX
+        window_note = (
+            f"本次训练回测窗口被严格锁定在 {train_window[0]} ~ {train_window[1]}（盲测期已物理隔离，不可窥探）。\n\n"
+            if train_window
+            else ""
+        )
         user = (
-            f"策略草稿已保存为 {draft_id}。你可以调用 run_backtest 回测它 "
+            f"策略草稿已保存为 {draft_id}。{window_note}你可以调用 run_backtest 回测它 "
             f"(strategy_id={draft_id}), 或用 list_factors / list_strategies / "
             f"list_data_capabilities 检索目录。\n\n"
             f"原始需求:\n{prompt}\n\n"
             f"当前策略代码:\n```python\n{current_code}\n```\n\n"
-            f"请回测当前草稿, 依据指标诊断, 输出改进后的完整策略代码; "
+            f"请回测当前草稿, 依据训练期指标诊断, 输出改进后的完整策略代码; "
             f"若已无明显改进空间, 原样输出当前代码。"
         )
         return [
@@ -193,10 +464,24 @@ class AIStrategyIterator:
             {"role": "user", "content": user},
         ]
 
-    def _make_execute_tool(self, engine, data_dir: str, draft_id: str, backtests: list[dict], *, repo=None):
+    def _make_execute_tool(
+        self,
+        engine,
+        data_dir: str,
+        draft_id: str,
+        backtests: list[dict],
+        *,
+        repo=None,
+        train_window: tuple[str, str] | None = None,
+    ):
         async def _execute(name: str, args: dict) -> dict:
-            payload = await tool_catalog.execute_tool(name, args, engine=engine, repo=repo, data_dir=data_dir)
-            if name == tool_catalog.RUN_BACKTEST and args.get("strategy_id") == draft_id:
+            eff_args = args
+            if train_window and name == tool_catalog.RUN_BACKTEST:
+                eff_args = _clamp_backtest_args(
+                    args, train_start=train_window[0], train_end=train_window[1],
+                )
+            payload = await tool_catalog.execute_tool(name, eff_args, engine=engine, repo=repo, data_dir=data_dir)
+            if name == tool_catalog.RUN_BACKTEST and eff_args.get("strategy_id") == draft_id:
                 backtests.append(payload)
             return payload
 

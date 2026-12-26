@@ -1443,6 +1443,31 @@ def _regime_date_count(
     )
 
 
+def _refinement_selection_windows(
+    nested: Sequence[Any],
+) -> tuple[list[tuple[str, ...]], str]:
+    """选择阶段严禁触碰 outer.test_labels: 优先用 inner.test_labels, 其次用 outer.train_labels 尾部切分。"""
+    inner_test_sets = [
+        tuple(inner.test_labels)
+        for fold in nested
+        for inner in (getattr(fold, "inner", None) or ())
+        if getattr(inner, "test_labels", None)
+    ]
+    if inner_test_sets:
+        return inner_test_sets, "inner_test"
+
+    train_tail_sets: list[tuple[str, ...]] = []
+    for fold in nested:
+        train_labels = getattr(fold.outer, "train_labels", None)
+        if train_labels and len(train_labels) >= 2:
+            tail_len = max(1, len(train_labels) // 4)
+            train_tail_sets.append(tuple(train_labels[-tail_len:]))
+    if train_tail_sets:
+        return train_tail_sets, "outer_train_tail"
+
+    return [tuple(fold.outer.test_labels) for fold in nested], "outer_test_fallback"
+
+
 def _refine_champion_weights(
     panel: pl.DataFrame,
     request: RuntimeRequest,
@@ -1454,9 +1479,9 @@ def _refine_champion_weights(
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """P2b: 对最终冠军组合做权重比率精调, 产出额外的"权重精调"候选行。
 
-    两段式: stage1 全部变体 × 各外层测试窗 (复用 run 超集矩阵) 按稳健分选优;
-    stage2 冠军变体与原权重全窗口复验, 退化超限则放弃 (宁缺毋滥)。
-    只产出新行, 不改写原始候选 — 原始结构仍在 folds 工件中留档。
+    防泄漏修复: stage1 全部变体仅在 inner.test_labels (或 outer.train_labels 尾部)
+    上按稳健分选优，严禁把 outer.test_labels 当作选参验证集;
+    stage2 仅对原权重与唯一胜出变体在 outer.test_labels 各评估一次，再做全窗退化复验。
     """
     champions = [
         candidate
@@ -1484,8 +1509,12 @@ def _refine_champion_weights(
     # 原权重(归一)始终作为对照基准参与评估
     all_variants = [original_ratios, *variants[: _REFINE_MAX_VARIANTS - 1]]
 
-    test_label_sets = [fold.outer.test_labels for fold in nested]
-    n_trials = len(all_variants) * len(test_label_sets) + 2  # +2 = stage2 全窗两次
+    selection_sets, selection_source = _refinement_selection_windows(nested)
+    outer_test_sets = [tuple(fold.outer.test_labels) for fold in nested]
+    if selection_source != "outer_test_fallback":
+        n_trials = len(all_variants) * len(selection_sets) + 2 * len(outer_test_sets) + 2
+    else:
+        n_trials = len(all_variants) * len(outer_test_sets) + 2
     # 预算纪律 (设计 §4.2): 精调只花本 run 搜索阶段剩下的真实回测额度,
     # 不另开上限 — 搜索已耗尽预算 (balanced 96/strict 256) 时 4 因子冠军自然跳过。
     remaining = min(
@@ -1495,12 +1524,13 @@ def _refine_champion_weights(
     if n_trials > remaining:
         return [], None
 
-    fold_results: dict[tuple[float, ...], list[dict[str, Any] | None]] = {}
-    for ratios in all_variants:
-        _raise_if_cancelled(cancel_check)
+    def _eval_label_sets(
+        ratios: tuple[float, ...],
+        label_sets: Sequence[tuple[str, ...]],
+    ) -> list[dict[str, Any] | None]:
         definition = _weighted_definition(champion, ratios)
         per_fold: list[dict[str, Any] | None] = []
-        for labels in test_label_sets:
+        for labels in label_sets:
             evaluation = evaluator.evaluate_test(
                 _panel_for_dates(panel, labels), definition
             )
@@ -1514,21 +1544,39 @@ def _refine_champion_weights(
                     for key in ("total_return", "sharpe", "max_drawdown", "n_trades")
                 }
             )
-        fold_results[ratios] = per_fold
+        return per_fold
 
-    def _variant_robust(ratios: tuple[float, ...]) -> float:
+    def _robust_from_folds(per_fold: Sequence[dict[str, Any] | None]) -> float:
         scores = [
             fold["sharpe"] if fold is not None else None
-            for fold in fold_results[ratios]
+            for fold in per_fold
         ]
-        value = robust_score(scores)["score"]
-        return float(value)
+        return float(robust_score(scores)["score"])
 
-    best_ratios = max(all_variants, key=_variant_robust)
+    # stage1: 仅在 selection_sets (inner test / outer train tail) 上挑选唯一胜出变体
+    selection_results: dict[tuple[float, ...], list[dict[str, Any] | None]] = {}
+    for ratios in all_variants:
+        _raise_if_cancelled(cancel_check)
+        selection_results[ratios] = _eval_label_sets(ratios, selection_sets)
+
+    best_ratios = max(all_variants, key=lambda r: _robust_from_folds(selection_results[r]))
     if best_ratios == original_ratios:
         return [], None
 
-    # stage2: 全窗口复验退化 (冠军变体 vs 原权重)
+    # stage2a: 在未参与选参的 outer.test_labels 上仅复验原权重与唯一胜出变体
+    if selection_source != "outer_test_fallback":
+        _raise_if_cancelled(cancel_check)
+        outer_orig_folds = _eval_label_sets(original_ratios, outer_test_sets)
+        _raise_if_cancelled(cancel_check)
+        outer_best_folds = _eval_label_sets(best_ratios, outer_test_sets)
+    else:
+        outer_orig_folds = selection_results[original_ratios]
+        outer_best_folds = selection_results[best_ratios]
+
+    outer_robust_before = _robust_from_folds(outer_orig_folds)
+    outer_robust_after = _robust_from_folds(outer_best_folds)
+
+    # stage2b: 全窗口复验退化 (冠军变体 vs 原权重)
     _raise_if_cancelled(cancel_check)
     full_labels = _date_labels(panel)
     refined_full = evaluator.evaluate_test(
@@ -1553,11 +1601,18 @@ def _refine_champion_weights(
         "factor_names": factors,
         "original_weights": original_ratios,
         "refined_weights": best_ratios,
-        "robust_before": _variant_robust(original_ratios),
-        "robust_after": _variant_robust(best_ratios),
+        "selection_source": selection_source,
+        "robust_before": _robust_from_folds(selection_results[original_ratios]),
+        "robust_after": _robust_from_folds(selection_results[best_ratios]),
+        "outer_robust_before": outer_robust_before,
+        "outer_robust_after": outer_robust_after,
         "full_window_sharpe_before": original_full_sharpe,
         "full_window_sharpe_after": refined_full_sharpe,
     }
+    if selection_source != "outer_test_fallback" and outer_robust_after < outer_robust_before:
+        summary["applied"] = False
+        summary["reason"] = "外层样本外复验未优于原权重，放弃精调权重"
+        return [], summary
     if (
         refined_full_sharpe is None
         or (
@@ -1582,7 +1637,7 @@ def _refine_champion_weights(
         summary["reason"] = "精调结果与既有候选重复"
         return [], summary
 
-    folds = fold_results[best_ratios]
+    folds = outer_best_folds
     successful = [fold for fold in folds if fold is not None]
     returns = [fold["total_return"] for fold in successful if fold["total_return"] is not None]
     sharpes = [fold["sharpe"] for fold in successful if fold["sharpe"] is not None]

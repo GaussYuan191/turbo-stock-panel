@@ -425,22 +425,33 @@ class BacktestEngine:
                 **({"inputs": inputs} if locked_inputs else {}),
             )
 
+        st_history = None
+        if self.repo is not None and asset_type == "stock":
+            from app.backtest.pit_universe import load_st_history
+
+            loaded_st = load_st_history(self.repo.store.data_dir)
+            if not loaded_st.is_empty():
+                st_history = loaded_st
+
         def prepare(raw):
             return self._prepare_panel_features(
                 raw, feature_plan, instruments, historical_shares, financials,
                 attach_extensions=evidence is None and extension_columns is None,
+                st_history=st_history,
             )
 
         if evidence is not None:
             evidence.capture_panel(df, prepare, {
                 "instruments": instruments, "historical_shares": historical_shares,
                 "financial_announcements": financials,
+                **({"st_history": st_history} if st_history is not None else {}),
             })
         return prepare(df)
 
     @staticmethod
     def _prepare_panel_features(
-        df, feature_plan, instruments, historical_shares, financials, *, attach_extensions=True,
+        df, feature_plan, instruments, historical_shares, financials,
+        *, attach_extensions=True, st_history=None,
     ):
         from app.backtest.fundamentals import (
             MARKET_CAP_FUNDAMENTAL_FACTORS,
@@ -511,6 +522,10 @@ class BacktestEngine:
                 .alias(c)
                 for c in float_cols
             ])
+        if st_history is not None and not st_history.is_empty():
+            from app.backtest.pit_universe import attach_pit_st_column
+
+            df = attach_pit_st_column(df, st_history)
         return df
 
     def load_market_data_matrix_for_backtest(
@@ -656,6 +671,26 @@ class BacktestEngine:
                 ext_wanted,
                 inputs=self._entry_data,
             )
+        if self.repo is not None:
+            from dataclasses import replace
+            from types import MappingProxyType
+
+            from app.backtest.pit_universe import build_pit_st_matrix, load_st_history
+
+            st_history = load_st_history(self.repo.store.data_dir)
+            if not st_history.is_empty():
+                pit_mask = build_pit_st_matrix(
+                    market.timestamp_labels,
+                    market.symbols,
+                    market.names,
+                    st_history,
+                )
+                if pit_mask is not None:
+                    fields = dict(market.fields)
+                    fields["_pit_is_st"] = pit_mask
+                    market = replace(market, fields=MappingProxyType(fields))
+                    if self._evidence is not None:
+                        self._evidence.record_frame("st_history", st_history)
         return market
 
     def cache_stats(self) -> dict:

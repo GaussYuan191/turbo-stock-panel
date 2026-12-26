@@ -291,6 +291,12 @@ class AIIterateRequest(BaseModel):
     rules: str = ""
     execution_backend: Literal["polars_expr", "matrix_native", "minute_filter"] = "polars_expr"
     max_rounds: int = Field(default=4, ge=1, le=10)
+    train_start: str | None = None
+    train_end: str | None = None
+    val_start: str | None = None
+    val_end: str | None = None
+    purge_days: int = Field(default=30, ge=0, le=120)
+    enforce_isolation: bool = True
 
 
 class AISaveRequest(BaseModel):
@@ -1206,6 +1212,12 @@ async def ai_iterate(req: AIIterateRequest, request: Request):
         result = await iterator.iterate(
             prompt, engine=engine, data_dir=str(data_dir), execution_backend=req.execution_backend,
             repo=request.app.state.repo,
+            train_start=req.train_start,
+            train_end=req.train_end,
+            val_start=req.val_start,
+            val_end=req.val_end,
+            purge_days=req.purge_days,
+            enforce_isolation=req.enforce_isolation,
         )
     except (ValueError, RuntimeError, AIToolProtocolError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

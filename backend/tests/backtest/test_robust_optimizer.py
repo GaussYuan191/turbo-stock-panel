@@ -605,10 +605,12 @@ def test_walkforward_preview_returns_folds():
 
     out = _run(walkforward_preview(
         start="2024-01-01", end="2024-12-31", train_days=90, test_days=30, step_days=30,
+        purge_bars=15, embargo_bars=5,
     ))
-    assert out["n_folds"] == len(out["folds"]) > 3
+    assert out["n_folds"] == len(out["folds"]) >= 3
     f0 = out["folds"][0]
     assert f0["train_start"] == "2024-01-01" and f0["test_start"] > f0["train_end"]
+    assert f0["purge_start"] is not None and f0["embargo_end"] is not None
     assert out["warnings"] == []
 
 

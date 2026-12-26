@@ -616,3 +616,63 @@ def test_refine_skips_when_budget_remaining_insufficient():
     # balanced 剩余额度 96-90=6 < 64 变体×3 折+2 → 跳过
     rows, summary = _run_refine(original, _RefineEvaluator({}, {}), trials_used=90)
     assert rows == [] and summary is None
+
+
+def test_refine_never_evaluates_losing_variants_on_outer_test():
+    """防泄漏核心回归: stage1 仅用 inner.test_labels 选优, 落选权重绝不触碰 outer.test_labels。"""
+    from app.backtest.mining import CandidateEvaluation
+    from app.backtest.mining_runtime import _refine_champion_weights
+
+    inner_calls: dict[tuple[float, ...], int] = {}
+    outer_calls: dict[tuple[float, ...], int] = {}
+    inner_dates = ["2026-01-01", "2026-01-02"]
+    outer_dates = ["2026-01-05", "2026-01-06"]
+    full_dates = inner_dates + ["2026-01-03", "2026-01-04"] + outer_dates
+
+    class _StrictEvaluator:
+        data_dir = None
+
+        def evaluate_test(self, test, definition, *, regime_state="overall"):
+            del regime_state
+            names = list(definition["factor_names"])
+            base = definition["scoring"][names[0]]
+            ratios = tuple(round(definition["scoring"][n] / base, 6) for n in names)
+            ds = set(test["date"].to_list())
+            if len(ds) >= len(full_dates):
+                sr = 1.8 if ratios == (1.0, 2.0) else 1.0
+            elif ds == set(inner_dates):
+                inner_calls[ratios] = inner_calls.get(ratios, 0) + 1
+                sr = {(1.0, 1.0): 1.0, (1.0, 0.5): 0.5, (1.0, 1.5): 1.2, (1.0, 2.0): 2.0}[ratios]
+            elif ds == set(outer_dates):
+                outer_calls[ratios] = outer_calls.get(ratios, 0) + 1
+                sr = {(1.0, 1.0): 0.9, (1.0, 2.0): 1.7}.get(ratios, 9.9)
+            else:
+                return CandidateEvaluation(score=None, error="unexpected window")
+            return CandidateEvaluation(
+                score=sr,
+                metrics={"sharpe": sr, "total_return": 0.1 * sr, "max_drawdown": -0.05, "n_trades": 40},
+            )
+
+    nested = (
+        SimpleNamespace(
+            inner=(SimpleNamespace(test_labels=inner_dates),),
+            outer=SimpleNamespace(train_labels=inner_dates, test_labels=outer_dates),
+        ),
+    )
+    panel = pl.DataFrame({"date": full_dates})
+    rows, summary = _refine_champion_weights(
+        panel,
+        _refine_request("balanced"),
+        SimpleNamespace(trials_used=10),
+        [_two_factor_champion()],
+        _StrictEvaluator(),
+        nested,
+        None,
+    )
+    assert summary is not None and summary["applied"] is True
+    assert summary["selection_source"] == "inner_test"
+    assert set(inner_calls.keys()) == {(1.0, 1.0), (1.0, 0.5), (1.0, 1.5), (1.0, 2.0)}
+    # 外层测试集只评估了原权重与唯一胜出变体 (1.0, 2.0)
+    assert set(outer_calls.keys()) == {(1.0, 1.0), (1.0, 2.0)}
+    assert len(rows) == 1
+    assert rows[0]["score"] == pytest.approx(1.7)

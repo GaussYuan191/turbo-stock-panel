@@ -145,3 +145,137 @@ def deflated_sharpe_psr(
         return None
     statistic = (sharpe - expected_max_sharpe) * math.sqrt(n_obs - 1) / math.sqrt(denominator)
     return 0.5 * (1.0 + math.erf(statistic / math.sqrt(2.0)))
+
+
+def compute_cscv_pbo(
+    matrix,
+    *,
+    max_splits: int = 252,
+    seed: int = 42,
+) -> dict:
+    """CSCV / PBO（Combinatorially Symmetric Cross-Validation / Probability of Backtest Overfitting）。
+
+    输入 ``matrix`` 为 ``(S, M)`` 二维数组（``S`` 个时间分块 × ``M`` 组参数配置，已按
+    优化方向归一为「越大越好」）。含 NaN/Inf/None 的参数列会被自动过滤。
+    """
+    import itertools
+
+    raw = np.asarray(
+        [
+            [np.nan if v is None else float(v) for v in row]
+            for row in matrix
+        ],
+        dtype=np.float64,
+    ) if len(matrix) else np.empty((0, 0), dtype=np.float64)
+
+    if raw.ndim != 2:
+        return {
+            "status": "insufficient",
+            "reason": "矩阵维度无效，需为 (segments, candidates)",
+            "pbo": None,
+            "n_segments": 0,
+            "n_candidates": 0,
+            "n_splits": 0,
+        }
+
+    s_len, m_raw = raw.shape
+    if s_len < 4:
+        return {
+            "status": "insufficient",
+            "reason": f"验证段数不足（当前 K={s_len}，CSCV/PBO 至少需要 4 段）",
+            "pbo": None,
+            "n_segments": int(s_len),
+            "n_candidates": int(m_raw),
+            "n_splits": 0,
+        }
+
+    valid_cols = np.all(np.isfinite(raw), axis=0)
+    clean = raw[:, valid_cols]
+    m_len = int(clean.shape[1])
+    if m_len < 2:
+        return {
+            "status": "insufficient",
+            "reason": f"有效参数组合不足（当前 {m_len} 组，CSCV/PBO 至少需要 2 组）",
+            "pbo": None,
+            "n_segments": int(s_len),
+            "n_candidates": m_len,
+            "n_splits": 0,
+        }
+
+    half = s_len // 2
+    total_combos = math.comb(s_len, half)
+    if total_combos <= max_splits:
+        is_combos = list(itertools.combinations(range(s_len), half))
+    else:
+        rng = np.random.default_rng(seed)
+        seen: set[tuple[int, ...]] = set()
+        while len(seen) < max_splits:
+            pick = tuple(sorted(int(x) for x in rng.choice(s_len, size=half, replace=False)))
+            seen.add(pick)
+        is_combos = sorted(seen)
+
+    all_idx = set(range(s_len))
+    logits: list[float] = []
+    oos_ranks: list[float] = []
+    oos_losses = 0
+
+    for is_idx in is_combos:
+        oos_idx = sorted(all_idx.difference(is_idx))
+        is_perf = clean[list(is_idx)].mean(axis=0)
+        oos_perf = clean[oos_idx].mean(axis=0)
+        best = int(np.argmax(is_perf))
+        val = float(oos_perf[best])
+        if val < 0.0:
+            oos_losses += 1
+        # 中位秩（范围 [1, M]）：全同值平局时 rank=(M+1)/2 -> w=0.5 -> logit=0 -> 判为过拟合
+        less = int(np.sum(oos_perf < val))
+        equal = int(np.sum(oos_perf == val))
+        rank = less + 0.5 * (equal + 1)
+        w = rank / (m_len + 1.0)
+        w = min(max(w, 1e-6), 1.0 - 1e-6)
+        logits.append(math.log(w / (1.0 - w)))
+        oos_ranks.append(w)
+
+    n_splits = len(logits)
+    pbo = float(sum(1 for lam in logits if lam <= 0.0) / n_splits)
+    prob_oos_loss = float(oos_losses / n_splits)
+    median_logit = float(np.median(np.asarray(logits, dtype=np.float64)))
+    mean_rank_pct = float(np.mean(np.asarray(oos_ranks, dtype=np.float64)))
+
+    # 10 柱直方图供前端直接渲染
+    lo = min(logits)
+    hi = max(logits)
+    if abs(hi - lo) < 1e-9:
+        lo -= 1.0
+        hi += 1.0
+    n_bins = 10
+    counts, edges = np.histogram(np.asarray(logits, dtype=np.float64), bins=n_bins, range=(lo, hi))
+    histogram = [
+        {
+            "bin_start": round(float(edges[i]), 3),
+            "bin_end": round(float(edges[i + 1]), 3),
+            "count": int(counts[i]),
+            "is_overfit": float(0.5 * (edges[i] + edges[i + 1])) <= 0.0,
+        }
+        for i in range(n_bins)
+    ]
+
+    if pbo < 0.25:
+        risk_level = "low"
+    elif pbo < 0.50:
+        risk_level = "medium"
+    else:
+        risk_level = "high"
+
+    return {
+        "status": "ok",
+        "pbo": round(pbo, 4),
+        "prob_oos_loss": round(prob_oos_loss, 4),
+        "median_logit": round(median_logit, 4),
+        "mean_oos_rank_pct": round(mean_rank_pct, 4),
+        "n_segments": int(s_len),
+        "n_candidates": m_len,
+        "n_splits": int(n_splits),
+        "risk_level": risk_level,
+        "logit_histogram": histogram,
+    }

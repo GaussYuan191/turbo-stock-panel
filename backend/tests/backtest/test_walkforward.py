@@ -454,3 +454,25 @@ def test_walkforward_stream_rejects_degenerate_objective():
         asyncio.run(walkforward_stream(_Req(), strategy_id="s", param_grid='{"p":[1]}', objective="win_rate"))
     assert ei.value.status_code == 400
     assert "退化" in str(ei.value.detail) or "不适合" in str(ei.value.detail)
+
+
+def test_folds_purge_and_embargo_no_overlap():
+    """purge_bars 严格隔断 train_end 与 test_start，embargo_bars 避免相邻测试折重叠。"""
+    folds = generate_folds(
+        date(2024, 1, 1),
+        date(2025, 6, 30),
+        train_days=90,
+        test_days=30,
+        step_days=30,
+        purge_bars=15,
+        embargo_bars=5,
+    )
+    assert len(folds) >= 2
+    f0, f1 = folds[0], folds[1]
+    assert f0.purge_start is not None and f0.purge_end is not None
+    assert (f0.test_start - f0.train_end).days == 16  # 15 天清洗间隔 + 1
+    assert f0.embargo_start is not None and f0.embargo_end is not None
+    assert f1.test_start > f0.embargo_end
+
+    with pytest.raises(ValueError, match="不能为负"):
+        generate_folds(date(2024, 1, 1), date(2024, 12, 31), 90, 30, 30, purge_bars=-1)

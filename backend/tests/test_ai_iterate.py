@@ -343,7 +343,7 @@ def test_iterate_final_backtest_appended(monkeypatch, successful_backtest):
     engine = _FakeEngine()
     with tempfile.TemporaryDirectory() as tmp:
         result = asyncio.run(
-            AIStrategyIterator(max_rounds=1).iterate("p", engine=engine, data_dir=tmp)
+            AIStrategyIterator(max_rounds=1).iterate("p", engine=engine, data_dir=tmp, enforce_isolation=False)
         )
 
     # 1 轮改进 + 1 行最终版回测
@@ -371,7 +371,7 @@ def test_failed_backtest_stays_visible_and_never_claims_convergence(monkeypatch,
     monkeypatch.setattr(tool_catalog, "execute_tool", execute)
     monkeypatch.setattr(it, "generate_ai_text_with_tools", loop)
     result = asyncio.run(AIStrategyIterator().iterate(
-        "测试", engine=_FakeEngine(), data_dir=str(tmp_path),
+        "测试", engine=_FakeEngine(), data_dir=str(tmp_path), enforce_isolation=False,
     ))
     row, = result["rounds"]
     assert row["stats"] is None and row["backtest_error"] == error
@@ -396,7 +396,7 @@ def test_omitted_or_unrelated_model_backtest_gets_real_draft_evidence(monkeypatc
     monkeypatch.setattr(tool_catalog, "execute_tool", execute)
     monkeypatch.setattr(it, "generate_ai_text_with_tools", loop)
     result = asyncio.run(AIStrategyIterator().iterate(
-        "测试", engine=_FakeEngine(), data_dir=str(tmp_path),
+        "测试", engine=_FakeEngine(), data_dir=str(tmp_path), enforce_isolation=False,
     ))
     row, = result["rounds"]
     assert calls == ["other", result["draft_strategy_id"]]
@@ -416,7 +416,7 @@ def test_final_backtest_failure_is_in_final_row(monkeypatch, tmp_path):
     monkeypatch.setattr(tool_catalog, "execute_tool", execute)
     monkeypatch.setattr(it, "generate_ai_text_with_tools", loop)
     result = asyncio.run(AIStrategyIterator(max_rounds=1).iterate(
-        "测试", engine=_FakeEngine(), data_dir=str(tmp_path),
+        "测试", engine=_FakeEngine(), data_dir=str(tmp_path), enforce_isolation=False,
     ))
     assert result["rounds"][-1]["backtest_error"] == "缺少日线数据"
     assert result["rounds"][-1]["change_summary"] == "最终版回测"
@@ -507,7 +507,37 @@ def test_codex_iterate_api_runs_shared_tools_and_saves_research_draft(monkeypatc
         return
     assert response.status_code == 200, response.text
     result = response.json()
-    assert calls == [("run_backtest", {"strategy_id": result["draft_strategy_id"]})]
+    assert len(calls) == 2
+    assert calls[0][0] == "run_backtest"
+    assert calls[0][1]["strategy_id"] == result["draft_strategy_id"]
+    assert "start" in calls[0][1] and "end" in calls[0][1]
+    # 锁定盲测期只跑一次，且强制 open_t+1 成交口径
+    assert calls[1][0] == "run_backtest"
+    assert calls[1][1]["entry_fill"] == "open_t+1"
+    assert calls[1][1]["exit_fill"] == "open_t+1"
+    assert calls[1][1]["start"] > calls[0][1]["end"]
+    assert result["holdout_validation"]["verdict"] in ("passed", "warning", "overfit")
     assert result["rounds"][0]["stats"]["sharpe"] == 1.5
     draft = tmp_path / "strategies" / "ai" / f"{result['draft_strategy_id']}.py"
     assert ast.literal_eval(find_meta_assignment(draft.read_text())[1])["research_only"] is True
+
+
+def test_ai_iterate_clamps_end_and_detects_overfit_verdict(tmp_path, monkeypatch):
+    from app.strategy.ai_iterator import _build_holdout_verdict, _clamp_backtest_args
+
+    clamped = _clamp_backtest_args(
+        {"strategy_id": "ai_x", "start": "2024-01-01", "end": "2026-12-31"},
+        train_start="2024-01-01",
+        train_end="2025-06-30",
+    )
+    assert clamped["end"] == "2025-06-30"
+
+    verdict = _build_holdout_verdict(
+        train_window=("2024-01-01", "2025-06-30"),
+        val_window=("2025-08-01", "2025-12-31"),
+        purge_days=30,
+        train_stats={"sharpe": 1.8, "total_return": 0.35, "n_trades": 40},
+        holdout_payload={"ok": True, "result": {"stats": {"sharpe": -0.4, "total_return": -0.10, "n_trades": 12}}},
+    )
+    assert verdict["verdict"] == "overfit"
+    assert verdict["sharpe_degradation"] == pytest.approx(2.2)

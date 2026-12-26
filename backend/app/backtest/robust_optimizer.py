@@ -487,6 +487,63 @@ class RobustOptimizeService:
         # 高原判据: 冠军网格邻域的得分衰减 (阶段一数据, 零额外回测)
         plateau = neighborhood_plateau(ordered, best_row) if best_row is not None else None
 
+        # DSR 多重检验校正: 惩罚本次参数网格搜索试验数
+        from app.backtest.research_ledger import compute_dsr_report
+
+        trial_sharpes: list[float | None] = []
+        best_sharpe: float | None = None
+        for r in ordered:
+            if r.get("error"):
+                continue
+            segs = [
+                float(s["sharpe"])
+                for s in (r.get("segments") or [])
+                if s.get("sharpe") is not None
+                and isinstance(s.get("sharpe"), (int, float))
+                and not isinstance(s.get("sharpe"), bool)
+                and s["sharpe"] == s["sharpe"]
+            ]
+            if segs:
+                segs.sort()
+                mid = len(segs) // 2
+                med_sr = segs[mid] if len(segs) % 2 else (segs[mid - 1] + segs[mid]) / 2.0
+                trial_sharpes.append(med_sr)
+                if best_row is not None and r is best_row:
+                    best_sharpe = med_sr
+        if best_sharpe is None and best_row is not None and cfg.objective == "sharpe":
+            raw_best = best_row.get("median")
+            if isinstance(raw_best, (int, float)) and raw_best == raw_best:
+                best_sharpe = float(raw_best)
+        est_obs = max(5, int((cfg.end - cfg.start).days * 252 / 365))
+        dsr = compute_dsr_report(
+            sharpe=best_sharpe,
+            n_obs=est_obs,
+            n_trials=max(1, sum(1 for r in rows if not r.get("error"))),
+            trial_sharpes=trial_sharpes,
+        )
+
+        # CSCV / PBO (回测过拟合概率): 直接基于阶段一已算出的 (K × M) 矩阵零额外回测成本计算
+        from app.backtest import stats_v2
+
+        cscv_cols: list[list[float | None]] = []
+        for r in ordered:
+            if r.get("error"):
+                continue
+            vals = r.get("oos_values") or []
+            if len(vals) == cfg.k_segments and all(
+                v is not None and isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+                for v in vals
+            ):
+                cscv_cols.append([float(v) for v in vals])
+        if cscv_cols:
+            perf_matrix = [
+                [cscv_cols[j][i] for j in range(len(cscv_cols))]
+                for i in range(cfg.k_segments)
+            ]
+        else:
+            perf_matrix = []
+        pbo = stats_v2.compute_cscv_pbo(perf_matrix)
+
         return {
             "objective": cfg.objective,
             "direction": direction,
@@ -500,6 +557,8 @@ class RobustOptimizeService:
             "best_row_detail": best_row,
             "convergence": convergence,
             "plateau": plateau,
+            "dsr": dsr,
+            "pbo": pbo,
             "stage2": {"top_n": int(cfg.stage2_top_n), "evaluated": stage2_evaluated},
             "cancelled": cancelled,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),

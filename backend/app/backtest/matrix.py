@@ -3784,14 +3784,18 @@ def _build_basic_filter_mask_uncached(market: MarketDataMatrix, config: dict) ->
     _apply_bound(mask, _optional_field(market, "turnover_rate"), config, "turnover")
 
     if config.get("exclude_st"):
-        asset_mask = np.array(
-            [
-                not any(token in name.upper() for token in ("ST", "*ST", "退"))
-                for name in market.names
-            ],
-            dtype=bool,
-        )
-        mask &= asset_mask[None, :]
+        pit_st = market.fields.get("_pit_is_st")
+        if pit_st is not None and pit_st.shape == mask.shape:
+            mask &= ~np.asarray(pit_st, dtype=bool)
+        else:
+            asset_mask = np.array(
+                [
+                    not any(token in name.upper() for token in ("ST", "*ST", "退"))
+                    for name in market.names
+                ],
+                dtype=bool,
+            )
+            mask &= asset_mask[None, :]
 
     boards = config.get("boards")
     if isinstance(boards, list) and boards:
