@@ -392,4 +392,79 @@ TEMPLATE_DRAWDOWN = {
     ),
 }
 
-TEMPLATES = (TEMPLATE_BLANK, TEMPLATE_VOL_TARGET, TEMPLATE_DRAWDOWN)
+TEMPLATE_STRONG_LEADER_DRAWDOWN = {
+    "key": "strong_leader_drawdown",
+    "label": "择强阶梯回撤控仓",
+    "description": "搭配择强换仓策略: 按账户回撤阶梯降仓，并按候选强度得分温和加权与单票上限截断。",
+    "meta": {
+        "id": "",
+        "label": "择强阶梯回撤控仓",
+        "description": "阶梯回撤缩放总预算 (一级降仓/二级低仓或停开) + 强度加权 + 单票权重上限",
+        "params": [
+            {"id": "level1_dd", "label": "一级降仓回撤(%)", "type": "float", "default": 20.0, "min": 3.0, "max": 35.0, "step": 1.0},
+            {"id": "level1_scale", "label": "一级预算比例", "type": "float", "default": 0.70, "min": 0.1, "max": 1.0, "step": 0.05},
+            {"id": "level2_dd", "label": "二级控仓回撤(%)", "type": "float", "default": 35.0, "min": 5.0, "max": 50.0, "step": 1.0},
+            {"id": "level2_scale", "label": "二级预算比例", "type": "float", "default": 0.50, "min": 0.0, "max": 0.8, "step": 0.05},
+            {"id": "score_tilt", "label": "强度得分倾斜系数", "type": "float", "default": 0.5, "min": 0.0, "max": 1.5, "step": 0.1},
+            {"id": "max_single_weight", "label": "单票权重上限", "type": "float", "default": 0.35, "min": 0.15, "max": 1.0, "step": 0.05},
+        ],
+    },
+    "code": (
+        "def compute(ctx):\n"
+        "    l1_dd = float(ctx.params.get(\"level1_dd\", 20.0)) / 100.0\n"
+        "    l1_scale = float(ctx.params.get(\"level1_scale\", 0.70))\n"
+        "    l2_dd = float(ctx.params.get(\"level2_dd\", 35.0)) / 100.0\n"
+        "    l2_scale = float(ctx.params.get(\"level2_scale\", 0.50))\n"
+        "    tilt = max(0.0, float(ctx.params.get(\"score_tilt\", 0.5)))\n"
+        "    max_w = max(0.05, min(1.0, float(ctx.params.get(\"max_single_weight\", 0.35))))\n"
+        "\n"
+        "    dd = abs(min(float(ctx.portfolio.drawdown), 0.0))\n"
+        "    if dd >= l2_dd:\n"
+        "        scale = l2_scale\n"
+        "    elif dd >= l1_dd:\n"
+        "        scale = l1_scale\n"
+        "    else:\n"
+        "        scale = 1.0\n"
+        "\n"
+        "    n = len(ctx.selected)\n"
+        "    if n <= 0:\n"
+        "        return PositionSizingResult(weights=[], budget_scale=scale)\n"
+        "    if n == 1:\n"
+        "        return PositionSizingResult(weights=[1.0], budget_scale=scale)\n"
+        "\n"
+        "    scores = [max(float(c.score), 0.0) for c in ctx.selected]\n"
+        "    s_min = min(scores)\n"
+        "    s_span = max(scores) - s_min\n"
+        "    if s_span > 1e-6 and tilt > 0.0:\n"
+        "        raw = [1.0 + tilt * ((s - s_min) / s_span) for s in scores]\n"
+        "    else:\n"
+        "        raw = [1.0] * n\n"
+        "\n"
+        "    total = sum(raw)\n"
+        "    weights = [w / total for w in raw]\n"
+        "    # 单票权重上限仅在候选数足以撑满 100% 时生效\n"
+        "    eff_cap = max(max_w, 1.0 / n)\n"
+        "    for _ in range(4):\n"
+        "        capped = [min(w, eff_cap) for w in weights]\n"
+        "        rem = 1.0 - sum(capped)\n"
+        "        if rem <= 1e-9:\n"
+        "            weights = capped\n"
+        "            break\n"
+        "        free = [i for i, w in enumerate(capped) if w < eff_cap - 1e-9]\n"
+        "        if not free:\n"
+        "            weights = capped\n"
+        "            break\n"
+        "        free_sum = sum(weights[i] for i in free)\n"
+        "        if free_sum <= 1e-12:\n"
+        "            break\n"
+        "        for i in free:\n"
+        "            capped[i] += rem * (weights[i] / free_sum)\n"
+        "        weights = capped\n"
+        "\n"
+        "    norm = sum(weights)\n"
+        "    weights = [w / norm for w in weights] if norm > 0 else [1.0 / n] * n\n"
+        "    return PositionSizingResult(weights=weights, budget_scale=scale)\n"
+    ),
+}
+
+TEMPLATES = (TEMPLATE_BLANK, TEMPLATE_VOL_TARGET, TEMPLATE_DRAWDOWN, TEMPLATE_STRONG_LEADER_DRAWDOWN)

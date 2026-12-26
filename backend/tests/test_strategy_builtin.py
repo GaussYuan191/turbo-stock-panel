@@ -17,7 +17,7 @@ from app.strategy.scoring import effective_scoring_directions
 STRATEGY_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy"
 BUILTIN_DIR = STRATEGY_DIR / "builtin"
 RESEARCH_DIR = STRATEGY_DIR / "research"
-EXPECTED_BUILTIN_COUNT = 57
+EXPECTED_BUILTIN_COUNT = 58
 
 
 def _build_engine() -> StrategyEngine:

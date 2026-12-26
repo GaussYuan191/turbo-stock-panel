@@ -74,6 +74,7 @@ DEFAULT_BUILTIN_POOL: list[str] = [
     "consecutive_limit_ups",
     "chanlun_trading",
     "custom_30m_reversal_scanner",
+    "strong_leader_rotation",
 ]
 
 DEFAULT_BUILTIN_GROUP_MAP: dict[str, str | None] = {
@@ -83,6 +84,7 @@ DEFAULT_BUILTIN_GROUP_MAP: dict[str, str | None] = {
     "ma_convergence_breakout": "00b04cdf3c3b4493bbf2d871fc12fc7f",
     "bullish_alignment": "00b04cdf3c3b4493bbf2d871fc12fc7f",
     "low_volatility_leader": "00b04cdf3c3b4493bbf2d871fc12fc7f",
+    "strong_leader_rotation": "00b04cdf3c3b4493bbf2d871fc12fc7f",
     # 放量突破
     "platform_consolidation_breakout": "16829237b35b44a8b1a5f2914e7c0b9a",
     "volume_price_surge": "16829237b35b44a8b1a5f2914e7c0b9a",

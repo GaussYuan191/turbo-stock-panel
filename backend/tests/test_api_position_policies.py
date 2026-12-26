@@ -38,7 +38,22 @@ def test_templates_endpoint(client: TestClient) -> None:
     r = client.get("/api/backtest/position-policies/templates")
     assert r.status_code == 200
     keys = [t["key"] for t in r.json()["templates"]]
-    assert keys == ["blank", "vol_target", "drawdown"]
+    assert keys == ["blank", "vol_target", "drawdown", "strong_leader_drawdown"]
+
+
+def test_validate_ok_for_strong_leader_drawdown_template(client: TestClient) -> None:
+    r = client.post(
+        "/api/backtest/position-policies/validate",
+        json={
+            "label": pp.TEMPLATE_STRONG_LEADER_DRAWDOWN["meta"]["label"],
+            "params": pp.TEMPLATE_STRONG_LEADER_DRAWDOWN["meta"]["params"],
+            "code": pp.TEMPLATE_STRONG_LEADER_DRAWDOWN["code"],
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"], body["issues"]
+    assert body["smoke"]["weights"] and abs(sum(body["smoke"]["weights"]) - 1.0) < 1e-3
 
 
 def test_validate_rejects_bad_code(client: TestClient) -> None:
