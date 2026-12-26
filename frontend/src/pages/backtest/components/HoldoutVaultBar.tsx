@@ -158,7 +158,29 @@ export function HoldoutVaultBar({ className = '' }: { className?: string }) {
                 </div>
                 {mode === 'rolling_days' ? (
                   <div>
-                    <label className="mb-1 block text-secondary">盲测窗口天数（14~1095）</label>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label className="text-secondary">盲测窗口天数（14~1095）</label>
+                      <div className="flex items-center gap-1">
+                        {[
+                          { label: '180天', days: '180' },
+                          { label: '1年', days: '365' },
+                          { label: '2年', days: '730' },
+                        ].map((p) => (
+                          <button
+                            key={p.days}
+                            type="button"
+                            onClick={() => setHoldoutDays(p.days)}
+                            className={`rounded border px-1.5 py-0 text-[10px] leading-4 ${
+                              holdoutDays === p.days
+                                ? 'border-accent/50 bg-accent/15 text-accent font-medium'
+                                : 'border-border bg-base text-muted hover:text-foreground'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <input
                       type="number"
                       min={14}

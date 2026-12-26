@@ -56,6 +56,10 @@ class OverfitLabRunRequest(BaseModel):
     n_synthetic_markets: int = Field(default=20, ge=0, le=100)
     synthetic_stocks: int = Field(default=80, ge=30, le=200)
     synthetic_bars: int = Field(default=240, ge=120, le=500)
+    holdout_mode: Literal["respect_vault", "evaluate_holdout"] = "respect_vault"
+    enable_param_perturbation: bool = True
+    max_param_neighbors: int = Field(default=10, ge=0, le=20)
+    purge_bars: int = Field(default=5, ge=0, le=30)
     seed: int = 42
 
 
@@ -82,6 +86,10 @@ def _build_config(req: OverfitLabRunRequest) -> OverfitLabConfig:
         n_synthetic_markets=req.n_synthetic_markets,
         synthetic_stocks=req.synthetic_stocks,
         synthetic_bars=req.synthetic_bars,
+        holdout_mode=req.holdout_mode,
+        enable_param_perturbation=req.enable_param_perturbation,
+        max_param_neighbors=req.max_param_neighbors,
+        purge_bars=req.purge_bars,
         seed=req.seed,
     )
 
@@ -198,6 +206,10 @@ async def run_validation_stream(
     n_synthetic_markets: int = 20,
     synthetic_stocks: int = 80,
     synthetic_bars: int = 240,
+    holdout_mode: Literal["respect_vault", "evaluate_holdout"] = "respect_vault",
+    enable_param_perturbation: bool = True,
+    max_param_neighbors: int = 10,
+    purge_bars: int = 5,
     seed: int = 42,
     request_id: Annotated[str | None, Query(pattern=r"^[a-zA-Z0-9_-]{1,80}$")] = None,
 ):
@@ -224,6 +236,10 @@ async def run_validation_stream(
             n_synthetic_markets=n_synthetic_markets,
             synthetic_stocks=synthetic_stocks,
             synthetic_bars=synthetic_bars,
+            holdout_mode=holdout_mode,
+            enable_param_perturbation=enable_param_perturbation,
+            max_param_neighbors=max_param_neighbors,
+            purge_bars=purge_bars,
             seed=seed,
         )
     except ValueError as exc:

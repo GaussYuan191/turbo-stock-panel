@@ -22,7 +22,105 @@ def test_generate_synthetic_random_panel_zero_drift_and_limits():
 
     chg = p1["change_pct"].to_numpy()
     assert float(np.max(np.abs(chg))) <= 0.10
-    assert abs(float(np.mean(chg))) < 0.002
+    # 对偶路径成对抵消漂移，严格因果且无事后去均值前视
+    p_anti = lab_engine._generate_synthetic_random_panel(n_days=120, n_stocks=30, seed=7, antithetic=True)
+    assert float(np.max(np.abs(p_anti["change_pct"].to_numpy()))) <= 0.10
+    paired_mean = 0.5 * (float(np.mean(chg)) + float(np.mean(p_anti["change_pct"].to_numpy())))
+    assert abs(paired_mean) < 0.002
+
+
+def test_equal_weight_benchmark_and_param_neighbors():
+    from app.backtest.matrix import (
+        build_market_data_matrix,
+        build_market_matrix_from_signals,
+        make_signal_matrix,
+    )
+
+    panel = lab_engine._generate_synthetic_random_panel(n_days=100, n_stocks=15, seed=19)
+    market = build_market_data_matrix(panel, field_columns={"signal_limit_up", "signal_limit_down"})
+    sig = make_signal_matrix(
+        market.shape,
+        entry=np.zeros(market.shape, dtype=np.uint8),
+        exit=np.zeros(market.shape, dtype=np.uint8),
+    )
+    mm = build_market_matrix_from_signals(market, sig, entry_delay_bars=1, exit_delay_bars=1)
+    bench = lab_engine._compute_equal_weight_benchmark(mm)
+    assert bench["bars"] == 100
+    assert bench["regime"] in ("bull", "bear", "range")
+    assert bench["is_short_sample"] is True
+    assert len(bench["labels"]) == 100
+
+    fake_strat = SimpleNamespace(
+        meta={
+            "params": [
+                {"id": "win", "label": "窗口", "type": "int", "default": 20, "min": 5, "max": 60, "step": 1},
+                {"id": "thr", "label": "阈值", "type": "float", "default": 1.5, "min": 0.5, "max": 3.0, "step": 0.1},
+                {"id": "flag", "label": "开关", "type": "bool", "default": True},
+            ]
+        }
+    )
+    neighbors = lab_engine._build_param_perturbation_neighbors(
+        fake_strat, {"win": 20, "thr": 1.5, "flag": True}, max_neighbors=4
+    )
+    assert len(neighbors) == 4
+    assert all(p["win"] != 20 or p["thr"] != 1.5 for _, p in neighbors)
+
+
+def test_verdict_distinguishes_bear_alpha_from_overfit():
+    common = dict(
+        random_placebo={"p_value_sharpe": 0.02, "z_score_sharpe": 2.3},
+        synthetic={"status": "ok", "n_ok": 20, "mean_sharpe": -0.2, "leak_suspect": False},
+        concentration={"total_pnl": 50_000, "pnl_ex_top3_trades": 30_000, "top3_symbols_share": 0.25},
+        basis_audit={"qfq_vs_hfq_sharpe_diff": 0.05},
+        dsr_ledger={"dsr": {"dsr_probability": 0.72, "n_trials": 2}},
+    )
+    # 熊市跑赢大盘 +22% 的策略不应被错杀为高危过拟合
+    v_bear_alpha = lab_engine._compute_verdict(
+        baselines={
+            "fill_sharpe_decay_pct": 0.10,
+            "slippage_sharpe_decay_pct": 0.10,
+            "open_t1": {"sharpe": 0.05, "total_return": 0.01, "excess_return": 0.22, "info_ratio": 0.90, "ir_dsr": 0.85},
+            "open_high_slip": {"sharpe": -0.05, "total_return": -0.01, "excess_return": 0.20, "info_ratio": 0.82},
+        },
+        market_context={"regime": "bear", "bars": 238},
+        temporal_oos={
+            "status": "ok",
+            "is_window": {"sharpe": 1.1},
+            "oos_window": {"sharpe": 0.05, "total_return": 0.01, "benchmark_return": -0.20, "excess_return": 0.21, "info_ratio": 0.88},
+            "sharpe_retention": 0.05,
+            "fold_beat_benchmark_ratio": 0.75,
+        },
+        param_robustness={"status": "ok", "plateau_survival_ratio": 0.80, "cscv": {"pbo": 0.15}},
+        random_windows={"n_trials": 40, "positive_ratio": 0.50, "beat_benchmark_ratio": 0.80, "excess_return_quantiles": {"p50": 0.06}, "sharpe_quantiles": {"p50": 0.1}},
+        random_universes={"n_trials": 40, "positive_ratio": 0.45, "beat_benchmark_ratio": 0.85, "excess_return_quantiles": {"p50": 0.15}, "return_cv": 0.5},
+        **common,
+    )
+    assert v_bear_alpha["status"] in ("passed", "watch")
+    assert v_bear_alpha["score"] >= 80
+
+    # 真正跑输大盘 + 参数孤峰的策略必须判为高危过拟合
+    v_overfit = lab_engine._compute_verdict(
+        baselines={
+            "fill_sharpe_decay_pct": 0.65,
+            "slippage_sharpe_decay_pct": 0.55,
+            "open_t1": {"sharpe": -0.5, "total_return": -0.28, "excess_return": -0.07, "info_ratio": -0.4, "ir_dsr": 0.2},
+            "open_high_slip": {"sharpe": -0.8, "total_return": -0.35, "excess_return": -0.14, "info_ratio": -0.6},
+        },
+        market_context={"regime": "bear", "bars": 238},
+        temporal_oos={
+            "status": "ok",
+            "is_window": {"sharpe": 1.4},
+            "oos_window": {"sharpe": -0.6, "total_return": -0.22, "benchmark_return": -0.15, "excess_return": -0.07, "info_ratio": -0.4},
+            "sharpe_retention": -0.4,
+            "fold_beat_benchmark_ratio": 0.25,
+        },
+        param_robustness={"status": "ok", "plateau_survival_ratio": 0.20, "cscv": {"pbo": 0.72}},
+        random_windows={"n_trials": 40, "positive_ratio": 0.20, "beat_benchmark_ratio": 0.30, "excess_return_quantiles": {"p50": -0.05}, "sharpe_quantiles": {"p50": -0.6}},
+        random_universes={"n_trials": 40, "positive_ratio": 0.15, "beat_benchmark_ratio": 0.30, "excess_return_quantiles": {"p50": -0.08}, "return_cv": 1.2},
+        **common,
+    )
+    assert v_overfit["status"] == "high_risk"
+    assert v_overfit["score"] < 50
 
 
 def test_slice_market_matrix_time_and_symbols():

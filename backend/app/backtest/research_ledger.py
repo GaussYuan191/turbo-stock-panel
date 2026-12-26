@@ -167,11 +167,18 @@ def compute_dsr_report(
     trial_sharpes: Sequence[float | None] = (),
     skewness: float | None = None,
     kurtosis: float | None = None,
+    periods_per_year: int = 252,
 ) -> dict[str, Any]:
-    """基于 stats_v2 计算期望最大夏普 (EM) 与 Deflated Sharpe 概率 (DSR)。"""
+    """基于 stats_v2 计算期望最大夏普 (EM) 与 Deflated Sharpe 概率 (DSR)。
+
+    输入 ``sharpe`` 与 ``trial_sharpes`` 为年化夏普，调用 ``stats_v2.deflated_sharpe_psr``
+    前按 ``sqrt(periods_per_year)`` 换算为每 bar（日频）夏普量纲，避免 z 值虚高放大。
+    """
     sr = _finite(sharpe)
     obs = _finite_int(n_obs)
     trials = max(1, int(n_trials or 1))
+    ppy = max(1, int(periods_per_year or 252))
+    scale = math.sqrt(float(ppy))
 
     clean_trial_sharpes = [
         fv
@@ -192,18 +199,18 @@ def compute_dsr_report(
     dsr_prob: float | None = None
     if sr is not None and obs is not None and obs >= 5:
         dsr_prob = stats_v2.deflated_sharpe_psr(
-            sharpe=sr,
+            sharpe=sr / scale,
             n_obs=obs,
             skewness=_finite(skewness),
             kurtosis=_finite(kurtosis),
-            expected_max_sharpe=em,
+            expected_max_sharpe=em / scale,
         )
 
     if dsr_prob is None:
         risk_level = "insufficient"
-    elif dsr_prob >= 0.95:
+    elif dsr_prob >= 0.90:
         risk_level = "low"
-    elif dsr_prob >= 0.75:
+    elif dsr_prob >= 0.70:
         risk_level = "medium"
     else:
         risk_level = "high"

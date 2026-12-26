@@ -69,7 +69,10 @@ def test_compute_dsr_report_penalizes_more_trials():
         sharpe=1.0, n_obs=252, n_trials=100, trial_sharpes=[0.1, 0.4, 0.8, 1.0, -0.2]
     )
     assert r_one["expected_max_sharpe"] == 0.0
+    # 年化 SR=1.0, T=252 => z ≈ 1.0 (理论 PSR ≈ 0.841), 而非未缩放时的 1.0
+    assert 0.78 < r_one["dsr_probability"] < 0.90
     assert r_many["expected_max_sharpe"] > 0.0
+    assert r_many["dsr_probability"] < 0.55
     assert r_many["dsr_probability"] < r_one["dsr_probability"]
     assert r_many["variance_source"] == "empirical"
 

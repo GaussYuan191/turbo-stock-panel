@@ -43,6 +43,8 @@ export interface LabStrategyItem {
     status: 'passed' | 'watch' | 'high_risk' | null
     start: string | null
     end: string | null
+    holdout_mode?: string | null
+    market_regime?: 'bull' | 'bear' | 'range' | null
   } | null
 }
 
@@ -57,6 +59,107 @@ export interface CompactBacktestStats {
   n_trades: number
   trading_days: number
   final_equity: number | null
+  excess_return?: number | null
+  info_ratio?: number | null
+  ir_dsr?: number | null
+}
+
+export interface MarketContextInfo {
+  benchmark_total_return: number
+  benchmark_annual_return: number
+  benchmark_sharpe: number
+  benchmark_max_drawdown: number
+  regime: 'bull' | 'bear' | 'range'
+  bars: number
+  years_approx: number
+  is_short_sample: boolean
+  sample_warning: string | null
+}
+
+export interface HoldoutVaultRunInfo {
+  vault_enabled: boolean
+  mode_requested: 'respect_vault' | 'evaluate_holdout'
+  mode_applied: 'respect_vault' | 'evaluate_holdout' | 'none'
+  cutoff_date: string | null
+  requested_start: string
+  requested_end: string
+  effective_start: string
+  effective_end: string
+  clamped: boolean
+  evaluated: boolean
+  purge_bars: number
+  warning: string | null
+}
+
+export interface TemporalOosWindow extends CompactBacktestStats {
+  start: string
+  end: string
+  bars: number
+  benchmark_return: number
+  placebo_p?: number | null
+}
+
+export interface TemporalOosInfo {
+  status: 'ok' | 'skipped'
+  split_type: 'holdout_vault' | 'auto_70_30' | 'insufficient'
+  purge_bars: number
+  is_window: TemporalOosWindow | null
+  oos_window: TemporalOosWindow | null
+  sharpe_retention: number | null
+  oos_placebo_p: number | null
+  folds: Array<{
+    fold: number
+    start: string
+    end: string
+    bars: number
+    total_return: number | null
+    sharpe: number | null
+    max_drawdown: number | null
+    n_trades: number
+    benchmark_return: number
+    excess_return: number | null
+    beat_benchmark: boolean
+  }>
+  fold_positive_ratio: number | null
+  fold_beat_benchmark_ratio: number | null
+}
+
+export interface CscvInfo {
+  status: string
+  reason?: string
+  pbo: number | null
+  prob_oos_loss?: number | null
+  median_logit?: number | null
+  mean_oos_rank_pct?: number | null
+  n_segments?: number
+  n_candidates?: number
+  n_splits?: number
+  risk_level?: 'low' | 'medium' | 'high'
+  logit_histogram?: Array<{
+    bin_start: number
+    bin_end: number
+    count: number
+    is_overfit: boolean
+  }>
+}
+
+export interface ParamRobustnessInfo {
+  status: 'ok' | 'skipped'
+  reason?: string
+  n_neighbors?: number
+  baseline_sharpe?: number | null
+  median_neighbor_sharpe?: number | null
+  sharpe_retention?: number | null
+  plateau_survival_ratio?: number | null
+  cscv?: CscvInfo
+  neighbors?: Array<{
+    label: string
+    params: Record<string, any>
+    total_return: number | null
+    sharpe: number | null
+    max_drawdown: number | null
+    n_trades: number
+  }>
 }
 
 export interface OverfitCheckItem {
@@ -112,6 +215,8 @@ export interface OverfitLabReport {
   execution_backend: string
   config: Record<string, any>
   matrix_shape: { bars: number; symbols: number }
+  market_context?: MarketContextInfo
+  holdout_vault?: HoldoutVaultRunInfo
   baselines: {
     close_t: CompactBacktestStats | null
     open_t1: CompactBacktestStats
@@ -121,18 +226,25 @@ export interface OverfitLabReport {
     fill_return_decay_pct: number | null
     slippage_sharpe_decay_pct: number | null
   }
+  temporal_oos?: TemporalOosInfo
+  param_robustness?: ParamRobustnessInfo
   random_windows: {
     n_trials: number
     positive_ratio: number | null
+    beat_benchmark_ratio?: number | null
     sharpe_positive_ratio: number | null
     return_quantiles: QuantileStats
+    excess_return_quantiles?: QuantileStats
     sharpe_quantiles: QuantileStats
     drawdown_quantiles: QuantileStats
     return_histogram: HistBin[]
+    excess_histogram?: HistBin[]
     samples: Array<{
       start: string
       end: string
       bars: number
+      benchmark_return?: number | null
+      excess_return?: number | null
       total_return: number | null
       sharpe: number | null
       max_drawdown: number | null
@@ -144,7 +256,9 @@ export interface OverfitLabReport {
     universe_size: number
     subsample_ratio: number
     positive_ratio: number | null
+    beat_benchmark_ratio?: number | null
     return_quantiles: QuantileStats
+    excess_return_quantiles?: QuantileStats
     sharpe_quantiles: QuantileStats
     return_cv: number | null
     return_histogram: HistBin[]
@@ -215,9 +329,11 @@ export interface OverfitLabReport {
   dsr_ledger: LedgerSummary
   verdict: {
     score: number
+    base_score?: number
     status: 'passed' | 'watch' | 'high_risk'
     summary: string
     checks: OverfitCheckItem[]
+    penalties?: Array<{ reason: string; points: number }>
   }
   elapsed_ms: number
 }
@@ -240,6 +356,9 @@ export interface OverfitRunParams {
   n_synthetic_markets: number
   synthetic_stocks: number
   synthetic_bars: number
+  holdout_mode: 'respect_vault' | 'evaluate_holdout'
+  enable_param_perturbation: boolean
+  purge_bars: number
   seed: number
 }
 

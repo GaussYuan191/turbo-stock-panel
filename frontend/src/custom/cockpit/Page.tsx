@@ -22,6 +22,7 @@ import { api, type CockpitSession, type CockpitSnapshot } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
+import { regimeBadgeCls, regimeShortLabel } from '@/lib/strategyRegime'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { toast } from '@/components/Toast'
@@ -336,6 +337,12 @@ export function CockpitPage() {
     enabled: activeSession === 'tail',
     staleTime: 60_000,
   })
+  const strategiesQuery = useQuery({
+    queryKey: ['cockpit-strategies-meta'],
+    queryFn: () => api.screenerStrategies(undefined, 'all'),
+    enabled: activeSession === 'tail',
+    staleTime: 5 * 60_000,
+  })
   const closingQuery = useQuery({
     queryKey: ['cockpit-closing-session'],
     queryFn: () => api.researchClosingSession(),
@@ -392,18 +399,28 @@ export function CockpitPage() {
                 { label: '事件日历', to: '/event-calendar' },
               ]
 
+  const strategyMetaMap = new Map(
+    (strategiesQuery.data?.presets ?? []).map(p => [p.id, p]),
+  )
+
   const screenerHighlights = (() => {
     const raw = screenerQuery.data?.results ?? {}
-    return Object.entries(raw)
-      .map(([id, item]) => ({
-        id,
-        name: id,
-        count: item?.total ?? item?.rows?.length ?? 0,
-        rows: (item?.rows ?? []).slice(0, 5),
-      }))
+    const mapped = Object.entries(raw)
+      .map(([id, item]) => {
+        const meta = strategyMetaMap.get(id)
+        return {
+          id,
+          name: meta?.name || id,
+          regimeLabel: meta?.regime_label ?? null,
+          archived: Boolean(meta?.library?.archived),
+          count: item?.total ?? item?.rows?.length ?? 0,
+          rows: (item?.rows ?? []).slice(0, 5),
+        }
+      })
       .filter(s => s.count > 0)
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 8)
+    const activeOnly = mapped.filter(s => !s.archived)
+    const chosen = activeOnly.length > 0 ? activeOnly : mapped
+    return chosen.sort((a, b) => b.count - a.count).slice(0, 8)
   })()
 
   return (
@@ -687,9 +704,21 @@ export function CockpitPage() {
                   <div className="mt-2 divide-y divide-border/40 max-h-[320px] overflow-y-auto">
                     {screenerHighlights.map(s => (
                       <div key={s.id} className="py-2 text-xs space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-foreground">{s.name}</span>
-                          <span className="font-mono text-[11px] text-accent">{s.count} 只</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium text-foreground truncate" title={`${s.name} (${s.id})`}>{s.name}</span>
+                            {s.regimeLabel && (
+                              <span className={cn('shrink-0 rounded border px-1 py-0 text-[10px] leading-4', regimeBadgeCls(s.regimeLabel))}>
+                                {regimeShortLabel(s.regimeLabel)}
+                              </span>
+                            )}
+                            {s.archived && (
+                              <span className="shrink-0 rounded border border-border bg-elevated px-1 py-0 text-[10px] leading-4 text-muted">
+                                已归档
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono text-[11px] text-accent shrink-0">{s.count} 只</span>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {s.rows.map((r: { symbol?: string; name?: string }) => r.symbol ? (
