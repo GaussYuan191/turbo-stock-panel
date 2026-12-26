@@ -1148,6 +1148,15 @@ export function BacktestHistory() {
                                   去财务概况同步 →
                                 </Link>
                               )}
+                              {item.error && item.error.includes('市场环境') && (
+                                <Link
+                                  to="/regime"
+                                  onClick={e => e.stopPropagation()}
+                                  className="shrink-0 whitespace-nowrap rounded border border-accent/40 bg-accent/10 px-1.5 py-px text-accent hover:bg-accent/20"
+                                >
+                                  去市场环境补算 →
+                                </Link>
+                              )}
                             </div>
                           ) : (
                             <div className="ml-5 truncate text-[10px] text-muted">{item.strategy_id}</div>

@@ -24,6 +24,7 @@ import {
   friendlyStreamError,
   type JournalEntry,
   type JournalKnowledgeLink,
+  type JournalPlanConditionType,
   type JournalPlanVerdict,
   type JournalSections,
   type JournalTomorrowPlan,
@@ -201,6 +202,54 @@ export function JournalPage() {
     setDraft(prev => fn(prev))
     setDirty(true)
   }, [])
+
+  const verifyPlansMut = useMutation({
+    mutationFn: () => {
+      if (!activeDate) throw new Error('未确定目标交易日')
+      return api.journalVerifyPlans(activeDate)
+    },
+    onSuccess: res => {
+      if (res.verified_count === 0) {
+        toast('没有可自动初判的待核验结构化预案')
+        return
+      }
+      patchDraft(prev => ({ ...prev, prev_plan_verdicts: res.verdicts }))
+      toast(`已按收盘价自动初判 ${res.verified_count} 条预案，可手动调整后保存`, 'success')
+    },
+    onError: err => toast(String((err as Error)?.message ?? err), 'error'),
+  })
+
+  const planToMonitorMut = useMutation({
+    mutationFn: async (planId: string) => {
+      if (!activeDate) throw new Error('未确定目标交易日')
+      if (dirty || !savedEntry) {
+        await api.journalSave(activeDate, {
+          title: draft.title,
+          market_cycle: draft.market_cycle,
+          market_difficulty: draft.market_difficulty,
+          mindset: draft.mindset,
+          discipline_score: draft.discipline_score,
+          behavior_tags: draft.behavior_tags,
+          sections: draft.sections,
+          tomorrow_plans: draft.tomorrow_plans,
+          prev_plan_date: draft.prev_plan_date,
+          prev_plan_verdicts: draft.prev_plan_verdicts,
+          trade_notes: draft.trade_notes,
+          knowledge_links: draft.knowledge_links,
+          market_snapshot: bundle?.snapshot.market ?? null,
+        })
+        setDirty(false)
+      }
+      return api.journalPlanToMonitor(activeDate, planId)
+    },
+    onSuccess: res => {
+      qc.invalidateQueries({ queryKey: QK.journalSnapshot(selectedDate) })
+      qc.invalidateQueries({ queryKey: QK.monitorRules })
+      setDraft(prev => ({ ...prev, tomorrow_plans: res.entry.tomorrow_plans }))
+      toast(`已生成盘中监控规则：${res.rule.name}`, 'success')
+    },
+    onError: err => toast(String((err as Error)?.message ?? err), 'error'),
+  })
 
   const selectDate = useCallback((nextDate: string | undefined) => {
     setDirty(false)
@@ -571,6 +620,20 @@ export function JournalPage() {
                     }}
                   />
                 </div>
+
+                {draft.prev_plan_verdicts.length > 0 && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={verifyPlansMut.isPending}
+                      onClick={() => verifyPlansMut.mutate()}
+                      className="inline-flex items-center gap-1 rounded-btn border border-accent/35 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent hover:bg-accent/15 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={cn('h-3 w-3', verifyPlansMut.isPending && 'animate-spin')} />
+                      按收盘价自动初判
+                    </button>
+                  </div>
+                )}
 
                 <PrevPlanReviewCard
                   prevPlanDate={draft.prev_plan_date}
@@ -973,49 +1036,110 @@ export function JournalPage() {
                         {draft.tomorrow_plans.map((p, idx) => (
                           <div
                             key={p.id}
-                            className="grid grid-cols-1 gap-1.5 rounded-btn border border-border/80 bg-elevated/30 p-2 sm:grid-cols-[8rem_1fr_1fr_auto]"
+                            className="space-y-1.5 rounded-btn border border-border/80 bg-elevated/30 p-2"
                           >
-                            <input
-                              type="text"
-                              value={p.target}
-                              onChange={e => patchDraft(prev => ({
-                                ...prev,
-                                tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, target: e.target.value } : x)),
-                              }))}
-                              placeholder="方向/标的"
-                              className="rounded border border-border bg-surface px-2 py-1 text-xs text-foreground"
-                            />
-                            <input
-                              type="text"
-                              value={p.condition}
-                              onChange={e => patchDraft(prev => ({
-                                ...prev,
-                                tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, condition: e.target.value } : x)),
-                              }))}
-                              placeholder="若…（量能/竞价/情绪信号）"
-                              className="rounded border border-border bg-surface px-2 py-1 text-xs text-foreground"
-                            />
-                            <input
-                              type="text"
-                              value={p.action}
-                              onChange={e => patchDraft(prev => ({
-                                ...prev,
-                                tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, action: e.target.value } : x)),
-                              }))}
-                              placeholder="则…（应对动作/仓位约束）"
-                              className="rounded border border-border bg-surface px-2 py-1 text-xs text-foreground"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => patchDraft(prev => ({
-                                ...prev,
-                                tomorrow_plans: prev.tomorrow_plans.filter((_, i) => i !== idx),
-                              }))}
-                              className="rounded p-1 text-muted hover:text-rose-700 dark:hover:text-rose-400"
-                              aria-label="删除此条预案"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[8rem_1fr_1fr_auto]">
+                              <input
+                                type="text"
+                                value={p.target}
+                                onChange={e => patchDraft(prev => ({
+                                  ...prev,
+                                  tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, target: e.target.value } : x)),
+                                }))}
+                                placeholder="方向/标的"
+                                className="rounded border border-border bg-surface px-2 py-1 text-xs text-foreground"
+                              />
+                              <input
+                                type="text"
+                                value={p.condition}
+                                onChange={e => patchDraft(prev => ({
+                                  ...prev,
+                                  tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, condition: e.target.value } : x)),
+                                }))}
+                                placeholder="若…（量能/竞价/情绪信号）"
+                                className="rounded border border-border bg-surface px-2 py-1 text-xs text-foreground"
+                              />
+                              <input
+                                type="text"
+                                value={p.action}
+                                onChange={e => patchDraft(prev => ({
+                                  ...prev,
+                                  tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, action: e.target.value } : x)),
+                                }))}
+                                placeholder="则…（应对动作/仓位约束）"
+                                className="rounded border border-border bg-surface px-2 py-1 text-xs text-foreground"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => patchDraft(prev => ({
+                                  ...prev,
+                                  tomorrow_plans: prev.tomorrow_plans.filter((_, i) => i !== idx),
+                                }))}
+                                className="rounded p-1 text-muted hover:text-rose-700 dark:hover:text-rose-400"
+                                aria-label="删除此条预案"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <input
+                                type="text"
+                                value={p.symbol ?? ''}
+                                onChange={e => patchDraft(prev => ({
+                                  ...prev,
+                                  tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, symbol: e.target.value.toUpperCase() } : x)),
+                                }))}
+                                placeholder="证券代码 如 600519.SH"
+                                className="w-36 rounded border border-border bg-surface px-2 py-1 font-mono text-[11px] text-foreground"
+                              />
+                              <select
+                                value={p.condition_type ?? 'text'}
+                                onChange={e => patchDraft(prev => ({
+                                  ...prev,
+                                  tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, condition_type: e.target.value as JournalPlanConditionType } : x)),
+                                }))}
+                                className="rounded border border-border bg-surface px-2 py-1 text-[11px] text-foreground"
+                              >
+                                <option value="text">纯文本</option>
+                                <option value="price_above">突破价格</option>
+                                <option value="price_below">跌破价格</option>
+                                <option value="pct_above">涨幅 ≥ %</option>
+                                <option value="pct_below">跌幅 ≤ %</option>
+                              </select>
+                              {(p.condition_type ?? 'text') !== 'text' && (
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={p.trigger_value ?? ''}
+                                  onChange={e => {
+                                    const raw = e.target.value
+                                    const parsed = raw === '' ? null : Number(raw)
+                                    patchDraft(prev => ({
+                                      ...prev,
+                                      tomorrow_plans: prev.tomorrow_plans.map((x, i) => (i === idx ? { ...x, trigger_value: parsed != null && Number.isFinite(parsed) ? parsed : null } : x)),
+                                    }))
+                                  }}
+                                  placeholder="触发阈值"
+                                  className="w-24 rounded border border-border bg-surface px-2 py-1 font-mono text-[11px] text-foreground"
+                                />
+                              )}
+                              <div className="ml-auto flex items-center gap-1.5">
+                                {p.linked_rule_id ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">
+                                    <CheckCircle2 className="h-3 w-3" />已建监控
+                                  </span>
+                                ) : p.symbol && p.condition_type && p.condition_type !== 'text' && p.trigger_value != null ? (
+                                  <button
+                                    type="button"
+                                    disabled={planToMonitorMut.isPending}
+                                    onClick={() => planToMonitorMut.mutate(p.id)}
+                                    className="rounded-btn border border-accent/35 bg-accent/10 px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/15 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    转盘中预警
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
                           </div>
                         ))}
                       </div>

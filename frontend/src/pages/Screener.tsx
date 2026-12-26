@@ -174,6 +174,17 @@ export function Screener() {
   const [expiredCounts, setExpiredCounts] = useState<Record<string, number>>({})
   // 各策略显示上限 (null = 全部)
   const [strategyLimits, setStrategyLimits] = useState<Record<string, number | null>>({})
+  // T05: 跨策略共振榜 (纯前端聚合 effectiveResults, 零额外请求)
+  const [resonanceOpen, setResonanceOpen] = useState(false)
+  const [resonanceMinHits, setResonanceMinHits] = useState(2)
+  useEffect(() => {
+    if (!resonanceOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setResonanceOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [resonanceOpen])
   // run_all 渐进式返回后仍在后台计算的策略 (startedAt 为后端时钟, 用于判断缓存新旧)
   const [pendingRun, setPendingRun] = useState<{ ids: string[]; startedAt: number; taskId?: string } | null>(null)
   const pendingRunIds = useMemo(() => new Set(pendingRun?.ids ?? []), [pendingRun])
@@ -671,6 +682,34 @@ export function Screener() {
     }
     return merged
   }, [effectiveResults])
+
+  // T05: 跨策略共振聚合列表 (按命中策略数降序)
+  const resonanceRows = useMemo(() => {
+    if (!effectiveResults) return []
+    const map = new Map<string, { symbol: string; name: string; close?: number; change_pct?: number; strategies: string[] }>()
+    for (const [sid, res] of Object.entries(effectiveResults)) {
+      const sname = strategyIdToName[sid] ?? sid
+      for (const row of res.rows) {
+        const sym = String(row.symbol || '')
+        if (!sym) continue
+        const existing = map.get(sym)
+        if (existing) {
+          if (!existing.strategies.includes(sname)) existing.strategies.push(sname)
+        } else {
+          map.set(sym, {
+            symbol: sym,
+            name: String(row.name || sym),
+            close: row.close ?? row.price,
+            change_pct: row.change_pct,
+            strategies: [sname],
+          })
+        }
+      }
+    }
+    return Array.from(map.values())
+      .filter(item => item.strategies.length >= resonanceMinHits)
+      .sort((a, b) => b.strategies.length - a.strategies.length)
+  }, [effectiveResults, strategyIdToName, resonanceMinHits])
 
   // 计算当前策略的失效行: 今日曾命中但当前已不命中。
   const expiredRows = useMemo(() => {
@@ -1459,6 +1498,19 @@ export function Screener() {
                   )}
                 </h2>
                 <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setResonanceOpen(v => !v)}
+                    className={`inline-flex h-7 items-center gap-1 rounded-btn border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                      resonanceOpen
+                        ? 'border-accent bg-accent/15 text-accent'
+                        : 'border-border bg-surface text-secondary hover:border-accent/40 hover:text-accent'
+                    }`}
+                    title="纯前端聚合当前已运行策略的共同命中标的（零额外请求）"
+                  >
+                    跨策略共振
+                    {resonanceRows.length > 0 && <span className="font-mono text-[10px]">({resonanceRows.length})</span>}
+                  </button>
                   {(showAll ? allRows.length > 0 : !!result?.rows.length) && (
                     <div className="inline-flex items-stretch h-7 rounded-btn border border-border bg-surface overflow-hidden">
                       <button
@@ -1783,6 +1835,84 @@ export function Screener() {
         open={showStore}
         onClose={() => setShowStore(false)}
       />
+
+      {resonanceOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={() => setResonanceOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[80vh] flex flex-col overflow-hidden rounded-card border border-border bg-surface shadow-2xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">跨策略共振榜（当前已运行策略聚合）</h3>
+                <p className="text-[11px] text-muted">纯前端聚合，零额外请求；点击标的直接打开个股详情与仓位体检（Esc 关闭）</p>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs">
+                {[2, 3, 4].map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setResonanceMinHits(n)}
+                    className={`rounded-btn border px-2 py-0.5 cursor-pointer ${
+                      resonanceMinHits === n ? 'border-accent bg-accent/15 text-accent font-medium' : 'border-border text-secondary hover:text-foreground'
+                    }`}
+                  >
+                    ≥{n}策略
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setResonanceOpen(false)}
+                  className="ml-2 rounded-btn border border-border px-2.5 py-0.5 text-secondary hover:text-foreground cursor-pointer"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4">
+              {resonanceRows.length === 0 ? (
+                <div className="py-10 text-center text-xs text-muted">
+                  当前没有同时命中 ≥{resonanceMinHits} 个策略的标的，可降低筛选阈值或先运行全部策略。
+                </div>
+              ) : (
+                <div className="divide-y divide-border/50 text-xs">
+                  {resonanceRows.slice(0, 100).map(item => (
+                    <div key={item.symbol} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResonanceOpen(false)
+                          setPreviewSymbol(item.symbol)
+                        }}
+                        className="flex items-center gap-2 hover:text-accent cursor-pointer"
+                      >
+                        <span className="font-medium text-foreground">{item.name}</span>
+                        <span className="font-mono text-[11px] text-muted">{item.symbol}</span>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full bg-accent/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                          {item.strategies.length} 策略共振
+                        </span>
+                        {item.strategies.slice(0, 5).map(sn => (
+                          <span key={sn} className="rounded border border-border bg-base px-1.5 py-0.5 text-[10px] text-secondary">
+                            {sn}
+                          </span>
+                        ))}
+                        {item.strategies.length > 5 && (
+                          <span className="text-[10px] text-muted">+{item.strategies.length - 5}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   )
 }

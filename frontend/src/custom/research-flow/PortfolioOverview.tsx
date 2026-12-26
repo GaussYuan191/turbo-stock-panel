@@ -689,13 +689,31 @@ export default function PortfolioOverview() {
 function Concentration({ account, data }: { account: string; data?: import('@/lib/api').PortfolioWeights }) {
   const client = useQueryClient()
   const limits = useQuery({ queryKey: QK.portfolioLimits, queryFn: api.portfolioLimits })
+  const cashQuery = useQuery({ queryKey: QK.portfolioCash, queryFn: api.riskAccountCashList })
+  const corrQuery = useQuery({
+    queryKey: QK.portfolioCorrelation(account === '__ALL__' ? '' : account),
+    queryFn: () => api.riskPortfolioCorrelation({ account: account === '__ALL__' ? undefined : account, days: 20 }),
+    staleTime: 60_000,
+  })
   const [input, setInput] = useState('')
+  const [cashInput, setCashInput] = useState('')
   const save = useMutation({ mutationFn: api.setPortfolioLimit, onSuccess: v => client.setQueryData(QK.portfolioLimits, v) })
+  const saveCash = useMutation({
+    mutationFn: (cash: number) => api.riskAccountCashSave(account === '__ALL__' ? DEFAULT_ACCOUNT : account, cash),
+    onSuccess: v => {
+      client.setQueryData(QK.portfolioCash, { accounts: v.accounts })
+      setCashInput('')
+      toast('已保存账户现金', 'success')
+    },
+  })
   if (!data) return null
   const pct = (v: number) => (100 * v).toFixed(1) + '%'
   const stocks = Object.entries(data.stocks).sort((a,b) => b[1] - a[1])
   const top = stocks.slice(0, 5)
   const rule = limits.data?.rules[account]
+  const cashKey = account === '__ALL__' ? DEFAULT_ACCOUNT : account
+  const savedCash = cashQuery.data?.accounts?.[cashKey]
+  const corrData = corrQuery.data
   return <section className="mb-4 space-y-2 rounded-card border border-border bg-surface p-3 text-xs text-secondary">
     <strong>持仓集中度 · 估值覆盖 {stocks.length}/{stocks.length + data.missing.length} 只 · 可估值市值，不含现金</strong>
     {top.length > 0 && <>
@@ -714,5 +732,47 @@ function Concentration({ account, data }: { account: string; data?: import('@/li
       <Link to="/monitor" className="text-accent">监控记录</Link>
       {(save.isError || limits.isError) && <span role="alert">提醒设置读写失败</span>}
     </div>
+    {/* T06: 账户现金与真实总仓位 % */}
+    <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2">
+      <span>账户现金（{cashKey}）：{savedCash != null ? `¥${savedCash.toLocaleString()}` : '未录入'}</span>
+      <input
+        aria-label="账户可用现金"
+        type="number"
+        min="0"
+        step="1000"
+        placeholder="输入现金金额"
+        className="h-7 w-28 rounded-input border border-border bg-base px-2 text-xs font-mono text-foreground"
+        value={cashInput}
+        onChange={e => setCashInput(e.target.value)}
+      />
+      <button
+        type="button"
+        disabled={saveCash.isPending || cashInput === '' || !(Number(cashInput) >= 0)}
+        onClick={() => saveCash.mutate(Number(cashInput))}
+        className="inline-flex h-7 items-center rounded-btn border border-border bg-elevated px-2.5 text-xs font-medium text-foreground hover:border-accent/50 disabled:opacity-45 cursor-pointer"
+      >
+        保存现金
+      </button>
+    </div>
+    {/* T06: 20日持仓收益相关性预警 */}
+    {corrData && corrData.symbols.length >= 2 && (
+      <div className="border-t border-border/50 pt-2 space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium text-foreground">近 {corrData.window_days} 日持仓收益相关性</span>
+          <span className="text-[11px] text-muted">{corrData.symbols.length} 只标的 · 高相关阈值 ≥ 0.75</span>
+        </div>
+        {corrData.high_corr_pairs.length === 0 ? (
+          <p className="text-[11px] text-muted">当前持仓未检测到高相关组合对（分散度良好）。</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {corrData.high_corr_pairs.slice(0, 6).map(p => (
+              <span key={`${p.a}-${p.b}`} className="rounded border border-warning/35 bg-warning/10 px-2 py-0.5 text-[11px] text-warning">
+                {p.a_name} ↔ {p.b_name}：r = {p.corr.toFixed(2)}（{p.samples}日）
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
   </section>
 }

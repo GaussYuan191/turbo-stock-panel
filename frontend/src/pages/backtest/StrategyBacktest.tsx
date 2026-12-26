@@ -3100,6 +3100,14 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         {result?.error && (
           <div className="text-sm text-danger bg-danger/10 border border-danger/30 rounded-btn px-3 py-2">
             {result.error}
+            {(result.error.includes('财务') || result.error.includes('分红')) && (
+              <Link
+                to="/financials"
+                className="ml-2 inline-flex items-center rounded border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs text-warning hover:bg-warning/20"
+              >
+                去财务概况同步 →
+              </Link>
+            )}
             {regimeGapStart && (
               <RegimeRecomputeButton
                 from={regimeGapStart}
@@ -3115,6 +3123,14 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         {backtestTask?.error && (
           <div className="text-sm text-danger bg-danger/10 border border-danger/30 rounded-btn px-3 py-2">
             <div>{backtestTask.error}</div>
+            {(backtestTask.error.includes('财务') || backtestTask.error.includes('分红')) && (
+              <Link
+                to="/financials"
+                className="mt-1.5 inline-flex items-center rounded border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs text-warning hover:bg-warning/20"
+              >
+                去财务概况同步 →
+              </Link>
+            )}
             {result && (
               <div className="mt-1 text-xs text-secondary">本次回测未生成新结果，下方仍展示上一次成功结果。</div>
             )}

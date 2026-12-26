@@ -7,7 +7,7 @@ export type NavLayout = { v: 1; items: NavNode[] }
 export type RecommendedNavGroupSpec = { id: string; label: string; pages: readonly string[] }
 export type ResolveNavLayoutOptions = { defaultGrouped?: boolean }
 
-export const RECOMMENDED_NAV_TOP_PAGES: readonly string[] = ['/', '/watchlist']
+export const RECOMMENDED_NAV_TOP_PAGES: readonly string[] = ['/', '/cockpit', '/watchlist']
 
 export const KNOWLEDGE_GROUP_SPEC: RecommendedNavGroupSpec = {
   id: 'group:knowledge',

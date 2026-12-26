@@ -226,7 +226,12 @@ export const QK = {
   monitorRules:         ['monitor-rules'] as const,
   monitorRuleOptions:   ['monitor-rule-options'] as const,
   lots:                 ['lots'] as const,
+  lotsClosed:           (account?: string) => ['lots-closed', account ?? ''] as const,
   lotsKline:            (symbols: string) => ['lots-kline', symbols] as const,
+  preTradeRisk:         (symbol: string, paramsKey: string) => ['pre-trade-risk', symbol, paramsKey] as const,
+  portfolioCash:        ['portfolio-cash'] as const,
+  portfolioCorrelation: (account?: string) => ['portfolio-correlation', account ?? ''] as const,
+  cockpitSnapshot:      (session?: string) => ['cockpit-snapshot', session ?? 'auto'] as const,
 
   // 模拟盘 (多账户: 键按账户隔离; paperAll 作账户无关失效前缀)
   paperAll:             ['paper'] as const,

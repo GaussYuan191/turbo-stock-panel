@@ -490,6 +490,44 @@ export function JournalAnalyticsView({
         </div>
       </div>
 
+      {/* T07: 行为/错题标签实盘盈亏金额化归因 */}
+      <div className="rounded-card border border-border bg-surface/90 p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-medium text-foreground">行为标签实盘盈亏归因（错题金额化）</div>
+          {stats?.realized_summary && stats.realized_summary.total_trades > 0 && (
+            <div className="text-[11px] font-mono text-muted">
+              已平仓 {stats.realized_summary.total_trades} 笔 · 累计净盈亏{' '}
+              <span className={(stats.realized_summary.total_realized_pnl ?? 0) >= 0 ? 'text-bull' : 'text-bear'}>
+                ¥{(stats.realized_summary.total_realized_pnl ?? 0).toLocaleString()}
+              </span>
+              {stats.realized_summary.avg_r_multiple != null && ` · 均值 ${stats.realized_summary.avg_r_multiple}R`}
+            </div>
+          )}
+        </div>
+        {(stats?.behavior_pnl_attribution ?? []).length === 0 ? (
+          <div className="text-xs text-muted">暂无带标签的已平仓交易记录。在「持仓提醒 → 平仓/减仓」或每日复盘中标记行为标签后自动汇总真实损益金额。</div>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {stats!.behavior_pnl_attribution!.map(item => (
+              <div key={item.tag} className="rounded-btn border border-border bg-elevated/40 px-3 py-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className={item.is_good ? 'font-medium text-emerald-600 dark:text-emerald-400' : 'font-medium text-amber-600 dark:text-amber-400'}>
+                    {item.tag}
+                  </span>
+                  <span className={item.total_pnl >= 0 ? 'font-mono font-semibold text-bull' : 'font-mono font-semibold text-bear'}>
+                    {item.total_pnl >= 0 ? '+' : ''}¥{item.total_pnl.toLocaleString()}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[11px] text-muted font-mono">
+                  <span>{item.trade_count}笔 ({item.win_count}胜/{item.loss_count}负)</span>
+                  <span>均 {item.avg_pnl >= 0 ? '+' : ''}¥{item.avg_pnl.toLocaleString()}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* AI 周期体检流式结果 */}
       {(aiStreaming || aiReport || aiError) && (
         <div className="rounded-card border border-accent/30 bg-surface/90 p-4 space-y-2">

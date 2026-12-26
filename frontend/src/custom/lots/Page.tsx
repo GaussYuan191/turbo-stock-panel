@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowUpRight, CalendarClock, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, LogOut, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react'
 import { api, type Lot } from '@/lib/api'
+import { CloseLotDialog, ImportThsCsvDialog } from './LotsDialogs'
 import { fetchDailyBatchChunked } from '@/lib/klineBatchChunked'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
@@ -55,6 +56,9 @@ export function Lots() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [editing, setEditing] = useState<Lot | null>(null) // null=关闭
+  const [closingLot, setClosingLot] = useState<Lot | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [viewTab, setViewTab] = useState<'open' | 'closed'>('open')
   const [searchParams, setSearchParams] = useSearchParams()
   useEffect(() => {
     if (searchParams.get('new') !== '1') return
@@ -71,6 +75,16 @@ export function Lots() {
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const lotsQuery = useQuery({ queryKey: QK.lots, queryFn: api.lotsList })
+  const closedQuery = useQuery({
+    queryKey: QK.lotsClosed(accountFilter),
+    queryFn: () => api.lotsClosedList(accountFilter ? { account: accountFilter } : undefined),
+  })
+  const closedTrades = closedQuery.data?.trades ?? []
+  const closedSummary = closedQuery.data?.summary
+  const deleteClosed = useMutation({
+    mutationFn: api.lotClosedDelete,
+    onSuccess: () => qc.invalidateQueries({ queryKey: QK.lotsClosed(accountFilter) }),
+  })
   const accountsQuery = useQuery({ queryKey: QK.portfolioAccounts, queryFn: api.researchPortfolioAccounts, staleTime: 60_000 })
   const lots = lotsQuery.data?.lots ?? []
   const accountOptions = useMemo(() => {
@@ -143,12 +157,27 @@ export function Lots() {
 
   return (
     <div className="flex flex-col h-full">
-      <PageHeader title="持仓提醒" subtitle="登记股票和 ETF 的买入批次，持仓自动同步到自选" />
+      <PageHeader title="持仓提醒" subtitle="登记股票和 ETF 的买入批次、减仓平仓归档与同花顺交割单导入" />
       <div className="flex flex-1 min-h-0 flex-col overflow-auto px-5 py-4">
         <div className="flex min-h-0 flex-1 flex-col space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="text-xs text-secondary">{sortedLots.length} 个批次</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-btn border border-border bg-base p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewTab('open')}
+                  className={cn('rounded px-2.5 py-1 cursor-pointer', viewTab === 'open' ? 'bg-accent/15 text-accent font-medium' : 'text-secondary hover:text-foreground')}
+                >
+                  当前持仓 ({sortedLots.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab('closed')}
+                  className={cn('rounded px-2.5 py-1 cursor-pointer', viewTab === 'closed' ? 'bg-accent/15 text-accent font-medium' : 'text-secondary hover:text-foreground')}
+                >
+                  已平仓台账 ({closedSummary?.count ?? 0})
+                </button>
+              </div>
               <select
                 aria-label="筛选账户"
                 value={accountFilter}
@@ -161,15 +190,121 @@ export function Lots() {
                 ))}
               </select>
             </div>
-            <button
-              onClick={() => setEditing({ ...emptyDraft(), account: accountFilter || DEFAULT_ACCOUNT })}
-              className="inline-flex h-9 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent transition-colors hover:bg-accent/15 cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />新增批次
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-btn border border-border bg-surface px-3 text-xs font-medium text-secondary transition-colors hover:border-accent/40 hover:text-accent cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Upload className="h-3.5 w-3.5" />导入同花顺交割单
+              </button>
+              <button
+                onClick={() => setEditing({ ...emptyDraft(), account: accountFilter || DEFAULT_ACCOUNT })}
+                className="inline-flex h-9 items-center gap-1.5 rounded-btn border border-accent/30 bg-accent/10 px-3 text-xs font-medium text-accent transition-colors hover:bg-accent/15 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />新增批次
+              </button>
+            </div>
           </div>
 
-          {lotsQuery.isLoading ? (
+          {viewTab === 'closed' ? (
+            <div className="flex min-h-0 flex-1 flex-col space-y-3">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                <div className="rounded-card border border-border bg-surface px-3 py-2.5">
+                  <div className="text-[11px] text-muted">已实现净盈亏</div>
+                  <div className={cn('mt-0.5 font-mono text-base font-semibold', priceColorClass(closedSummary?.total_realized_pnl ?? 0))}>
+                    {closedSummary?.total_realized_pnl != null ? `¥${closedSummary.total_realized_pnl.toLocaleString()}` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-card border border-border bg-surface px-3 py-2.5">
+                  <div className="text-[11px] text-muted">胜率</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-foreground">
+                    {closedSummary?.win_rate_pct != null ? `${closedSummary.win_rate_pct.toFixed(1)}%` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-card border border-border bg-surface px-3 py-2.5">
+                  <div className="text-[11px] text-muted">盈亏比</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-foreground">
+                    {closedSummary?.profit_factor != null ? closedSummary.profit_factor.toFixed(2) : '—'}
+                  </div>
+                </div>
+                <div className="rounded-card border border-border bg-surface px-3 py-2.5">
+                  <div className="text-[11px] text-muted">平均 R 倍数</div>
+                  <div className={cn('mt-0.5 font-mono text-base font-semibold', priceColorClass(closedSummary?.avg_r_multiple ?? 0))}>
+                    {closedSummary?.avg_r_multiple != null ? `${closedSummary.avg_r_multiple.toFixed(2)}R` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-card border border-border bg-surface px-3 py-2.5">
+                  <div className="text-[11px] text-muted">已平仓笔数</div>
+                  <div className="mt-0.5 font-mono text-base font-semibold text-foreground">
+                    {closedSummary?.count ?? 0} 笔
+                    {(closedSummary?.unmatched_count ?? 0) > 0 && <span className="ml-1 text-[10px] text-warning">未配对 {closedSummary?.unmatched_count}</span>}
+                  </div>
+                </div>
+              </div>
+              {closedTrades.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center text-xs text-muted">
+                  暂无已平仓记录。在持仓行点击「平仓/减仓」，或通过右上角导入同花顺交割单自动配对归档。
+                </div>
+              ) : (
+                <div className="flex min-h-[20rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface shadow-sm">
+                  <div className="table-scroll min-h-0 flex-1 !max-h-none">
+                    <SortableTable className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="sticky top-0 border-b border-border bg-elevated text-[10px] uppercase tracking-wide text-muted">
+                          <th className="px-3 py-2 font-medium">标的</th>
+                          <th className="px-2 py-2 font-medium">账户</th>
+                          <th className="px-2 py-2 font-medium">买 → 卖</th>
+                          <th className="px-2 py-2 font-medium text-right">股数</th>
+                          <th className="px-2 py-2 font-medium text-right">买入价</th>
+                          <th className="px-2 py-2 font-medium text-right">卖出价</th>
+                          <th className="px-2 py-2 font-medium text-right">费用</th>
+                          <th className="px-2 py-2 font-medium text-right">净盈亏</th>
+                          <th className="px-2 py-2 font-medium text-right">收益率</th>
+                          <th className="px-2 py-2 font-medium text-right">R 倍数</th>
+                          <th className="px-2 py-2 font-medium">备注</th>
+                          <th className="px-2 py-2" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {closedTrades.map(t => (
+                          <tr key={t.id} className="border-b border-border/40 last:border-0 hover:bg-elevated/40">
+                            <td className="px-3 py-2 font-mono">{t.symbol} <span className="font-sans text-secondary">{t.name !== t.symbol ? t.name : ''}</span></td>
+                            <td className="px-2 py-2 text-secondary">{t.account}</td>
+                            <td className="px-2 py-2 font-mono text-[11px] text-muted">{t.buy_date || '—'} → {t.sell_date || '—'}</td>
+                            <td className="px-2 py-2 text-right font-mono">{t.qty}</td>
+                            <td className="px-2 py-2 text-right font-mono">{t.buy_price != null ? fmtPrice(t.buy_price) : '—'}</td>
+                            <td className="px-2 py-2 text-right font-mono">{fmtPrice(t.sell_price)}</td>
+                            <td className="px-2 py-2 text-right font-mono text-muted">{t.fees.toFixed(2)}</td>
+                            <td className={cn('px-2 py-2 text-right font-mono', priceColorClass(t.realized_pnl ?? 0))}>
+                              {t.realized_pnl != null ? `${t.realized_pnl >= 0 ? '+' : ''}¥${t.realized_pnl.toFixed(2)}` : '未配对'}
+                            </td>
+                            <td className={cn('px-2 py-2 text-right font-mono', priceColorClass(t.realized_pnl_pct ?? 0))}>
+                              {t.realized_pnl_pct != null ? `${t.realized_pnl_pct >= 0 ? '+' : ''}${t.realized_pnl_pct.toFixed(2)}%` : '—'}
+                            </td>
+                            <td className={cn('px-2 py-2 text-right font-mono', priceColorClass(t.r_multiple ?? 0))}>
+                              {t.r_multiple != null ? `${t.r_multiple.toFixed(2)}R` : '—'}
+                            </td>
+                            <td className="px-2 py-2 text-[11px] text-muted max-w-40 truncate">{[t.strategy_tag, t.note].filter(Boolean).join(' · ') || '—'}</td>
+                            <td className="px-2 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() => deleteClosed.mutate(t.id)}
+                                title="删除此条归档"
+                                className="p-1 text-muted hover:text-danger cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </SortableTable>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : lotsQuery.isLoading ? (
             <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center text-xs text-muted">加载中…</div>
           ) : lotsQuery.isError ? (
             <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center">
@@ -253,6 +388,15 @@ export function Lots() {
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex items-center justify-end gap-0.5">
+                            {lot.qty > 0 && (
+                              <button
+                                onClick={() => setClosingLot(lot)}
+                                title="部分减仓或全部平仓并归档"
+                                className="p-1.5 rounded-md text-secondary transition-all hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+                              >
+                                <LogOut className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button
                               onClick={() => setEditing(lot)}
                               title="编辑"
@@ -298,6 +442,8 @@ export function Lots() {
       </div>
 
       {editing && <LotDialog lot={editing} accountOptions={accountOptions} onClose={() => setEditing(null)} />}
+      {closingLot && <CloseLotDialog lot={closingLot} latestPrice={lastPrices[closingLot.symbol]} onClose={() => setClosingLot(null)} />}
+      {importOpen && <ImportThsCsvDialog accountOptions={accountOptions} defaultAccount={accountFilter || DEFAULT_ACCOUNT} onClose={() => setImportOpen(false)} />}
 
       <StockPreviewDialog
         symbol={previewSymbol}
@@ -323,6 +469,8 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
     return {
       qty: f(lot.qty), cost_price: f(lot.cost_price),
       target_pct: f(lot.target_pct), stop_pct: f(lot.stop_pct),
+      trailing_stop_pct: f(lot.trailing_stop_pct),
+      breakeven_trigger_pct: f(lot.breakeven_trigger_pct),
       lead_days: f(lot.lead_days),
     }
   })
@@ -364,14 +512,23 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
       cost_price: parseNum(nums.cost_price),
       target_pct: parseNum(nums.target_pct),
       stop_pct: parseNum(nums.stop_pct),
+      trailing_stop_pct: parseNum(nums.trailing_stop_pct),
+      breakeven_trigger_pct: parseNum(nums.breakeven_trigger_pct),
       lead_days: Math.floor(parseNum(nums.lead_days)),
     }
     if (!((vals.cost_price ?? 0) > 0)) return setError('成本价必须为正数')
-    if ((vals.qty ?? 0) < 0 || (vals.target_pct ?? 0) < 0 || (vals.stop_pct ?? 0) < 0 || (vals.lead_days ?? 0) < 0) {
+    if (
+      (vals.qty ?? 0) < 0
+      || (vals.target_pct ?? 0) < 0
+      || (vals.stop_pct ?? 0) < 0
+      || (vals.trailing_stop_pct ?? 0) < 0
+      || (vals.breakeven_trigger_pct ?? 0) < 0
+      || (vals.lead_days ?? 0) < 0
+    ) {
       return setError('数量 / 百分比 / 提前天数不能为负数')
     }
-    if (!((vals.qty ?? 0) > 0 || (vals.target_pct ?? 0) > 0 || (vals.stop_pct ?? 0) > 0 || draft.remind_date)) {
-      return setError('仅设置提醒时，请填写止盈、止损或到期日中的至少一项')
+    if (!((vals.qty ?? 0) > 0 || (vals.target_pct ?? 0) > 0 || (vals.stop_pct ?? 0) > 0 || (vals.trailing_stop_pct ?? 0) > 0 || (vals.breakeven_trigger_pct ?? 0) > 0 || draft.remind_date)) {
+      return setError('仅设置提醒时，请填写止盈、止损、移动止损或到期日中的至少一项')
     }
     save.mutate(vals)
   }
@@ -471,6 +628,17 @@ function LotDialog({ lot, accountOptions, onClose }: { lot: Lot; accountOptions:
           <label className="space-y-1.5">
             <span className="text-[11px] text-muted">止损%</span>
             <input type="number" min={0} step="any" placeholder="0" {...numField('stop_pct')} className="h-9 w-full rounded-btn border border-border bg-base px-3 text-xs text-foreground" />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="space-y-1.5">
+            <span className="text-[11px] text-muted">移动止损% (自峰回撤)</span>
+            <input type="number" min={0} step="any" placeholder="0" {...numField('trailing_stop_pct')} className="h-9 w-full rounded-btn border border-border bg-base px-3 text-xs text-foreground" />
+          </label>
+          <label className="space-y-1.5">
+            <span className="text-[11px] text-muted">保本触发% (浮盈达标后)</span>
+            <input type="number" min={0} step="any" placeholder="0" {...numField('breakeven_trigger_pct')} className="h-9 w-full rounded-btn border border-border bg-base px-3 text-xs text-foreground" />
           </label>
         </div>
 

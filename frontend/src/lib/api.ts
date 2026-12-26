@@ -1087,11 +1087,227 @@ export interface JournalSections {
   tomorrow_outlook: string
 }
 
+export type JournalPlanConditionType = 'text' | 'price_above' | 'price_below' | 'pct_above' | 'pct_below'
+
 export interface JournalTomorrowPlan {
   id: string
   target: string
   condition: string
   action: string
+  symbol?: string
+  condition_type?: JournalPlanConditionType
+  trigger_value?: number | null
+  stop_price?: number | null
+  target_price?: number | null
+  linked_rule_id?: string | null
+}
+
+export interface PreTradeRiskRequest {
+  symbol: string
+  account?: string
+  entry_price?: number
+  stop_price?: number
+  stop_pct?: number
+  target_price?: number
+  total_capital?: number
+  risk_pct?: number
+  max_single_pct?: number
+  max_industry_pct?: number
+}
+
+export interface PreTradeRiskCheckItem {
+  key: string
+  label: string
+  status: 'pass' | 'warn' | 'block' | 'unknown'
+  summary: string
+  detail: string
+  suggested_cap_pct?: number | null
+  projected_single_pct?: number
+  events?: Array<{ date: string; kind: string; title: string }>
+}
+
+export interface PreTradeRiskResult {
+  calculable: boolean
+  reason?: string
+  symbol: string
+  name: string
+  asset_type: string
+  account?: string
+  price_basis?: string
+  references: {
+    as_of: string | null
+    latest_close: number | null
+    low_5d: number | null
+    ma20: number | null
+    atr14: number | null
+    avg_amount_5d: number | null
+    bar_count: number
+  }
+  inputs?: {
+    entry_price: number
+    stop_price: number
+    stop_pct: number
+    target_price: number | null
+    total_capital: number
+    risk_pct: number
+    max_single_pct: number
+    max_industry_pct: number
+  }
+  sizing?: {
+    lot_step: number
+    risk_budget: number
+    risk_per_share: number
+    suggested_shares: number
+    capped_by_capital: boolean
+    estimated_amount: number
+    position_pct: number
+    actual_risk_amount: number
+    actual_risk_pct: number
+    round_trip_fees: number
+    breakeven_price: number
+    target_pct: number | null
+    reward_risk_ratio: number | null
+  }
+  checks: PreTradeRiskCheckItem[]
+  overall_status: 'pass' | 'warn' | 'block' | 'unknown'
+  unknown_count?: number
+}
+
+export interface ClosedTrade {
+  id: string
+  lot_id: string | null
+  symbol: string
+  name: string
+  account: string
+  qty: number
+  buy_date: string | null
+  buy_price: number | null
+  sell_date: string | null
+  sell_price: number
+  fees: number
+  realized_pnl: number | null
+  realized_pnl_pct: number | null
+  initial_stop_price: number | null
+  r_multiple: number | null
+  hold_days: number | null
+  source: string
+  strategy_tag: string
+  note: string
+  behavior_tags?: string[]
+  closed_at: string
+}
+
+export interface ClosedTradeSummary {
+  count: number
+  matched_count: number
+  unmatched_count: number
+  win_count: number
+  loss_count: number
+  win_rate_pct: number | null
+  total_realized_pnl: number | null
+  avg_win: number | null
+  avg_loss: number | null
+  profit_factor: number | null
+  avg_r_multiple: number | null
+}
+
+export interface BrokerCsvPreviewRow {
+  row: number
+  fingerprint: string
+  date: string | null
+  symbol: string
+  name: string
+  side: 'buy' | 'sell'
+  op_label: string
+  qty: number
+  price: number
+  fees: number
+  ref: string
+  duplicate: boolean
+}
+
+export interface LotsImportCsvResult {
+  ok: boolean
+  dry_run: boolean
+  broker_hint: string
+  encoding: string
+  delimiter?: string
+  rows?: BrokerCsvPreviewRow[]
+  buy_count?: number
+  sell_count?: number
+  duplicate_count: number
+  skipped_count: number
+  skipped?: Array<{ row: number; reason: string; symbol: string; name: string }>
+  created_lots?: number
+  closed_count?: number
+  unmatched_sells?: number
+  warnings: string[]
+}
+
+export type CockpitSession = 'pre_open' | 'auction' | 'intraday' | 'tail' | 'post_close'
+
+export interface CockpitSnapshot {
+  session: CockpitSession
+  auto_session: CockpitSession
+  session_label: string
+  beijing_time: string
+  trade_date: string
+  market_regime: {
+    ready: boolean
+    state: string | null
+    label: string
+    as_of: string | null
+    suggested_cap_pct: number | null
+    breadth_up_pct: number | null
+  }
+  holdings: {
+    count: number
+    symbol_count: number
+    total_market_value: number
+    est_pnl_pct: number | null
+    items: Array<{
+      id: string
+      symbol: string
+      name: string
+      account: string
+      qty: number
+      cost_price: number
+      last_price: number | null
+      change_pct: number | null
+      pnl_pct: number | null
+      stop_pct: number
+      stop_price: number | null
+      dist_to_stop_pct: number | null
+      market_value: number
+    }>
+    concentration_warnings: Array<{
+      symbol: string
+      name: string
+      weight_pct: number
+      threshold_pct: number
+    }>
+  }
+  active_plans: {
+    plan_date: string | null
+    count: number
+    items: Array<JournalTomorrowPlan & { name?: string; last_price?: number | null; change_pct?: number | null; plan_date?: string | null }>
+  }
+  upcoming_events: {
+    cache_ready: boolean
+    items: Array<{ date: string; symbol: string; name: string; kind: string; title: string }>
+  }
+  recent_alerts: AlertEvent[]
+  closed_today: {
+    count: number
+    summary: ClosedTradeSummary
+    items: ClosedTrade[]
+  }
+  guardian_warnings: Array<{
+    strategy_id: string
+    name: string
+    status: string
+    degradation_pct?: number | null
+  }>
 }
 
 export interface JournalPlanVerdict {
@@ -1249,6 +1465,20 @@ export interface JournalStats {
     pending: number
     total: number
     hit_rate_pct: number | null
+  }
+  behavior_pnl_attribution?: {
+    tag: string
+    is_good: boolean
+    trade_count: number
+    total_pnl: number
+    avg_pnl: number
+    win_count: number
+    loss_count: number
+  }[]
+  realized_summary?: {
+    total_trades: number
+    total_realized_pnl: number | null
+    avg_r_multiple: number | null
   }
   trend_series: {
     trade_date: string
@@ -1742,6 +1972,9 @@ export interface Lot {
   buy_date?: string | null
   target_pct: number
   stop_pct: number
+  trailing_stop_pct?: number
+  breakeven_trigger_pct?: number
+  peak_price?: number | null
   remind_date?: string | null
   lead_days: number
   created_at?: string
@@ -6014,6 +6247,18 @@ export const api = {
       method: 'DELETE',
     }),
 
+  journalPlanToMonitor: (tradeDate: string, planId: string) =>
+    request<{ ok: boolean; rule: MonitorRule; entry: JournalEntry }>(
+      `/api/journal/entries/${encodeURIComponent(tradeDate)}/plans/${encodeURIComponent(planId)}/to-monitor`,
+      { method: 'POST' },
+    ),
+
+  journalVerifyPlans: (tradeDate: string) =>
+    request<{ trade_date: string; prev_plan_date: string | null; verdicts: JournalPlanVerdict[]; verified_count: number }>(
+      `/api/journal/entries/${encodeURIComponent(tradeDate)}/verify-plans`,
+      { method: 'POST' },
+    ),
+
   journalStats: (days = 30) =>
     request<JournalStats>(`/api/journal/stats?days=${days}`),
 
@@ -6400,6 +6645,63 @@ export const api = {
 
   lotDelete: (id: string) =>
     request<{ ok: boolean }>(`/api/lots/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  lotClose: (id: string, body: { sell_qty: number; sell_price: number; sell_date?: string; fees?: number; note?: string; strategy_tag?: string; behavior_tags?: string[] }) =>
+    request<{ ok: boolean; closed_trade: ClosedTrade; remaining_lot: Lot | null }>(
+      `/api/lots/${encodeURIComponent(id)}/close`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  lotsClosedList: (params?: { account?: string; symbol?: string; start?: string; end?: string }) => {
+    const p = new URLSearchParams()
+    if (params?.account) p.set('account', params.account)
+    if (params?.symbol) p.set('symbol', params.symbol)
+    if (params?.start) p.set('start', params.start)
+    if (params?.end) p.set('end', params.end)
+    const q = p.toString()
+    return request<{ trades: ClosedTrade[]; summary: ClosedTradeSummary }>(`/api/lots/closed${q ? `?${q}` : ''}`)
+  },
+
+  lotClosedDelete: (tradeId: string) =>
+    request<{ ok: boolean }>(`/api/lots/closed/${encodeURIComponent(tradeId)}`, { method: 'DELETE' }),
+
+  lotsImportCsv: (body: { content_text?: string; content_base64?: string; account?: string; default_stop_pct?: number; attach_default_stop?: boolean; dry_run?: boolean }) =>
+    request<LotsImportCsvResult>('/api/lots/import-csv', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  preTradeRiskCheck: (body: PreTradeRiskRequest) =>
+    request<PreTradeRiskResult>('/api/risk/pre-trade-check', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  riskAccountCashList: () =>
+    request<{ accounts: Record<string, number> }>('/api/risk/account-cash'),
+
+  riskAccountCashSave: (account: string, cash: number) =>
+    request<{ ok: boolean; accounts: Record<string, number> }>('/api/risk/account-cash', {
+      method: 'PUT',
+      body: JSON.stringify({ account, cash }),
+    }),
+
+  riskPortfolioCorrelation: (params?: { account?: string; days?: number }) => {
+    const p = new URLSearchParams()
+    if (params?.account) p.set('account', params.account)
+    if (params?.days) p.set('days', String(params.days))
+    const q = p.toString()
+    return request<{
+      window_days: number
+      symbols: string[]
+      names: Record<string, string>
+      matrix: Array<Array<number | null>>
+      high_corr_pairs: Array<{ a: string; a_name: string; b: string; b_name: string; corr: number; samples: number }>
+    }>(`/api/risk/portfolio-correlation${q ? `?${q}` : ''}`)
+  },
+
+  cockpitSnapshot: (session?: CockpitSession) =>
+    request<CockpitSnapshot>(`/api/cockpit/snapshot${session ? `?session=${encodeURIComponent(session)}` : ''}`),
 
   // ===== Paper (虚拟账户/模拟盘: 虚拟资金 + 真实行情价格模拟撮合, 多账户) =====
   paperAccounts: () =>
