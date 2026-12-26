@@ -1,6 +1,7 @@
 import type { KnowledgeArticle } from '../types'
+import { INDICATORS_ADVANCED_ARTICLES } from './indicators_advanced'
 
-export const INDICATOR_ARTICLES: KnowledgeArticle[] = [
+const BASE_INDICATOR_ARTICLES: KnowledgeArticle[] = [
   {
     id: 'ma-system',
     category: 'indicators',
@@ -483,4 +484,9 @@ export const INDICATOR_ARTICLES: KnowledgeArticle[] = [
       { label: '自定义信号', to: '/signals', description: '按趋势 × 动量 × 量能的正交思路组合设计自定义选股/监控信号' },
     ],
   },
+]
+
+export const INDICATOR_ARTICLES: KnowledgeArticle[] = [
+  ...BASE_INDICATOR_ARTICLES,
+  ...INDICATORS_ADVANCED_ARTICLES,
 ]

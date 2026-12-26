@@ -12,15 +12,15 @@ export const CATEGORY_METAS: readonly CategoryMeta[] = [
     id: 'kline',
     route: '/knowledge/kline',
     label: 'K线与量价',
-    shortTitle: 'K线语言与盘口微观博弈',
-    description: '从单K博弈、形态结构、量价法则、A股涨跌停与竞价盘口，到分时语言、五档拆解与尾盘流动性猎杀。',
+    shortTitle: 'K线语言、多K组合与盘口微观博弈',
+    description: '从单K博弈、双K/三K经典组合（红三兵、多方炮、仙人指路、揉搓线、大底大顶）、量价法则，到涨跌停与竞价盘口拆解。',
   },
   {
     id: 'indicators',
     route: '/knowledge/indicators',
     label: '技术指标',
-    shortTitle: '技术指标内核、参数实验与正交筛选',
-    description: '覆盖MA/MACD/BOLL/KDJ/RSI/ATR、ADX趋向、一目均衡表、VWAP成本锚与市场宽度指标，彻底消除盲区与共线性。',
+    shortTitle: '技术指标内核、进阶择强与正交组合',
+    description: '覆盖MA/MACD/BOLL/KDJ/RSI/ATR、RPS相对强度、SAR追踪止盈、MFI资金流、BBI/顾比均线组及消除共线性的正交组合模板。',
   },
   {
     id: 'methods',
@@ -33,8 +33,8 @@ export const CATEGORY_METAS: readonly CategoryMeta[] = [
     id: 'strategies',
     route: '/knowledge/strategies',
     label: '投资策略',
-    shortTitle: '策略谱系、数学仓位与组合回撤管理',
-    description: '涵盖趋势动量、海龟法则、低吸均值回归、ETF轮动、统计套利、红利低波、凯利公式、组合再平衡与回测防坑。',
+    shortTitle: '策略谱系、低风险红利与组合风控',
+    description: '涵盖趋势动量、海龟法则、低吸均值回归，以及红利进阶、可转债双低、ETF网格、股债金全天候、现金管理、核心卫星与ERP动态定投。',
   },
   {
     id: 'macro',
@@ -54,8 +54,8 @@ export const CATEGORY_METAS: readonly CategoryMeta[] = [
     id: 'masters',
     route: '/knowledge/masters',
     label: '大师与心法',
-    shortTitle: '大师思想演进、经典战例与行为金融',
-    description: '完整收录格雷厄姆、利弗莫尔、巴菲特与芒格、林奇、索罗斯、马克斯、达里奥、西蒙斯、索普、欧奈尔、塔勒布及行为金融镜鉴。',
+    shortTitle: '国际大师、A股游资与实战交易心法',
+    description: '收录国际传奇大师、A股知名游资（赵老哥、炒股养家、Asking、章盟主、作手新一、方新侠、陈小群、乌江望月等）实战心法及仓位风控与交易心理修炼。',
   },
 ]
 

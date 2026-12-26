@@ -1,6 +1,7 @@
 import type { KnowledgeArticle } from '../types'
+import { STRATEGIES_LOW_RISK_DIVIDEND_ARTICLES } from './strategies_low_risk_dividend'
 
-export const STRATEGIES_ARTICLES: KnowledgeArticle[] = [
+const BASE_STRATEGIES_ARTICLES: KnowledgeArticle[] = [
   {
     id: 'trend-momentum',
     category: 'strategies',
@@ -423,4 +424,9 @@ export const STRATEGIES_ARTICLES: KnowledgeArticle[] = [
       { label: '策略回测', to: '/backtest', description: '核查回测统计中的最大回撤、修复期与波动率特征' },
     ],
   },
+]
+
+export const STRATEGIES_ARTICLES: KnowledgeArticle[] = [
+  ...BASE_STRATEGIES_ARTICLES,
+  ...STRATEGIES_LOW_RISK_DIVIDEND_ARTICLES,
 ]

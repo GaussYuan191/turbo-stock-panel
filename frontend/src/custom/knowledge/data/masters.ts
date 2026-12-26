@@ -1,6 +1,9 @@
 import type { KnowledgeArticle } from '../types'
+import { ASHARE_YOUZI_ARTICLES } from './masters_ashare_youzi'
+import { GLOBAL_LEGENDS_ARTICLES } from './masters_global_legends'
+import { TRADING_MINDSET_ARTICLES } from './masters_mindset'
 
-export const MASTERS_ARTICLES: KnowledgeArticle[] = [
+const CORE_MASTERS_ARTICLES: KnowledgeArticle[] = [
   {
     id: 'jesse-livermore',
     category: 'masters',
@@ -530,4 +533,11 @@ export const MASTERS_ARTICLES: KnowledgeArticle[] = [
       { label: '期权非线性损益', to: '/knowledge/finance?article=options-greeks-volatility', description: '结合期权 Payoff 曲线理解凸性与黑天鹅不对称保护机制' },
     ],
   },
+]
+
+export const MASTERS_ARTICLES: KnowledgeArticle[] = [
+  ...CORE_MASTERS_ARTICLES,
+  ...ASHARE_YOUZI_ARTICLES,
+  ...GLOBAL_LEGENDS_ARTICLES,
+  ...TRADING_MINDSET_ARTICLES,
 ]

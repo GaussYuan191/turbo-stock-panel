@@ -1,6 +1,7 @@
 import type { KnowledgeArticle } from '../types'
+import { KLINE_MULTI_COMBO_ARTICLES } from './kline_multi_combos'
 
-export const KLINE_ARTICLES: KnowledgeArticle[] = [
+const BASE_KLINE_ARTICLES: KnowledgeArticle[] = [
   {
     id: 'single-candle-psychology',
     category: 'kline',
@@ -469,4 +470,9 @@ export const KLINE_ARTICLES: KnowledgeArticle[] = [
       { label: 'K线训练', to: '/kline-training', description: '在盲测复盘中感受破底翻后强拉与假突破套牢的真实对比' },
     ],
   },
+]
+
+export const KLINE_ARTICLES: KnowledgeArticle[] = [
+  ...BASE_KLINE_ARTICLES,
+  ...KLINE_MULTI_COMBO_ARTICLES,
 ]

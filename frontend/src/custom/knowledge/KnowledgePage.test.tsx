@@ -46,7 +46,11 @@ function renderKnowledge(initialEntry: string) {
 describe('knowledge base data & workspace', () => {
   it('contains complete, unique, and valid scholarly articles across all 7 categories', () => {
     expect(CATEGORY_METAS).toHaveLength(7)
-    expect(ALL_ARTICLES.length).toBeGreaterThanOrEqual(78)
+    expect(ALL_ARTICLES.length).toBeGreaterThanOrEqual(120)
+    expect(ARTICLES_BY_CATEGORY.kline).toHaveLength(18)
+    expect(ARTICLES_BY_CATEGORY.indicators).toHaveLength(17)
+    expect(ARTICLES_BY_CATEGORY.strategies).toHaveLength(18)
+    expect(ARTICLES_BY_CATEGORY.masters).toHaveLength(36)
 
     const ids = new Set<string>()
     for (const meta of CATEGORY_METAS) {
@@ -183,5 +187,84 @@ describe('knowledge base data & workspace', () => {
     })
     // PE=25 -> 4.00%, Rf=2.10% -> ERP=+1.90%
     expect(container.querySelector('[data-testid="erp-value"]')!.textContent).toBe('+1.90%')
+  })
+
+  it('filters masters page by A-share youzi, global legends, and mindset topics', async () => {
+    await renderKnowledge('/knowledge/masters')
+    expect(container.textContent).toContain('投研知识库 · 大师与心法')
+
+    const topicBar = container.querySelector('[aria-label="大师与心法专题筛选"]')!
+    expect(topicBar).toBeTruthy()
+    const clickTopic = async (name: string) => {
+      const btn = Array.from(topicBar.querySelectorAll('button')).find(b => b.textContent?.includes(name))
+      expect(btn).toBeTruthy()
+      await act(async () => {
+        btn!.click()
+      })
+    }
+
+    await clickTopic('A股游资')
+    expect(container.textContent).toContain('赵老哥')
+    expect(container.textContent).toContain('炒股养家')
+    expect(container.textContent).toContain('乌江望月')
+    expect(container.textContent).toContain('作手新一')
+
+    await clickTopic('交易心法')
+    expect(container.textContent).toContain('仓位与止损铁律')
+    expect(container.textContent).toContain('空仓的艺术')
+
+    await clickTopic('国际大师')
+    expect(container.textContent).toContain('马克·米勒维尼')
+    expect(container.textContent).toContain('保罗·都铎·琼斯')
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索知识库"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, 'VCP')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('马克·米勒维尼')
+  })
+
+  it('filters kline multi-candle combos and low-risk dividend strategies and searches new topics', async () => {
+    await renderKnowledge('/knowledge/kline')
+    const klineBar = container.querySelector('[aria-label="K线与量价专题筛选"]')!
+    expect(klineBar).toBeTruthy()
+    const combosBtn = Array.from(klineBar.querySelectorAll('button')).find(b => b.textContent?.includes('多K组合'))!
+    await act(async () => {
+      combosBtn.click()
+    })
+    expect(container.textContent).toContain('红三兵')
+    expect(container.textContent).toContain('仙人指路')
+
+    const navBar = container.querySelector('[aria-label="知识库板块快速切换"]')!
+    const stratTab = Array.from(navBar.querySelectorAll('button')).find(b => b.textContent?.includes('投资策略'))!
+    await act(async () => {
+      stratTab.click()
+    })
+    const stratBar = container.querySelector('[aria-label="投资策略专题筛选"]')!
+    expect(stratBar).toBeTruthy()
+    const divBtn = Array.from(stratBar.querySelectorAll('button')).find(b => b.textContent?.includes('低风险与红利'))!
+    await act(async () => {
+      divBtn.click()
+    })
+    expect(container.textContent).toContain('红利策略进阶')
+    expect(container.textContent).toContain('可转债低风险策略')
+    expect(container.textContent).toContain('网格交易')
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索知识库"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, '可转债')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('双低轮动')
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, 'RPS')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('RPS 相对强度指标')
   })
 })

@@ -32,6 +32,68 @@ import type { KnowledgeArticle, KnowledgeCategory, KnowledgeDifficulty } from '.
 
 type DifficultyFilter = 'all' | KnowledgeDifficulty
 
+interface TopicOption {
+  key: string
+  label: string
+  match: (article: KnowledgeArticle) => boolean
+}
+
+const KLINE_SINGLE_IDS = new Set([
+  'single-candle-psychology',
+  'reversal-formations',
+  'volume-price-rules',
+  'gaps-and-support',
+  'continuation-patterns',
+])
+const STRATEGY_TREND_IDS = new Set([
+  'trend-momentum',
+  'mean-reversion-dip',
+  'turtle-trading-system',
+  'sector-etf-rotation',
+])
+
+const TOPIC_FILTERS_BY_CATEGORY: Partial<Record<KnowledgeCategory, { ariaLabel: string; options: TopicOption[] }>> = {
+  kline: {
+    ariaLabel: 'K线与量价专题筛选',
+    options: [
+      { key: 'all', label: '全部', match: () => true },
+      { key: 'combos', label: '多K组合', match: a => a.tags.includes('多K组合') },
+      { key: 'single', label: '单K与量价', match: a => !a.tags.includes('多K组合') && KLINE_SINGLE_IDS.has(a.id) },
+      { key: 'tape', label: '盘口与周期', match: a => !a.tags.includes('多K组合') && !KLINE_SINGLE_IDS.has(a.id) },
+    ],
+  },
+  strategies: {
+    ariaLabel: '投资策略专题筛选',
+    options: [
+      { key: 'all', label: '全部', match: () => true },
+      {
+        key: 'dividend',
+        label: '低风险与红利',
+        match: a => a.tags.includes('低风险') || a.tags.includes('红利') || a.id === 'dividend-low-vol' || a.id === 'portfolio-rebalance-drawdown',
+      },
+      { key: 'trend', label: '趋势与波段', match: a => STRATEGY_TREND_IDS.has(a.id) },
+      {
+        key: 'quant',
+        label: '量化与风控',
+        match: a => !a.tags.includes('低风险') && !a.tags.includes('红利') && a.id !== 'dividend-low-vol' && a.id !== 'portfolio-rebalance-drawdown' && !STRATEGY_TREND_IDS.has(a.id),
+      },
+    ],
+  },
+  masters: {
+    ariaLabel: '大师与心法专题筛选',
+    options: [
+      { key: 'all', label: '全部', match: () => true },
+      { key: 'youzi', label: 'A股游资', match: a => a.tags.includes('A股游资') },
+      {
+        key: 'global',
+        label: '国际大师',
+        match: a => !a.tags.includes('A股游资') && !a.tags.includes('交易心法') && a.id !== 'behavioral-finance-traps',
+      },
+      { key: 'mindset', label: '交易心法', match: a => a.tags.includes('交易心法') || a.id === 'behavioral-finance-traps' },
+    ],
+  },
+}
+
 const DIFFICULTY_STYLES: Record<KnowledgeDifficulty, string> = {
   入门: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   进阶: 'border-accent/30 bg-accent/10 text-accent',
@@ -47,6 +109,7 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
   const [readIds, setReadIds] = useState<string[]>(() => storage.knowledgeReadIds.get([]))
   const [bookmarks, setBookmarks] = useState<string[]>(() => storage.knowledgeBookmarks.get([]))
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyFilter>('all')
+  const [topicFilter, setTopicFilter] = useState<string>('all')
   const [onlyBookmarked, setOnlyBookmarked] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
@@ -64,16 +127,30 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
 
   useEffect(() => {
     setDifficultyFilter('all')
+    setTopicFilter('all')
     setOnlyBookmarked(false)
   }, [category])
 
+  const topicConfig = TOPIC_FILTERS_BY_CATEGORY[category] ?? null
+
+  const topicCounts = useMemo(() => {
+    if (!topicConfig) return null
+    const counts: Record<string, number> = {}
+    for (const opt of topicConfig.options) {
+      counts[opt.key] = articles.filter(opt.match).length
+    }
+    return counts
+  }, [articles, topicConfig])
+
   const filteredArticles = useMemo(() => {
+    const activeOpt = topicConfig?.options.find(o => o.key === topicFilter)
     return articles.filter((a) => {
       if (difficultyFilter !== 'all' && a.difficulty !== difficultyFilter) return false
+      if (activeOpt && !activeOpt.match(a)) return false
       if (onlyBookmarked && !bookmarkSet.has(a.id)) return false
       return true
     })
-  }, [articles, difficultyFilter, onlyBookmarked, bookmarkSet])
+  }, [articles, topicConfig, topicFilter, difficultyFilter, onlyBookmarked, bookmarkSet])
 
   const searchResults = useMemo(() => searchKnowledgeArticles(searchQuery), [searchQuery])
 
@@ -241,6 +318,26 @@ export function KnowledgePage({ category }: { category: KnowledgeCategory }) {
               收藏
             </button>
           </div>
+          {topicConfig && topicCounts && (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2" aria-label={topicConfig.ariaLabel}>
+              {topicConfig.options.map(opt => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setTopicFilter(opt.key)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-btn border px-2 py-0.5 text-[11px] transition-colors',
+                    topicFilter === opt.key
+                      ? 'border-accent bg-accent/15 text-accent font-medium'
+                      : 'border-border bg-elevated/40 text-secondary hover:text-foreground',
+                  )}
+                >
+                  <span>{opt.label}</span>
+                  <span className="font-mono text-[10px] opacity-75">{topicCounts[opt.key]}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           <nav className="flex-1 overflow-y-auto p-2 space-y-1.5 max-h-60 lg:max-h-none" aria-label={`${meta.label}目录`}>
             {filteredArticles.length === 0 ? (
