@@ -6,7 +6,7 @@ export const DESKTOP_WATCH_EVENT = 'tsp-desktop-watch-changed'
 export type DesktopWatchMode = 'ticker' | 'ball' | 'pet'
 export type DesktopWatchSurface = 'ticker' | 'ball' | 'panel'
 export type DesktopPetEdge = 'left' | 'right'
-export type DesktopPetRoute = '/monitor' | '/abnormal' | '/regime' | '/paper' | '/event-calendar' | '/kline-training' | '/review' | '/stock-analysis' | '/watchlist' | '/research/portfolio'
+export type DesktopPetRoute = '/monitor' | '/abnormal' | '/regime' | '/paper' | '/event-calendar' | '/kline-training' | '/review' | '/stock-analysis' | '/watchlist' | '/research/portfolio' | '/quant-watch'
 export interface DesktopPetSettings {
   ball_style: 'ball' | 'pet'
   pet_id: string

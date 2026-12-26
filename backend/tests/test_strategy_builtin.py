@@ -17,7 +17,7 @@ from app.strategy.scoring import effective_scoring_directions
 STRATEGY_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy"
 BUILTIN_DIR = STRATEGY_DIR / "builtin"
 RESEARCH_DIR = STRATEGY_DIR / "research"
-EXPECTED_BUILTIN_COUNT = 58
+EXPECTED_BUILTIN_COUNT = 59
 
 
 def _build_engine() -> StrategyEngine:
@@ -213,3 +213,96 @@ def test_near_limit_up_dependency_plan_includes_price_limit_pct():
         asset_type="stock",
     )
     assert "price_limit_pct" in plan.matrix_columns
+
+
+def test_quant_watch_resonance_signals_and_causality():
+    import numpy as np
+
+    engine = _build_engine()
+    strategy = engine.get("quant_watch_resonance")
+    assert strategy.source == "builtin"
+    assert strategy.stop_loss == -0.10
+    assert strategy.take_profit == 0.25
+    assert strategy.execution_backend == "matrix_native"
+
+    n_time = 80
+    dates = tuple((date(2025, 1, 2) + timedelta(days=i)).isoformat() for i in range(n_time))
+    # Build two stocks: 0 triggers box breakout at t=70, 1 triggers blowoff & ma20_break
+    close = np.full((n_time, 2), 10.0, dtype=np.float64)
+    open_ = np.full((n_time, 2), 10.0, dtype=np.float64)
+    high = np.full((n_time, 2), 10.2, dtype=np.float64)
+    low = np.full((n_time, 2), 9.8, dtype=np.float64)
+    vol = np.full((n_time, 2), 1000.0, dtype=np.float64)
+    consec = np.zeros((n_time, 2), dtype=np.float64)
+
+    # Stock 0: gentle uptrend then tight 10d box, then volume breakout at t=70
+    for t in range(60):
+        c = 8.0 + t * 0.04
+        close[t, 0] = c
+        open_[t, 0] = c - 0.02
+        high[t, 0] = c + 0.08
+        low[t, 0] = c - 0.08
+    for t in range(60, 70):
+        c = 10.40 + (0.04 if t % 2 == 0 else -0.04)
+        close[t, 0] = c
+        open_[t, 0] = c - 0.01
+        high[t, 0] = 10.50
+        low[t, 0] = 10.30
+    close[70, 0] = 10.80  # +3.8% above prior_hi 10.50
+    open_[70, 0] = 10.45
+    high[70, 0] = 10.85
+    low[70, 0] = 10.42
+    vol[70, 0] = 2500.0  # vol_ratio_5d >= 1.5
+
+    # Stock 1: 3 limit-ups for active gene, then low-vol pullback at t=70, blowoff at t=72, breakdown at t=75
+    close[:, 1] = 10.0
+    for t in (40, 45, 50):
+        consec[t, 1] = 1.0
+        close[t, 1] = 11.0
+    close[69, 1] = 10.2
+    close[70, 1] = 10.25
+    vol[70, 1] = 800.0
+    close[72, 1] = 12.6
+    open_[72, 1] = 13.0
+    high[72, 1] = 13.2
+    low[72, 1] = 12.5
+    vol[72, 1] = 3500.0
+    close[75, 1] = 9.0
+    open_[75, 1] = 9.8
+    high[75, 1] = 9.9
+    low[75, 1] = 8.9
+
+    def _make_matrix(c, o, h, l_, v, clu):
+        from app.backtest.matrix import build_market_data_matrix
+
+        records = []
+        for t in range(n_time):
+            for s_idx, sym in enumerate(("000001.SZ", "000002.SZ")):
+                records.append({
+                    "symbol": sym,
+                    "date": date.fromisoformat(dates[t]),
+                    "open": float(o[t, s_idx]),
+                    "high": float(h[t, s_idx]),
+                    "low": float(l_[t, s_idx]),
+                    "close": float(c[t, s_idx]),
+                    "volume": float(v[t, s_idx]),
+                    "consecutive_limit_ups": float(clu[t, s_idx]),
+                })
+        return build_market_data_matrix(
+            pl.DataFrame(records),
+            field_columns={"open", "high", "low", "close", "volume", "consecutive_limit_ups"},
+        )
+
+    params = engine.resolve_params(strategy)
+    sig = strategy.matrix_strategy.compute_signals(_make_matrix(close, open_, high, low, vol, consec), params)
+    assert sig.entry[70, 0] == 1 and sig.entry_signal_code[70, 0] == 0  # box breakout
+    assert sig.entry[70, 1] == 1 and sig.entry_signal_code[70, 1] == 1  # active pullback
+    assert sig.exit[72, 1] == 1 and sig.exit_signal_code[72, 1] == 1    # blowoff
+    assert sig.exit[75, 1] == 1 and sig.exit_signal_code[75, 1] == 0    # ma20 breakdown
+
+    # Strict causality: mutating future bars (t >= 71) must not change t <= 70 signals
+    close_f = close.copy()
+    close_f[71:, :] *= 3.0
+    sig_f = strategy.matrix_strategy.compute_signals(_make_matrix(close_f, open_, high, low, vol, consec), params)
+    assert np.array_equal(sig.entry[:71], sig_f.entry[:71])
+    assert np.array_equal(sig.exit[:71], sig_f.exit[:71])

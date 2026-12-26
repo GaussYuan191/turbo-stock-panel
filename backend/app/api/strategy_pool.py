@@ -25,7 +25,12 @@ def _engine_strategy_ids(request: Request) -> list[str]:
     if engine is None:
         return []
     try:
-        return [strategy.id for strategy in engine.list_strategies()]
+        ids: list[str] = []
+        for strategy in engine.list_strategies():
+            sid = strategy.get("id") if isinstance(strategy, dict) else getattr(strategy, "id", None)
+            if isinstance(sid, str) and sid:
+                ids.append(sid)
+        return ids
     except Exception:  # noqa: BLE001 — 引擎瞬时不可用不应拖垮池快照
         return []
 

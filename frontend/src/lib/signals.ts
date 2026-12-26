@@ -65,6 +65,10 @@ export const MATRIX_BUILTIN_SIGNAL_LABELS: Record<string, string> = {
   signal_chanlun_sell2: '缠论二卖(不过前高)',
   signal_chanlun_sell3: '缠论三卖(反抽中枢)',
   signal_chanlun_top_break: '缠论破位(失守MA20/底分型)',
+  signal_qw_box_breakout: '量化平台放量突破',
+  signal_qw_active_pullback: '量化活跃缩量回踩',
+  signal_qw_ma20_break: '跌破MA20止损离场',
+  signal_qw_blowoff: '高位放量派发预警',
 }
 
 /** 盘中信号 → 中文标签 (日线信号标签由用户定义提供, 不在此表) */

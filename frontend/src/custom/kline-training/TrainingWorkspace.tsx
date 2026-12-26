@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronDown, ChevronUp, GripVertical, Loader2, RefreshCw, RotateCcw, ShieldAlert, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowLeft, Bird, ChevronDown, ChevronUp, GripVertical, Loader2, Radar, RefreshCw, RotateCcw, ShieldAlert, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import {
@@ -57,6 +57,15 @@ import {
   VolCanvas,
 } from './KlineTrainingCharts'
 import { RoundReviewModal, type RoundReviewMetrics } from './RoundReviewModal'
+import { TrainingPetCompanion } from './TrainingPetCompanion'
+import {
+  computeQuantAlignmentSummary,
+  detectEdgeQuantSignals,
+  evaluateTrainingQuantAt,
+  type TrainingQuantMarker,
+} from './quantWatch'
+import { quantToPetSignal } from '@/custom/desktop-watch/pet/signalHub'
+import type { PetSignal } from '@/custom/desktop-watch/pet/contracts'
 import { SortableTable } from '@/components/SortableTable'
 
 interface Props {
@@ -242,6 +251,31 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
   const [reviewOpen, setReviewOpen] = useState(false)
   const [reviewMetrics, setReviewMetrics] = useState<RoundReviewMetrics | null>(null)
 
+  const [quantWatchOn, setQuantWatchOn] = useState<boolean>(() => {
+    try { return localStorage.getItem('tsp-kt-quant-watch') !== '0' } catch { return true }
+  })
+  const [petCompanionOn, setPetCompanionOn] = useState<boolean>(() => {
+    try { return localStorage.getItem('tsp-kt-pet-companion') !== '0' } catch { return true }
+  })
+  const [quantSignalLog, setQuantSignalLog] = useState<TrainingQuantMarker[]>([])
+  const quantSignalLogRef = useRef<TrainingQuantMarker[]>([])
+  const [companionSignal, setCompanionSignal] = useState<PetSignal | null>(null)
+
+  const toggleQuantWatch = () => {
+    setQuantWatchOn((prev) => {
+      const next = !prev
+      try { localStorage.setItem('tsp-kt-quant-watch', next ? '1' : '0') } catch { /* ignore */ }
+      return next
+    })
+  }
+  const togglePetCompanion = () => {
+    setPetCompanionOn((prev) => {
+      const next = !prev
+      try { localStorage.setItem('tsp-kt-pet-companion', next ? '1' : '0') } catch { /* ignore */ }
+      return next
+    })
+  }
+
   const excludedKeysRef = useRef<string[]>(session.rounds.map((r) => r.scenario_key))
   useEffect(() => {
     const known = new Set(excludedKeysRef.current)
@@ -269,6 +303,9 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
       setPendingOrders([])
       setLimitPriceInput('')
       setLimitQtyInput('')
+      quantSignalLogRef.current = []
+      setQuantSignalLog([])
+      setCompanionSignal(null)
 
       if (extraExclude && !excludedKeysRef.current.includes(extraExclude)) {
         excludedKeysRef.current.push(extraExclude)
@@ -537,6 +574,16 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
       )
       setTrades(diag.enrichedTrades)
 
+      const quantSummary = computeQuantAlignmentSummary(
+        quantSignalLogRef.current,
+        useTrades,
+        baseSeries,
+        warmupEnd,
+        Math.max(warmupEnd, currentIdx),
+        roundStartCash,
+        execConfig,
+      )
+
       const metrics: RoundReviewMetrics = {
         roundNum,
         stratRet: Number(stratRet.toFixed(2)),
@@ -558,6 +605,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
         tagStats: diag.tagStats,
         slotStats: diag.slotStats,
         insights: diag.insights,
+        quantSummary,
       }
       setReviewMetrics(metrics)
       setReviewOpen(true)
@@ -674,6 +722,41 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
         }
         nextCurve = appendEquityPoint(nextCurve, idx, nextPos.cash, nextPos.totalShares)
 
+        // 零未来函数量化盯盘边沿信号检测 + 陪练桌宠联动
+        const prevQ = evaluateTrainingQuantAt(baseSeries, idx - 1, {
+          isMinute: isMinuteSession,
+          pos: nextPos,
+        })
+        const currQ = evaluateTrainingQuantAt(baseSeries, idx, {
+          isMinute: isMinuteSession,
+          pos: nextPos,
+        })
+        const stamp = isMinuteSession && nextB.hhmm
+          ? `D${(nextB.day_idx ?? 0) + 1} ${nextB.hhmm}`
+          : `Day ${idx - warmupEnd + 1}`
+        const edgeMarkers = detectEdgeQuantSignals(prevQ, currQ, idx, stamp)
+        if (edgeMarkers.length > 0) {
+          quantSignalLogRef.current = [...quantSignalLogRef.current, ...edgeMarkers].slice(-120)
+          const top = edgeMarkers[0]
+          if (petCompanionOn) {
+            setCompanionSignal(
+              quantToPetSignal(
+                {
+                  signalId: `${top.barIdx}:${top.title}`,
+                  name: '训练标的',
+                  action: top.action,
+                  strength: top.strength,
+                  title: top.title,
+                  reason: `${stamp} · ${top.reason}`,
+                  held: nextPos.totalShares > 0,
+                  cooldownMs: 0,
+                },
+                Date.now(),
+              ),
+            )
+          }
+        }
+
         if (
           isMinuteSession &&
           prevB &&
@@ -699,6 +782,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
       setPendingOrders(nextPending)
       setCurrentIdx(actualTarget)
       setEquityCurve(nextCurve)
+      setQuantSignalLog(quantSignalLogRef.current)
       setPanOffset(0)
       if (lastMsg) setFeedback(lastMsg)
 
@@ -752,6 +836,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
       pauseOnDayCross,
       autoPlaying,
       pendingOrders,
+      petCompanionOn,
       pos,
       trades,
       warmupEnd,
@@ -1172,6 +1257,15 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
   const posPct = equity > 0 ? Math.round((posValue / equity) * 100) : 0
 
   const signals = getSignalSummary(baseSeries, currentIdx)
+  const quantSnap = useMemo(
+    () =>
+      evaluateTrainingQuantAt(baseSeries, currentIdx, {
+        isMinute: isMinuteSession,
+        pos,
+        liveDailySeries,
+      }),
+    [baseSeries, currentIdx, isMinuteSession, pos, liveDailySeries],
+  )
   const stepNow = Math.max(1, currentIdx - warmupEnd + 1)
   const totalSteps = Math.max(1, maxBar - warmupEnd + 1)
   const hasSubChart = indicators.vol || indicators.macd
@@ -1433,6 +1527,36 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
               <span>重置布局</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={toggleQuantWatch}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-btn border px-2 py-1 text-[11px] font-medium transition-colors',
+              quantWatchOn
+                ? 'border-violet-500/40 bg-violet-500/15 text-violet-400'
+                : 'border-border bg-base text-secondary hover:text-foreground',
+            )}
+            title="显示或隐藏量化盯盘信号台与主图 Q买/Q卖 标记"
+          >
+            <Radar className="h-3 w-3" />
+            <span>量化盯盘</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={togglePetCompanion}
+            className={cn(
+              'inline-flex items-center gap-1 rounded-btn border px-2 py-1 text-[11px] font-medium transition-colors',
+              petCompanionOn
+                ? 'border-accent/40 bg-accent/15 text-accent'
+                : 'border-border bg-base text-secondary hover:text-foreground',
+            )}
+            title="开启或收起右下角陪练桌宠"
+          >
+            <Bird className="h-3 w-3" />
+            <span>桌宠陪练</span>
+          </button>
 
           <button
             type="button"
@@ -1851,6 +1975,7 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
                         riskPlan={pos.riskPlan}
                         pendingOrders={pendingOrders}
                         trades={trades}
+                        quantMarkers={quantWatchOn ? quantSignalLog : undefined}
                         highlightedTradeIdx={highlightedTradeIdx}
                         hoverIdx={hoverIdx}
                         compact={!isWide}
@@ -2595,6 +2720,98 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
                 </div>
               )}
 
+              {/* Quant Watch Signal Desk (zero look-ahead) */}
+              {quantWatchOn && (
+                <div className="rounded-btn border border-violet-500/30 bg-violet-500/5 p-2.5">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-foreground">
+                      <Radar className="h-3 w-3 text-violet-400" />
+                      量化盯盘信号台
+                    </span>
+                    <div className="flex items-center gap-1.5 num">
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.5 text-[10px] font-semibold',
+                          quantSnap.verdict === 'buy'
+                            ? 'bg-bull/15 text-bull'
+                            : quantSnap.verdict === 'risk_warn'
+                              ? 'bg-danger/15 text-danger'
+                              : quantSnap.verdict === 'sell'
+                                ? 'bg-warning/15 text-warning'
+                                : 'bg-elevated text-secondary',
+                        )}
+                      >
+                        {quantSnap.verdict === 'buy'
+                          ? '共振买点'
+                          : quantSnap.verdict === 'risk_warn'
+                            ? '风控预警'
+                            : quantSnap.verdict === 'sell'
+                              ? '卖点提示'
+                              : quantSnap.verdict === 'hold'
+                                ? '持仓跟踪'
+                                : '观望'}
+                      </span>
+                      <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] font-bold text-foreground">
+                        {quantSnap.score}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mb-1.5 text-[11px] font-medium text-foreground">
+                    {quantSnap.headline}
+                  </div>
+                  {quantSnap.signals[0]?.reason && (
+                    <div className="mb-1.5 text-[10px] leading-relaxed text-secondary">
+                      {quantSnap.signals[0].reason}
+                    </div>
+                  )}
+                  <div className="mb-1.5 grid grid-cols-3 gap-1 rounded bg-surface/70 p-1.5 font-mono text-[9px] num">
+                    <div>
+                      <span className="text-muted">MA20 </span>
+                      <span>{quantSnap.references.ma20 != null ? quantSnap.references.ma20.toFixed(2) : '--'}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted">止损 </span>
+                      <span className="text-bear">
+                        {quantSnap.references.atrStopPrice != null ? quantSnap.references.atrStopPrice.toFixed(2) : '--'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted">前高 </span>
+                      <span>{quantSnap.references.priorHigh10 != null ? quantSnap.references.priorHigh10.toFixed(2) : '--'}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-muted num">
+                      本轮已触发 {quantSignalLog.length} 次信号
+                    </span>
+                    {slPreset !== 'atr2' && (
+                      <button
+                        type="button"
+                        onClick={() => setSlPreset('atr2')}
+                        className="rounded border border-accent/35 bg-accent/10 px-1.5 py-0.5 text-accent hover:bg-accent/20"
+                      >
+                        按量化ATR止损设保护
+                      </button>
+                    )}
+                  </div>
+                  {quantSignalLog.length > 0 && (
+                    <ul className="mt-1.5 max-h-24 space-y-0.5 overflow-y-auto border-t border-border/50 pt-1 text-[10px]">
+                      {quantSignalLog.slice(-4).reverse().map((m, i) => (
+                        <li key={`${m.barIdx}-${m.title}-${i}`} className="flex items-center justify-between gap-1">
+                          <span className={cn(
+                            'truncate font-medium',
+                            m.action === 'buy' ? 'text-bull' : m.action === 'risk_warn' ? 'text-danger' : 'text-warning',
+                          )}>
+                            {m.action === 'buy' ? '▲' : '▼'} {m.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-muted">{m.stamp}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
               {/* Current Bar Technical Snapshot */}
               <div className="border-t border-border pt-2">
                 <div className="mb-1 text-[11px] font-semibold text-foreground">当根指标状态快照</div>
@@ -2855,6 +3072,12 @@ export function TrainingWorkspace({ session, onBackToList, onOpenSummary }: Prop
           )}
         </div>
       </footer>
+
+      <TrainingPetCompanion
+        active={petCompanionOn}
+        signal={companionSignal}
+        onClose={togglePetCompanion}
+      />
 
       <RoundReviewModal
         open={reviewOpen}

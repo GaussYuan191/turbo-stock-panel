@@ -13,6 +13,7 @@ import {
 } from './api'
 import { getSessionStats, type EquityPoint } from './indicators'
 import { ReviewEquityCanvas } from './KlineTrainingCharts'
+import type { TrainingQuantSummary } from './quantWatch'
 
 export interface RoundReviewMetrics {
   roundNum: number
@@ -35,6 +36,7 @@ export interface RoundReviewMetrics {
   tagStats?: Record<string, StatBucket>
   slotStats?: Record<string, StatBucket>
   insights?: string[]
+  quantSummary?: TrainingQuantSummary
 }
 
 interface Props {
@@ -273,6 +275,50 @@ export function RoundReviewModal({
         </div>
 
         {/* Behavioral insights */}
+        {metrics.quantSummary && (
+          <div className="rounded-card border border-violet-500/30 bg-violet-500/5 p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground">量化盯盘对照复盘（同 T+1 / 手续费约束）</span>
+              <span className="text-[11px] text-secondary num">
+                触发买点 {metrics.quantSummary.buySignals} 次 · 卖点/风控 {metrics.quantSummary.sellSignals} 次
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs num">
+              <div className="rounded border border-border/60 bg-surface px-2.5 py-2">
+                <div className="text-[10px] text-muted">你的本轮收益</div>
+                <div className={cn('mt-0.5 font-bold', metrics.stratRet >= 0 ? 'text-bull' : 'text-bear')}>
+                  {metrics.stratRet >= 0 ? '+' : ''}{metrics.stratRet.toFixed(2)}%
+                </div>
+              </div>
+              <div className="rounded border border-border/60 bg-surface px-2.5 py-2">
+                <div className="text-[10px] text-muted">量化信号参考</div>
+                <div className={cn('mt-0.5 font-bold', metrics.quantSummary.quantRefRetPct >= 0 ? 'text-bull' : 'text-bear')}>
+                  {metrics.quantSummary.quantRefRetPct >= 0 ? '+' : ''}{metrics.quantSummary.quantRefRetPct.toFixed(2)}%
+                </div>
+                <div className="text-[9px] text-muted">{metrics.quantSummary.quantRefTrades} 笔</div>
+              </div>
+              <div className="rounded border border-border/60 bg-surface px-2.5 py-2">
+                <div className="text-[10px] text-muted">买入信号对齐</div>
+                <div className="mt-0.5 font-bold text-foreground">
+                  {metrics.quantSummary.buyAlignPct != null ? `${metrics.quantSummary.buyAlignPct}%` : '--'}
+                </div>
+                <div className="text-[9px] text-muted">
+                  {metrics.quantSummary.buyAlignedCount}/{metrics.quantSummary.totalBuys} 笔呼应
+                </div>
+              </div>
+              <div className="rounded border border-border/60 bg-surface px-2.5 py-2">
+                <div className="text-[10px] text-muted">卖出/风控对齐</div>
+                <div className="mt-0.5 font-bold text-foreground">
+                  {metrics.quantSummary.sellAlignPct != null ? `${metrics.quantSummary.sellAlignPct}%` : '--'}
+                </div>
+                <div className="text-[9px] text-muted">
+                  {metrics.quantSummary.sellAlignedCount}/{metrics.quantSummary.totalSells} 笔呼应
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {metrics.insights && metrics.insights.length > 0 && (
           <div className="rounded-card border border-accent/25 bg-accent/5 p-3">
             <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-accent">

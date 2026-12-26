@@ -152,6 +152,100 @@ export function monitorPetSignal(signal: IntradayMonitorSignal, symbol: string, 
   }
 }
 
+export interface QuantPetSignalInput {
+  signalId?: string
+  symbol?: string
+  name?: string
+  action: 'buy' | 'sell' | 'watch' | 'risk_warn'
+  strength?: number
+  title?: string
+  reason?: string
+  held?: boolean
+  route?: PetRouteTarget
+  cooldownMs?: number
+}
+
+/** 量化信号 → 桌宠三路决策 (动作槽位 + 叠加层 + 气泡与跳转路由)。 */
+export function quantToPetSignal(input: QuantPetSignalInput, now: number): PetSignal {
+  const strength = typeof input.strength === 'number' && Number.isFinite(input.strength)
+    ? Math.max(0, Math.min(100, Math.round(input.strength)))
+    : 70
+  const hasSymbol = typeof input.symbol === 'string' && symbolPattern.test(input.symbol)
+  const route: PetRouteTarget = input.route
+    ?? (hasSymbol ? stock(input.symbol!) : { kind: 'page', path: '/quant-watch' })
+  const label = input.name || input.symbol || '量化盯盘'
+  const id = `quant:${input.symbol || 'pool'}:${input.signalId || input.action}:${input.title || ''}`
+  const cooldownMs = input.cooldownMs ?? 60_000
+
+  if (input.action === 'risk_warn' || input.action === 'sell') {
+    const isRisk = input.action === 'risk_warn'
+    const priority = input.held ? 98 : isRisk ? 94 : 90
+    const signal = petSignal(
+      'alert',
+      id,
+      now,
+      priority,
+      'panic',
+      'warn',
+      'ice',
+      input.title || (isRisk ? '量化风控预警' : '量化卖点提醒'),
+      `${label}${input.held ? '（持仓）' : ''}`,
+      route,
+      cooldownMs,
+      'broken',
+    )
+    signal.decision.sequence = isRisk ? ['broken_board', 'catch_knife'] : ['thigh_slap', 'find_good_news']
+    if (signal.decision.bubble) {
+      signal.decision.bubble.detail = input.reason || ''
+      signal.decision.bubble.level = isRisk ? 'danger' : 'warn'
+    }
+    return signal
+  }
+
+  if (input.action === 'buy' && strength >= 75) {
+    const signal = petSignal(
+      'alert',
+      id,
+      now,
+      92,
+      'rocket',
+      'bull',
+      'flame',
+      input.title || `量化买点 ${strength}分`,
+      label,
+      route,
+      cooldownMs,
+      'surge',
+    )
+    signal.decision.sequence = ['rocket_rise', 'bull_ride']
+    if (signal.decision.bubble) {
+      signal.decision.bubble.detail = input.reason || `共振强度 ${strength} 分`
+      signal.decision.bubble.level = 'positive'
+    }
+    return signal
+  }
+
+  const signal = petSignal(
+    'alert',
+    id,
+    now,
+    76,
+    'alert',
+    'gold',
+    'alert_dot',
+    input.title || (input.action === 'buy' ? '量化关注买点' : '量化观察'),
+    label,
+    route,
+    cooldownMs,
+    'review',
+  )
+  if (signal.decision.bubble) {
+    signal.decision.bubble.detail = input.reason || `共振强度 ${strength} 分`
+    signal.decision.bubble.level = 'info'
+  }
+  return signal
+}
+
 export function alertSignals(payload: string, symbols: Set<string> | null, now: number,
   garden?: { phase: ReturnType<typeof gardenSession>; registered?: ReadonlySet<string>;
     held: ReadonlySet<string>; watched: ReadonlySet<string>;
@@ -171,6 +265,22 @@ export function alertSignals(payload: string, symbols: Set<string> | null, now: 
         const reactions = garden?.reactions
         const clip = reactions && gardenMonitorReaction(alert.monitor_signal, reactions.quotes.find(quote => quote.symbol === symbol))
         return [clip ? withGardenReaction(next, reactions?.skin, clip) : next]
+      }
+      if (source === 'quant') {
+        if (symbols && hasSymbol && !symbols.has(symbol)) return []
+        const action = (type === 'buy' || type === 'sell' || type === 'risk_warn' || type === 'watch') ? type : 'watch'
+        const strength = typeof alert.strength === 'number' ? alert.strength : 75
+        const held = Boolean(alert.held) || (hasSymbol && Boolean(garden?.held.has(symbol)))
+        return [quantToPetSignal({
+          signalId: Array.isArray(signals) && typeof signals[0] === 'string' ? signals[0] : undefined,
+          symbol: hasSymbol ? symbol : undefined,
+          name: typeof name === 'string' ? name : undefined,
+          action,
+          strength,
+          title: typeof alert.title === 'string' ? alert.title : undefined,
+          reason: typeof message === 'string' ? message : undefined,
+          held,
+        }, now)]
       }
       if (symbols && hasSymbol && !symbols.has(symbol)) return []
       if (symbols && !hasSymbol && (personalOnly || source !== 'strategy')) return []

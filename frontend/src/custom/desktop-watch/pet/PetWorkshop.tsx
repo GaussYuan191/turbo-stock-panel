@@ -12,6 +12,7 @@ import { GARDEN_ROUTINE_GROUP, MEME_GROUPS, MEME_LABELS, characterActionLabel, r
 import { PetRenderer } from './PetRenderer'
 import { installPet, petAsset, petSkinsQuery, uninstallPet } from './petApi'
 import { IDLE } from './petStateMachine'
+import { updateWebPetState, useWebPetState } from './webPetStore'
 
 const BUTTON = 'inline-flex items-center justify-center gap-1.5 rounded-btn border border-border bg-elevated px-3 py-1.5 text-sm hover:border-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50'
 const INPUT = 'rounded-btn border border-border bg-base px-2 py-1.5 text-sm'
@@ -41,6 +42,7 @@ export function PetWorkshop() {
   const qc = useQueryClient()
   const bridge = useDesktopBridge()
   const installed = useQuery(petSkinsQuery)
+  const webPet = useWebPetState()
   const skins = installed.data?.items ?? []
   const defaultSkin = skins.find(skin => skin.id === DEFAULT_PET_SETTINGS.pet_id) ?? skins[0]
   const [activeSkin, setActiveSkin] = useState<string>()
@@ -137,7 +139,18 @@ export function PetWorkshop() {
           }} />
         </label>
       </div>
-      {!bridge?.desktop_set_pet_skin && <p className="text-sm text-secondary">在网页试穿，在 Windows 或 macOS 客户端应用到桌面。</p>}
+      {!bridge?.desktop_set_pet_skin && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-secondary">
+          <span>在网页试穿并可直接设为网页右下角量化桌宠（在 Windows / macOS 客户端可同步应用到桌面）。</span>
+          <button
+            type="button"
+            className={BUTTON}
+            onClick={() => updateWebPetState({ enabled: true, globalResident: !webPet.globalResident })}
+          >
+            {webPet.globalResident ? '关闭全站网页桌宠' : '开启全站网页桌宠'}
+          </button>
+        </div>
+      )}
       {installed.isPending && <p role="status" className="text-sm text-secondary">正在加载桌宠…</p>}
       {installed.isError && <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
         皮肤列表加载失败 <button type="button" className={BUTTON} onClick={() => void installed.refetch()}>重试</button>
@@ -162,9 +175,24 @@ export function PetWorkshop() {
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             <button type="button" className={BUTTON} aria-label={`试穿${skin.name}`} aria-pressed={isPreviewed} onClick={() => preview(skin)}>试穿</button>
-            {bridge?.desktop_set_pet_skin && <button type="button" className={BUTTON} disabled={busy}
-              aria-label={`${isActive ? '显示' : '应用到桌面：'}${skin.name}`}
-              onClick={() => void work(() => activate(skin))}>{isActive ? '显示桌宠' : '应用到桌面'}</button>}
+            {bridge?.desktop_set_pet_skin ? (
+              <button type="button" className={BUTTON} disabled={busy}
+                aria-label={`${isActive ? '显示' : '应用到桌面：'}${skin.name}`}
+                onClick={() => void work(() => activate(skin))}>{isActive ? '显示桌宠' : '应用到桌面'}</button>
+            ) : (
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={busy}
+                onClick={() => {
+                  updateWebPetState({ skinId: skin.id, enabled: true })
+                  preview(skin)
+                  setMessage(`已设为网页桌宠：${skin.name}`)
+                }}
+              >
+                {webPet.skinId === skin.id ? '网页使用中' : '设为网页桌宠'}
+              </button>
+            )}
             {!skin.builtin && <button type="button" className={BUTTON} disabled={busy} onClick={() => setRemove(skin)}>卸载</button>}
           </div>
         </li>

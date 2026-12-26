@@ -175,6 +175,35 @@ def test_sync_known_ids_registers_added_once():
     assert _meta(snapshot, "c")["added_at"]
 
 
+def test_sync_known_ids_auto_adds_new_builtin_strategy_once():
+    """新上线的内置默认策略首次同步时自动加入策略池并赋予默认分组; 用户移出后不再自动加回。"""
+    strategy_pool.restore_snapshot(
+        {
+            "version": 2,
+            "revision": 0,
+            "groups": [{"id": "16829237b35b44a8b1a5f2914e7c0b9a", "name": "放量突破"}],
+            "pool": ["trend_breakout"],
+            "meta": {
+                "trend_breakout": {
+                    "group": None,
+                    "archived": False,
+                    "archived_at": None,
+                    "added_at": "2026-01-01T00:00:00",
+                }
+            },
+        },
+        allow_overwrite=True,
+    )
+    snap = strategy_pool.sync_known_ids(["quant_watch_resonance"])
+    assert "quant_watch_resonance" in snap["pool"]
+    assert _meta(snap, "quant_watch_resonance")["group"] == "16829237b35b44a8b1a5f2914e7c0b9a"
+    assert _meta(snap, "quant_watch_resonance")["archived"] is False
+
+    strategy_pool.remove("quant_watch_resonance")
+    snap_after = strategy_pool.sync_known_ids(["quant_watch_resonance"])
+    assert "quant_watch_resonance" not in snap_after["pool"]
+
+
 def test_corrupt_store_fail_closed(tmp_path):
     strategy_pool.load_snapshot()  # 建立文件
     (tmp_path / "user_data" / "strategy_pool.json").write_text("{broken", encoding="utf-8")
@@ -320,12 +349,12 @@ def test_api_roundtrip_pool_archive_groups():
 
 
 def test_api_get_syncs_engine_strategy_ids(tmp_path):
-    """GET 把引擎策略 ID 惰性登记进 meta (加入时间立即可排序)。"""
+    """GET 把引擎策略 ID 惰性登记进 meta (兼容 dict 列表与对象列表)。"""
     app = FastAPI()
     app.include_router(strategy_pool_api.router)
     app.state.strategy_engine = type(
         "Engine", (), {"list_strategies": lambda self: [
-            type("S", (), {"id": "engine_a"})(), type("S", (), {"id": "engine_b"})(),
+            {"id": "engine_a"}, type("S", (), {"id": "engine_b"})(),
         ]},
     )()
     client = TestClient(app)

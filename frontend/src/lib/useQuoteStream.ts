@@ -5,6 +5,7 @@ import { klineDailyLatestQueryOptions, mergeLatestKlineRow } from './kline'
 import { getQueryConfig } from './useQueryConfig'
 import { toast } from '@/components/Toast'
 import { pushAlertToasts } from '@/components/AlertToast'
+import { publishWebPetAlerts } from '@/custom/desktop-watch/pet/webPetStore'
 import { feedReviewEvent } from './reviewStore'
 import { createEnrichedThrottler } from './enrichedInvalidateThrottle'
 import { createRevisionTracker, retryDelay } from './refreshPolicy'
@@ -180,6 +181,7 @@ export function useQuoteStream(
 
       es.addEventListener('personal_watch_updated', () => {
         void qc.invalidateQueries({ queryKey: QK.personalWatch, refetchType: refetchType() })
+        void qc.invalidateQueries({ queryKey: QK.quantWatchRoot, refetchType: refetchType() })
         void qc.invalidateQueries({ queryKey: QK.lots, refetchType: refetchType() })
         void qc.invalidateQueries({ queryKey: QK.monitorRules, refetchType: refetchType() })
       })
@@ -268,6 +270,7 @@ export function useQuoteStream(
           const data = JSON.parse(e.data)
             const alerts: StrategyAlertEvent[] = data.alerts || []
             if (alerts.length > 0) {
+              publishWebPetAlerts(alerts)
               handleAlerts(alerts)
               // 实时刷新触发记录列表 + 监控中心徽标
               qc.invalidateQueries({ queryKey: ['alerts'] })

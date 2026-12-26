@@ -295,16 +295,27 @@ def sync_known_ids(ids: list[str] | set[str]) -> dict:
     """把当前引擎里的全部策略 ID 登记进 meta (加入时间=首次见到)。
 
     惰性注册: 未登记的策略在被看到时补写 added_at, 让「加入时间排序」对
-    新策略立即有效。已登记记录不动 (加入时间不漂移)。
+    新策略立即有效。新上线的内置默认策略首次出现时自动补入池并赋予默认分组;
+    已登记记录不动 (加入时间不漂移，也尊重用户移出/归档的选择)。
     """
+    from app.strategy.default_pool import DEFAULT_BUILTIN_GROUP_MAP, DEFAULT_BUILTIN_POOL
+
+    default_builtin_set = set(DEFAULT_BUILTIN_POOL)
     with _LOCK:
         state = _read()
+        existing_group_ids = {g["id"] for g in state["groups"]}
         changed = False
         for sid in ids:
             if isinstance(sid, str) and sid and sid not in state["meta"]:
                 if len(state["meta"]) >= _MAX_META:
                     break
-                _ensure_meta(state, sid)
+                record = _ensure_meta(state, sid)
+                if sid in default_builtin_set:
+                    default_group = DEFAULT_BUILTIN_GROUP_MAP.get(sid)
+                    if default_group in existing_group_ids:
+                        record["group"] = default_group
+                    if sid not in state["pool"] and len(state["pool"]) < _MAX_POOL:
+                        state["pool"].append(sid)
                 changed = True
         if changed:
             _write(state)

@@ -57,6 +57,11 @@ _SIGNAL_CN: dict[str, str] = {
     "momentum_5d": "5日动量", "momentum_20d": "20日动量", "momentum_60d": "60日动量",
     "atr_14": "ATR14", "annual_vol_20d": "20日年化波动",
     "consecutive_limit_ups": "连板数", "consecutive_limit_downs": "跌停连板",
+    # 量化盯盘内置策略信号
+    "signal_qw_box_breakout": "量化平台放量突破",
+    "signal_qw_active_pullback": "量化活跃缩量回踩",
+    "signal_qw_ma20_break": "跌破MA20止损离场",
+    "signal_qw_blowoff": "高位放量派发预警",
 }
 
 

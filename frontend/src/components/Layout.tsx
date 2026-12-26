@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, Suspense, lazy } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -11,6 +11,7 @@ import { AiReportBubble } from '@/components/financials/AiReportBubble'
 import { DailyDataHealthNotice } from '@/components/data/DailyDataHealthNotice'
 import { StockAnalysisHost } from '@/components/stock-analysis/StockAnalysisHost'
 import { StockPreviewHost } from '@/components/StockPreviewHost'
+const WebFloatingPet = lazy(() => import('@/custom/desktop-watch/WebFloatingPet').then(m => ({ default: m.WebFloatingPet })))
 import { CommandPalette } from '@/components/CommandPalette'
 import { StockAnalysisBubble } from '@/components/stock-analysis/StockAnalysisBubble'
 import {
@@ -1099,6 +1100,9 @@ export function Layout() {
       <StockAnalysisHost />
       <StockAnalysisBubble />
       <StockPreviewHost />
+      <Suspense fallback={null}>
+        <WebFloatingPet />
+      </Suspense>
       <CommandPalette />
 
       {/* 开启实时行情 + 排队中的挖掘任务 → 冲突确认 */}

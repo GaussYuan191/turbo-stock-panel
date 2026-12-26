@@ -3,6 +3,7 @@ import { useChartTheme, useTheme } from '@/lib/theme'
 import type { CallAuctionScenario } from './auction'
 import type { IndicatorConfig } from './api'
 import type { PendingOrder, RiskPlan, TradeRecord } from './engine'
+import type { TrainingQuantMarker } from './quantWatch'
 import type {
   AggregatedComputedSeries,
   ComputedSeries,
@@ -217,6 +218,7 @@ interface MainCanvasProps {
   riskPlan?: RiskPlan
   pendingOrders?: readonly PendingOrder[]
   trades: readonly TradeRecord[]
+  quantMarkers?: readonly TrainingQuantMarker[]
   highlightedTradeIdx?: number | null
   hoverIdx: number | null
   compact?: boolean
@@ -236,6 +238,7 @@ export function MainKlineCanvas({
   riskPlan,
   pendingOrders,
   trades,
+  quantMarkers,
   highlightedTradeIdx,
   hoverIdx,
   compact = false,
@@ -767,6 +770,44 @@ export function MainKlineCanvas({
       ctx.fillStyle = '#FFFFFF'
       ctx.font = pill.font
       ctx.fillText(pill.text, w - pad.right + 5, pill.y + 3.5)
+    }
+
+    // Quant watch signal markers (strictly rendered only within visible 0..endIdx window)
+    if (quantMarkers && quantMarkers.length > 0) {
+      for (const m of quantMarkers) {
+        const mappedIdx = range.mapTradeIdx
+          ? range.mapTradeIdx(m.barIdx)
+          : isWeekly
+            ? Math.floor(m.barIdx / 5)
+            : m.barIdx
+        if (mappedIdx < startIdx || mappedIdx > endIdx) continue
+        const b = bars[mappedIdx]
+        if (!b) continue
+        const x = xOf(mappedIdx)
+        const isBuy = m.action === 'buy'
+        const y = isBuy
+          ? Math.min(pad.top + plotH - 6, yOf(b.low) + 25)
+          : Math.max(pad.top + 8, yOf(b.high) - 25)
+        ctx.fillStyle = isBuy ? p.bull : m.action === 'risk_warn' ? p.slLine : p.bear
+        ctx.beginPath()
+        if (isBuy) {
+          ctx.moveTo(x, y - 5)
+          ctx.lineTo(x - 4.5, y + 3)
+          ctx.lineTo(x + 4.5, y + 3)
+        } else {
+          ctx.moveTo(x, y + 5)
+          ctx.lineTo(x - 4.5, y - 3)
+          ctx.lineTo(x + 4.5, y - 3)
+        }
+        ctx.closePath()
+        ctx.fill()
+        if (!compact) {
+          ctx.font = 'bold 8px Inter, sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillText(isBuy ? 'Q买' : m.action === 'risk_warn' ? 'Q警' : 'Q卖', x, isBuy ? y + 11 : y - 5)
+          ctx.textAlign = 'left'
+        }
+      }
     }
 
     // B / S trade markers
