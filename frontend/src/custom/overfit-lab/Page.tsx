@@ -60,6 +60,12 @@ const SOURCE_BADGE: Record<string, { label: string; cls: string }> = {
 }
 
 const VERDICT_META = {
+  insufficient: {
+    label: '证据不足 · 暂不评级',
+    cls: 'border-border bg-elevated/60 text-secondary',
+    stroke: 'stroke-muted',
+    icon: AlertTriangle,
+  },
   passed: {
     label: '通过严格验证',
     cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
@@ -108,13 +114,13 @@ function scorePillCls(score: number): string {
   return 'border-red-500/35 bg-red-500/10 text-red-700 dark:text-red-300'
 }
 
-function ScoreRing({ score, status }: { score: number; status: 'passed' | 'watch' | 'high_risk' }) {
+function ScoreRing({ score, status }: { score: number; status: keyof typeof VERDICT_META }) {
   const meta = VERDICT_META[status]
   const size = 76
   const strokeW = 7
   const r = (size - strokeW) / 2
   const c = 2 * Math.PI * r
-  const pct = Math.max(0, Math.min(100, score)) / 100
+  const pct = status === 'insufficient' ? 0 : Math.max(0, Math.min(100, score)) / 100
   return (
     <div className="relative flex h-[76px] w-[76px] shrink-0 items-center justify-center">
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
@@ -132,7 +138,7 @@ function ScoreRing({ score, status }: { score: number; status: 'passed' | 'watch
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center font-mono">
-        <span className="text-xl font-bold leading-none tabular-nums text-foreground">{score}</span>
+        <span className="text-xl font-bold leading-none tabular-nums text-foreground">{status === 'insufficient' ? '—' : score}</span>
         <span className="mt-0.5 text-[9px] text-muted">/ 100</span>
       </div>
     </div>
@@ -294,7 +300,7 @@ function StrategyPicker({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {selected?.last_report?.score != null && (
+          {selected?.last_report?.score != null && selected.last_report.status !== 'insufficient' && (
             <span className={cn('rounded border px-1.5 py-0 font-mono text-[10px] font-semibold leading-4 tabular-nums', scorePillCls(selected.last_report.score))}>
               {selected.last_report.score}分
             </span>
@@ -335,7 +341,7 @@ function StrategyPicker({
             ) : filtered.map(s => {
               const active = s.id === selectedId
               const src = SOURCE_BADGE[s.source] ?? SOURCE_BADGE.builtin
-              const prev = s.last_report?.score
+              const prev = s.last_report?.status === 'insufficient' ? null : s.last_report?.score
               return (
                 <button
                   key={s.id}

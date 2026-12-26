@@ -479,7 +479,7 @@ def _curve_daily_returns_aligned(
             if prev_v is not None and prev_v > 0:
                 s_list.append(cur_v / prev_v - 1.0)
                 b_list.append(float(bench_rets[idx]))
-            prev_v = cur_v
+        prev_v = cur_v  # A gap is not a one-day return; never annualize it as one.
     if not s_list:
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
     return np.asarray(s_list, dtype=np.float64), np.asarray(b_list, dtype=np.float64)
@@ -995,7 +995,7 @@ def _compute_temporal_oos(
                 is_end = cand_is_end
                 oos_start = cand_oos_start
 
-    if split_type == "insufficient" and t_len >= 120:
+    if split_type == "insufficient" and holdout_mode != "evaluate_holdout" and t_len >= 120:
         cand_is_end = int(t_len * 0.7)
         cand_oos_start = min(t_len, cand_is_end + purge)
         if cand_is_end >= 60 and (t_len - cand_oos_start) >= 30:
@@ -1337,7 +1337,7 @@ def _compute_verdict(
             (oos_ex is not None and oos_ex > 0)
             and ((oos_sr is not None and oos_sr > 0.15) or (oos_is_bear and (oos_ir or 0) >= 0.45 and (oos_sr or -9) > -0.25))
             and (ret_ratio is None or ret_ratio >= 0.35 or (oos_ir or 0) >= 0.60)
-            and (fold_beat is None or fold_beat >= 0.55)
+            and (fold_beat is not None and fold_beat >= 0.55)
         ):
             checks.append({"id": "temporal_oos", "label": "时序 OOS 留出验证", "status": "pass", "metric": f"超额 {oos_ex:+.1%} / SR {oos_sr:.2f}", "threshold": "OOS超额>0 且多折≥55%", "detail": f"样本外跑赢同期等权基准，Purged 滚动折胜出 {(fold_beat or 0):.0%}"})
         elif (oos_ex is not None and oos_ex <= -0.03) or ((is_sr or 0) > 0.5 and (oos_ret or 0) < 0 and (oos_ex or 0) <= 0):
@@ -1382,7 +1382,7 @@ def _compute_verdict(
         else:
             checks.append({"id": "random_windows", "label": "随机时间窗", "status": "fail", "metric": f"超额胜率 {(rw_beat or 0):.0%} / 正 {rw_pos:.0%}", "threshold": "熊市跑赢≥65% 且超额中位>0", "detail": "熊市中不仅亏损且多数窗口跑输等权基准"})
     else:
-        if rw_pos >= 0.60 and (rw_beat is None or rw_beat >= 0.55):
+        if rw_pos >= 0.60 and (rw_beat is not None and rw_beat >= 0.55):
             checks.append({"id": "random_windows", "label": "随机时间窗", "status": "pass", "metric": f"正 {rw_pos:.0%} / 跑赢 {(rw_beat or 0):.0%}", "threshold": "正≥60% 且跑赢大盘≥55%", "detail": f"共 {random_windows.get('n_trials', 0)} 个随机窗口兼顾绝对与超额稳定"})
         elif rw_pos >= 0.45 and (rw_beat is None or rw_beat >= 0.40):
             checks.append({"id": "random_windows", "label": "随机时间窗", "status": "warn", "metric": f"正 {rw_pos:.0%} / 跑赢 {(rw_beat or 0):.0%}", "threshold": "正≥60% 且跑赢大盘≥55%", "detail": "部分窗口跑输大盘或阶段性回撤"})
@@ -1404,7 +1404,7 @@ def _compute_verdict(
         else:
             checks.append({"id": "random_universes", "label": "随机股票子池", "status": "fail", "metric": f"跑赢 {(ru_beat or 0):.0%} / 正 {ru_pos:.0%}", "threshold": "熊市跑赢≥75% 且超额>0", "detail": "大多数随机子池跑输自身等权基准"})
     else:
-        if ru_pos >= 0.70 and (ru_beat is None or ru_beat >= 0.60) and (ru_cv is None or ru_cv <= 0.80):
+        if ru_pos >= 0.70 and (ru_beat is not None and ru_beat >= 0.60) and (ru_cv is None or ru_cv <= 0.80):
             checks.append({"id": "random_universes", "label": "随机股票子池", "status": "pass", "metric": f"正 {ru_pos:.0%} / 跑赢 {(ru_beat or 0):.0%}", "threshold": "正≥70% 且跑赢≥60% CV≤0.8", "detail": "信号在随机子池中普遍有效，不靠个别妖股"})
         elif ru_pos >= 0.50 and (ru_beat is None or ru_beat >= 0.45):
             checks.append({"id": "random_universes", "label": "随机股票子池", "status": "warn", "metric": f"正 {ru_pos:.0%} / 跑赢 {(ru_beat or 0):.0%}", "threshold": "正≥70% 且跑赢≥60% CV≤0.8", "detail": "子池间波动偏大，存在一定标的集中风险"})
@@ -1416,8 +1416,8 @@ def _compute_verdict(
     z_sr = random_placebo.get("z_score_sharpe")
     if p_sr is None:
         checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "skip", "metric": "—", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "未产生足够交易"})
-    elif p_sr <= 0.05 and (z_sr is None or z_sr >= 1.65):
-        checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "pass", "metric": f"p={p_sr:.3f} Z={z_sr:.2f}" if z_sr is not None else f"p={p_sr:.3f}", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "显著跑赢同频次随机盲选，选股规则具备真实 Alpha"})
+    elif p_sr <= 0.05 and z_sr is not None and z_sr >= 1.65:
+        checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "pass", "metric": f"p={p_sr:.3f} Z={z_sr:.2f}" if z_sr is not None else f"p={p_sr:.3f}", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "在此样本中显著优于同频次随机盲选；不等于证明未来有 Alpha"})
     elif p_sr <= 0.15:
         checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "warn", "metric": f"p={p_sr:.3f} Z={z_sr:.2f}" if z_sr is not None else f"p={p_sr:.3f}", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "略优于随机盲选但未达严格显著水平"})
     else:
@@ -1478,10 +1478,15 @@ def _compute_verdict(
         total_score = max(0, total_score - 8)
 
     fails = sum(1 for c in checks if c["status"] == "fail")
-    if fails >= 2 or total_score < 55:
+    coverage = {"completed": len(active_scores), "total": len(checks)}
+    if len(active_scores) < len(checks) and fails < 2:
+        status = "insufficient"
+        missing = "、".join(c["label"] for c in checks if c["status"] == "skip")
+        summary = f"证据不足：仅完成 {len(active_scores)}/{len(checks)} 项，缺失：{missing}。不得据此认定策略稳健。"
+    elif fails >= 2 or total_score < 55:
         status = "high_risk"
         summary = "高危过拟合：多项严格反证未通过，不建议直接实盘或放大仓位。"
-    elif fails == 1 or total_score < 80:
+    elif fails == 1 or total_score < 80 or any(c["status"] == "warn" for c in checks):
         status = "watch"
         summary = "需警惕：部分维度存在敏感性、样本较短或衰减迹象，建议先在模拟盘前瞻观察。"
     else:
@@ -1491,6 +1496,7 @@ def _compute_verdict(
     return {
         "score": total_score,
         "base_score": base_score,
+        "evidence_coverage": coverage,
         "status": status,
         "summary": summary,
         "checks": checks,
@@ -2020,14 +2026,16 @@ def run_overfit_validation(
     )
 
     if mode_applied == "evaluate_holdout" and cutoff_d is not None:
+        # Log access even for an inadequate sample, but do not certify it as a valid blind test.
+        valid_holdout = temporal_oos.get("split_type") == "holdout_vault"
         holdout_vault.record_holdout_evaluation(
             data_dir,
             strategy_id=cfg.strategy_id,
             source="overfit_lab",
-            note=f"IS {effective_start.isoformat()}~{cutoff_d.isoformat()} vs OOS >{cutoff_d.isoformat()}",
+            note=(f"IS 至 {cutoff_d.isoformat()} / 锁定留出已访问" if valid_holdout else "锁定期验收尝试：样本不足，未形成有效盲测"),
             reference_date=today_ref,
         )
-        holdout_info["evaluated"] = True
+        holdout_info["evaluated"] = valid_holdout
 
     verdict = _compute_verdict(
         baselines=baselines,

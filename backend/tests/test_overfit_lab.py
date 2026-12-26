@@ -249,3 +249,21 @@ def test_run_synthetic_single_polars_expr():
     assert "n_trades" in st
     assert st["n_trades"] >= 0
     assert date(2022, 1, 3) <= panel["date"].min()
+
+
+def test_omitted_checks_cannot_turn_one_pass_into_a_certificate():
+    args = dict(baselines={}, market_context={}, temporal_oos={}, param_robustness={},
+                random_windows={}, random_universes={}, concentration={}, basis_audit={}, dsr_ledger={},
+                random_placebo={}, synthetic={"status": "ok", "n_ok": 20, "mean_sharpe": -0.2})
+    verdict = lab_engine._compute_verdict(**args)
+    assert verdict["status"] == "insufficient"
+    assert verdict["evidence_coverage"] == {"completed": 1, "total": 8}
+    assert "证据不足" in verdict["summary"]
+
+
+def test_daily_excess_returns_exclude_calendar_gaps():
+    labels = ["2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09"]
+    eq = [{"date": k, "value": v} for k, v in zip((labels[0], labels[2], labels[3]), (100, 150, 165))]
+    strat, bench = lab_engine._curve_daily_returns_aligned(eq, labels, np.array([0., .2, .25, .10]))
+    np.testing.assert_allclose(strat, [.1])
+    np.testing.assert_allclose(bench, [.1])

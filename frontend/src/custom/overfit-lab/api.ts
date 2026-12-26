@@ -40,7 +40,7 @@ export interface LabStrategyItem {
     run_id: string
     ts: number
     score: number | null
-    status: 'passed' | 'watch' | 'high_risk' | null
+    status: 'passed' | 'watch' | 'high_risk' | 'insufficient' | null
     start: string | null
     end: string | null
     holdout_mode?: string | null
@@ -330,7 +330,7 @@ export interface OverfitLabReport {
   verdict: {
     score: number
     base_score?: number
-    status: 'passed' | 'watch' | 'high_risk'
+    status: 'passed' | 'watch' | 'high_risk' | 'insufficient'
     summary: string
     checks: OverfitCheckItem[]
     penalties?: Array<{ reason: string; points: number }>
