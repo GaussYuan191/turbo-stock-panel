@@ -252,7 +252,7 @@ export function StockDailyKChart({
                 value={volumeCompare.days}
                 disabled={!volumeCompare.enabled}
                 onChange={event => updateVolumeCompare({ days: Number(event.target.value) })}
-                className="h-5 rounded border border-border bg-base px-1 text-[10px] text-secondary outline-none disabled:opacity-40"
+                className="h-6 py-0 leading-normal rounded border border-border bg-base px-1.5 text-[11px] text-secondary outline-none disabled:opacity-40"
               >
                 {Array.from({ length: 20 }, (_, index) => index + 1).map(days => (
                   <option key={days} value={days}>前{days}日均量</option>
@@ -276,7 +276,7 @@ export function StockDailyKChart({
                   value={markerStyle}
                   disabled={!showMarkers}
                   onChange={event => updateMarkerStyle(event.target.value as DailyMarkerStyle)}
-                  className="h-5 w-[74px] rounded border border-border bg-base px-1 text-[10px] text-secondary outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-40"
+                  className="h-6 min-w-[68px] py-0 leading-normal rounded border border-border bg-base px-1.5 text-[11px] text-secondary outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-40"
                 >
                   <option value="label">文字</option>
                   <option value="candle">颜色</option>

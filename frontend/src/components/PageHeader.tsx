@@ -13,7 +13,7 @@ export function PageHeader({ title, subtitle, titleExtra, right, className }: Pr
   return (
     <header
       className={cn(
-        'px-5 py-3 border-b border-border bg-surface/80 backdrop-blur-sm flex items-center justify-between gap-4 max-md:pl-16',
+        'relative z-30 px-5 py-3 border-b border-border bg-surface/80 backdrop-blur-sm flex items-center justify-between gap-4 max-md:pl-16',
         className,
       )}
     >
