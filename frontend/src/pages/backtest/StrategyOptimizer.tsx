@@ -323,6 +323,118 @@ export function StrategyOptimizer() {
               </div>
             )}
 
+            {/* ── CSCV / PBO 过拟合概率 & DSR 诊断 ── */}
+            {(result.pbo || result.dsr || result.holdout_vault?.warning) && (
+              <div className="rounded-card border border-border/70 bg-elevated/20 p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-foreground">
+                  <span>CSCV / PBO 回测过拟合概率与 DSR 校正（零额外回测）</span>
+                  {result.pbo?.status === 'ok' && result.pbo.pbo != null && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-normal ${
+                        result.pbo.risk_level === 'low'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : result.pbo.risk_level === 'medium'
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            : 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      PBO {(result.pbo.pbo * 100).toFixed(1)}% ·{' '}
+                      {result.pbo.risk_level === 'low'
+                        ? '低过拟合风险'
+                        : result.pbo.risk_level === 'medium'
+                          ? '中等过拟合风险'
+                          : '高过拟合风险'}
+                    </span>
+                  )}
+                </div>
+
+                {result.holdout_vault?.warning && (
+                  <div className="mb-2 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    {result.holdout_vault.warning}
+                  </div>
+                )}
+
+                {result.pbo?.status === 'ok' ? (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_240px]">
+                    <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                      <div>
+                        <div className="text-[10px] text-muted">PBO 过拟合概率</div>
+                        <div className="font-mono font-semibold text-foreground">
+                          {result.pbo.pbo != null ? fmtPct(result.pbo.pbo) : '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-muted">中位 Logit λ</div>
+                        <div className="font-mono font-semibold text-foreground">
+                          {num(result.pbo.median_logit, 2)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-muted">OOS 平均分位</div>
+                        <div className="font-mono font-semibold text-foreground">
+                          {result.pbo.mean_oos_rank_pct != null ? fmtPct(result.pbo.mean_oos_rank_pct) : '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-muted">OOS 亏损概率</div>
+                        <div className="font-mono font-semibold text-foreground">
+                          {result.pbo.prob_oos_loss != null ? fmtPct(result.pbo.prob_oos_loss) : '—'}
+                        </div>
+                      </div>
+                      <div className="col-span-2 text-[10px] text-muted sm:col-span-4">
+                        基于 K={result.pbo.n_segments} 段 × {result.pbo.n_candidates} 组有效参数，
+                        共 <b className="font-mono text-foreground">{result.pbo.n_splits}</b> 次对称组合切分。
+                        {result.dsr && (
+                          <span className="ml-2">
+                            DSR 显著性 <b className="font-mono text-foreground">{result.dsr.dsr_probability != null ? fmtPct(result.dsr.dsr_probability) : '—'}</b>
+                            （SR*={result.dsr.expected_max_sharpe.toFixed(2)}，试验 {result.dsr.n_trials} 次）
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {result.pbo.logit_histogram && result.pbo.logit_histogram.length > 0 && (() => {
+                      const hist = result.pbo.logit_histogram
+                      const maxCnt = Math.max(1, ...hist.map(h => h.count))
+                      const W = 240, H = 64, pad = 6
+                      const barW = (W - pad * 2) / hist.length
+                      return (
+                        <div>
+                          <div className="mb-1 text-[10px] text-muted">Logit 分布（红=λ≤0 过拟合区 / 绿=稳健区）</div>
+                          <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ height: 64 }}>
+                            {hist.map((b, idx) => {
+                              const bh = Math.max(2, (b.count / maxCnt) * (H - pad * 2))
+                              return (
+                                <rect
+                                  key={idx}
+                                  x={pad + idx * barW + 1}
+                                  y={H - pad - bh}
+                                  width={Math.max(2, barW - 2)}
+                                  height={bh}
+                                  rx={1.5}
+                                  fill={b.is_overfit ? 'rgba(239,68,68,0.75)' : 'rgba(16,185,129,0.75)'}
+                                />
+                              )
+                            })}
+                          </svg>
+                        </div>
+                      )
+                    })()}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-muted">
+                    {result.pbo?.reason ?? '将验证段数 K 设为 4~6 段且提供至少 2 组有效参数即可零成本计算 CSCV/PBO。'}
+                    {result.dsr && (
+                      <span className="ml-2">
+                        · DSR 显著性 <b className="font-mono text-foreground">{result.dsr.dsr_probability != null ? fmtPct(result.dsr.dsr_probability) : '—'}</b>
+                        （SR*={result.dsr.expected_max_sharpe.toFixed(2)}，试验 {result.dsr.n_trials} 次）
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* ── 各段冠军 (收敛度明细) ── */}
             {conv && conv.champions.length > 0 && (
               <div className="rounded-card border border-border/60 p-3">

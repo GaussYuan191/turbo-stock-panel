@@ -51,6 +51,7 @@ import { computePeriodReturns } from '@/lib/periodReturns'
 import type { EntryFilters, ExtensionEntryCondition, MarketFilterSource } from '@/lib/entryFilterTypes'
 import { EntryFilterSettings } from './components/EntryFilterSettings'
 import { BacktestEvidencePanel } from './components/BacktestEvidencePanel'
+import { OverfitDiagnosticsStrip } from './components/OverfitDiagnosticsStrip'
 import { buildDailyNavItems, buildTradeKeyMap, buildTradesNavItems, type TradeNavItem } from './tradeNav'
 import { SortableTable } from '@/components/SortableTable'
 
@@ -1250,12 +1251,16 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     && dynamicChoice?.state === 'available' && dynamicChoice.ordinary_backtest === true
   const [start, setStart] = useState(snapshotInput?.start ?? saved?.start ?? THREE_MONTHS_AGO)
   const [end, setEnd] = useState(snapshotInput?.end ?? saved?.end ?? TODAY)
-  // 成交口径: 建仓/清仓可独立配置。向后兼容老 matching (派生为 entry=exit=matching)。
-  const [matching] = useState<'close_t' | 'open_t+1'>(saved?.matching ?? 'open_t+1')
-  const [entryFill, setEntryFill] = useState<'close_t' | 'open_t+1'>(saved?.entryFill ?? saved?.matching ?? 'open_t+1')
+  // 成交口径: 建仓/清仓可独立配置，统一默认买入/卖出信号日收盘 (close_t)。
+  // defaultsVersion < 3 的旧缓存自动迁移到 close_t/close_t，与历史回测页默认口径对齐。
+  const hasFillV3 = (saved?.defaultsVersion ?? 0) >= 3
+  const [entryFill, setEntryFill] = useState<'close_t' | 'open_t+1'>(
+    hasFillV3 ? (saved?.entryFill ?? saved?.matching ?? 'close_t') : 'close_t',
+  )
   const [exitFill, setExitFill] = useState<'close_t' | 'open_t+1' | 'signal_next_minute'>(
     snapshotInput && saved?.exitFill === 'signal_next_minute'
-      ? 'open_t+1' : saved?.exitFill ?? saved?.matching ?? (saved ? 'close_t' : 'open_t+1'),
+      ? 'close_t'
+      : hasFillV3 ? (saved?.exitFill ?? saved?.matching ?? 'close_t') : 'close_t',
   )
   const [fees, setFees] = useState(saved?.fees ?? '2')
   const [stampTax, setStampTax] = useState(saved?.stampTax ?? '1')
@@ -1293,7 +1298,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const entryFilterTrigger = useRef<HTMLButtonElement>(null)
   // undefined 沿用上次运行。null 表示载入旧方案或主动改用最新数据。
   const [candidateFilterVersion, setCandidateFilterVersion] = useState<string | null>()
-  const candidateParameters = useRef<string | null>(null)
+  const candidateParameters = useRef<{
+    strategyId: string
+    hasParams: boolean
+    hasOverrides: boolean
+    inheritDefaultRegime: boolean
+  } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 分钟K成交价细化: 不改变信号日或成交日, 依赖分钟K批量数据
   const { data: caps } = useCapabilities()
@@ -1354,25 +1364,58 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     if (cfg.mode === 'position' || cfg.mode === 'full') setSimMode(cfg.mode)
     if (cfg.holding_days != null) setHoldingDays(String(cfg.holding_days))
     if (cfg.minute_fill != null) setHighGranularity(Boolean(cfg.minute_fill))
-    if (cfg.params && typeof cfg.params === 'object') setStrategyParams(cfg.params)
-    if (cfg.overrides && typeof cfg.overrides === 'object') setOverrides(cfg.overrides)
+    const hasParams = !!(cfg.params && typeof cfg.params === 'object')
+    const hasOverrides = !!(cfg.overrides && typeof cfg.overrides === 'object')
+    if (hasParams) setStrategyParams(cfg.params)
+    if (hasOverrides) setOverrides(cfg.overrides)
     const filters: EntryFilters = {
       market: Array.isArray(cfg.entry_filters?.market) ? cfg.entry_filters.market : [],
       stocks: Array.isArray(cfg.entry_filters?.stocks) ? cfg.entry_filters.stocks : [],
     }
     setEntryFilters(filters)
     setCandidateFilterVersion(typeof cfg.filter_data_version === 'string' ? cfg.filter_data_version : null)
-    candidateParameters.current = cfg.strategy_id !== selectedStrategy && typeof cfg.strategy_id === 'string'
-      ? cfg.strategy_id : null
     const rf = cfg.regime_filter
-    if (rf && typeof rf === 'object' && !Array.isArray(rf)) {
+    const hasExplicitRegime = rf !== null && rf !== undefined && typeof rf === 'object' && !Array.isArray(rf)
+    const inheritDefaultRegime = !hasExplicitRegime && filters.market.length === 0
+    if (hasExplicitRegime) {
       setRegimeStates(Array.isArray(rf.states) ? rf.states.map(String) : [])
       setRegimeMinScore(rf.min_score != null ? Number(rf.min_score) : '')
+      setMarketFilterSource(
+        filters.market.length ? 'extension' : rf.states?.length || rf.min_score != null ? 'builtin' : 'off',
+      )
+    } else if (filters.market.length > 0) {
+      setRegimeStates([])
+      setRegimeMinScore('')
+      setMarketFilterSource('extension')
     } else {
       setRegimeStates([])
       setRegimeMinScore('')
+      setMarketFilterSource('off')
     }
-    setMarketFilterSource(filters.market.length ? 'extension' : rf?.states?.length || rf?.min_score != null ? 'builtin' : 'off')
+    const targetStrategyId = typeof cfg.strategy_id === 'string' ? cfg.strategy_id : null
+    if (targetStrategyId) {
+      if (targetStrategyId === selectedStrategy && strategyDetail.data?.id === targetStrategyId) {
+        const d = strategyDetail.data
+        if (!hasParams) setStrategyParams(strategyDefaultParams(d))
+        if (!hasOverrides) setOverrides(buildDefaultOverrides(d))
+        if (inheritDefaultRegime) {
+          const states = assetType === 'stock' && !snapshotInput ? d.backtest_regime_states ?? [] : []
+          setRegimeStates(states)
+          setRegimeMinScore('')
+          setMarketFilterSource(states.length ? 'builtin' : 'off')
+        }
+        candidateParameters.current = null
+      } else {
+        candidateParameters.current = {
+          strategyId: targetStrategyId,
+          hasParams,
+          hasOverrides,
+          inheritDefaultRegime,
+        }
+      }
+    } else {
+      candidateParameters.current = null
+    }
     toast(`已载入「${loadCandidate.name}」配置，可直接复测`, 'success')
     onLoadConsumed?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在切换候选时执行一次性回填
@@ -1542,9 +1585,18 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     if (!detail) return
     const configSignature = strategyBacktestConfigSignature(detail)
     const configKey = `${assetType}:${detail.id}:${configSignature}`
-    if (candidateParameters.current === detail.id) {
-      loadedStrategyRef.current = configKey
+    if (candidateParameters.current?.strategyId === detail.id) {
+      const pending = candidateParameters.current
       candidateParameters.current = null
+      loadedStrategyRef.current = configKey
+      if (!pending.hasParams) setStrategyParams(strategyDefaultParams(detail))
+      if (!pending.hasOverrides) setOverrides(buildDefaultOverrides(detail))
+      if (pending.inheritDefaultRegime) {
+        const states = assetType === 'stock' && !snapshotInput ? detail.backtest_regime_states ?? [] : []
+        setRegimeStates(states)
+        setRegimeMinScore('')
+        setMarketFilterSource(states.length ? 'builtin' : 'off')
+      }
       return
     }
     if (loadedStrategyRef.current === configKey) return
@@ -1584,14 +1636,14 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
         priceBasis: readPriceBasis(backtestTask.result.config?.price_basis),
         start,
         end,
-        matching,
+        matching: entryFill,
         entryFill,
         exitFill,
         fees,
         stampTax,
         slippage,
         maxPositions,
-        defaultsVersion: 2,
+        defaultsVersion: 3,
         maxExposure,
         initialCapital,
         positionSizing,
@@ -1653,7 +1705,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       symbols: symbols ? symbols.split(',').map(s => s.trim()).filter(Boolean) : null,
       start: start || null,
       end: end || undefined,
-      matching,
+      matching: entryFill,
       entry_fill: entryFill,
       exit_fill: exitFill,
       commission_pct: Number(fees) / 10000,
@@ -2750,8 +2802,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               </div>
             ) : (
               <select value={entryFill} onChange={e => setEntryFill(e.target.value as 'close_t' | 'open_t+1')} className={INPUT_CLS}>
-                <option value="open_t+1">次日开盘（推荐）</option>
-                <option value="close_t">信号日收盘</option>
+                <option value="close_t">买入信号日收盘（默认）</option>
+                <option value="open_t+1">次日开盘 (open_t+1)</option>
               </select>
             )}
           </div>
@@ -2762,8 +2814,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               onChange={e => setExitFill(e.target.value as 'close_t' | 'open_t+1' | 'signal_next_minute')}
               className={INPUT_CLS}
             >
-              <option value="close_t">卖出信号日收盘（T+1 已持仓尾盘卖）</option>
-              <option value="open_t+1">次日开盘（通用无前视）</option>
+              <option value="close_t">卖出信号日收盘（默认，T+1 已持仓尾盘卖）</option>
+              <option value="open_t+1">次日开盘 (open_t+1)</option>
               {!dynamicMode && highGranularity && minuteExitTriggerSupported && !isMinuteStrategy && (
                 <option value="signal_next_minute">信号触发卖出 BETA</option>
               )}
@@ -3205,6 +3257,12 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
           </p>
         )}
         {result && <BacktestEvidencePanel key={result.run_id} evidence={result.evidence} />}
+        {result && !result.error && (
+          <OverfitDiagnosticsStrip
+            diagnostics={result.overfit_diagnostics}
+            strategyId={result.strategy_info?.id ?? selectedStrategy}
+          />
+        )}
         {result?.evidence?.outputs?.signal_followup && <SignalFollowupPanel report={result.evidence.outputs.signal_followup} />}
 
         {/* 旧全量模拟结果: 固定前瞻收益统计 (兼容历史缓存结果) */}

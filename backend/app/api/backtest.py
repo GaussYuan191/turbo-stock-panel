@@ -9,7 +9,7 @@ import weakref
 from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -365,7 +365,7 @@ class StrategyBacktestRequest(BaseModel):
     params: dict | None = None
     overrides: dict | None = None
     # matching 向后兼容; 显式传 entry_fill/exit_fill 时以二者为准。
-    matching: Literal["close_t", "open_t+1"] = "open_t+1"
+    matching: Literal["close_t", "open_t+1"] = "close_t"
     entry_fill: Literal["close_t", "open_t+1"] | None = None
     exit_fill: Literal["close_t", "open_t+1", "signal_next_minute"] | None = None
     fees_pct: float = 0.0002
@@ -422,6 +422,89 @@ def _guard_snapshot_request(snapshot, start, end, asset_type, price_basis, minut
         raise HTTPException(400, "此快照支持 A 股前复权日线回测")
     if minute_fill or exit_fill == "signal_next_minute":
         raise HTTPException(400, "日线快照缺少分钟K，请选择日线成交方式")
+
+
+def _record_backtest_ledger(cfg, result, *, source: str = "backtest") -> None:
+    """Best-effort 将正式回测写入跨会话实验账本并附加防过拟合诊断摘要。"""
+    if not isinstance(result, dict) or result.get("error"):
+        return
+    try:
+        from app.backtest.diagnostics import (
+            compute_daily_return_moments,
+            compute_return_concentration,
+        )
+        from app.backtest.holdout_vault import check_holdout_overlap
+        from app.backtest.pit_universe import get_pit_universe_summary
+        from app.backtest.research_ledger import (
+            record_experiment,
+            summarize_strategy_ledger,
+        )
+
+        stats = result.get("stats") or {}
+        eq = result.get("equity_curve") or []
+        trades = result.get("trades") or []
+        n_obs_moments, skew, kurt = compute_daily_return_moments(eq)
+        n_obs = n_obs_moments or (len(eq) if eq else stats.get("trading_days"))
+        record_experiment(
+            settings.data_dir,
+            strategy_id=cfg.strategy_id,
+            source=source,
+            config={
+                "strategy_id": cfg.strategy_id,
+                "start": str(cfg.start),
+                "end": str(cfg.end),
+                "entry_fill": cfg.entry_fill,
+                "exit_fill": cfg.exit_fill,
+                "params": cfg.params or {},
+                "overrides": cfg.overrides or {},
+                "asset_type": cfg.asset_type,
+                "max_positions": cfg.max_positions,
+                "price_basis": cfg.price_basis,
+            },
+            n_trials_added=1,
+            sharpe=stats.get("sharpe"),
+            total_return=stats.get("total_return"),
+            max_drawdown=stats.get("max_drawdown"),
+            n_trades=stats.get("total_trades") or stats.get("n_trades"),
+            n_obs=n_obs,
+            entry_fill=cfg.entry_fill,
+            exit_fill=cfg.exit_fill,
+            start=str(cfg.start),
+            end=str(cfg.end),
+        )
+        ledger = summarize_strategy_ledger(
+            settings.data_dir,
+            cfg.strategy_id,
+            current_sharpe=stats.get("sharpe"),
+            n_obs=n_obs,
+            skewness=skew,
+            kurtosis=kurt,
+        )
+        concentration = compute_return_concentration(
+            trades, eq, float(getattr(cfg, "initial_capital", 1_000_000) or 1_000_000)
+        )
+        holdout = check_holdout_overlap(
+            settings.data_dir,
+            cfg.end,
+            reference_date=cn_today(),
+        )
+        pit_summary = get_pit_universe_summary(settings.data_dir)
+        result["overfit_diagnostics"] = {
+            "dsr": ledger.get("dsr"),
+            "total_runs": ledger.get("total_runs"),
+            "distinct_configs": ledger.get("distinct_configs"),
+            "effective_trials": ledger.get("effective_trials"),
+            "concentration": concentration,
+            "holdout_overlap": holdout,
+            "data_basis": {
+                "price_basis": cfg.price_basis,
+                "st_mask_mode": pit_summary.get("st_mask_mode"),
+                "recommended_research_basis": pit_summary.get("recommended_research_basis"),
+                "dynamic_available": pit_summary.get("dynamic_available"),
+            },
+        }
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @router.post("/strategy/run")
@@ -491,6 +574,7 @@ def strategy_run(req: StrategyBacktestRequest, request: Request):
             if exc.code == "SNAPSHOT_UNAVAILABLE":
                 raise HTTPException(409, str(exc)) from exc
             raise
+        _record_backtest_ledger(cfg, result, source="backtest_run")
         return _stamp_daily_data(result, {} if req.snapshot else None)
 
 
@@ -696,7 +780,7 @@ async def strategy_stream(
     symbols: str | None = None,
     start: str | None = None,
     end: str | None = None,
-    matching: str = "open_t+1",
+    matching: str = "close_t",
     entry_fill: str | None = None,
     exit_fill: str | None = None,
     fees_pct: float = 0.0002,
@@ -884,6 +968,7 @@ async def strategy_stream(
                             lambda d: job.progress.append(d),
                             job.cancel_event,
                         )
+                    _record_backtest_ledger(cfg, result, source="backtest_stream")
                     _finish_job(job, result=result)
                 except HeavyJobCancelledError:
                     _finish_job(job, error="回测已取消")
@@ -958,7 +1043,7 @@ async def strategy_cancel(request: Request):
         _get("symbols") or None,
         _get("start") or None,
         _get("end") or None,
-        _get("matching", "open_t+1"),
+        _get("matching", "close_t"),
         _get("entry_fill") or None,
         _get("exit_fill") or None,
         float(_get("fees_pct", "0.0002")),
@@ -1099,6 +1184,8 @@ async def walkforward_preview(
     train_days: int = 252,
     test_days: int = 63,
     step_days: int = 63,
+    purge_bars: int = 0,
+    embargo_bars: int = 0,
 ):
     """滚动样本外检验折预览: 运行前查看折数/窗口切分与告警 (不回测)。"""
     from app.backtest.walkforward import generate_folds
@@ -1111,21 +1198,39 @@ async def walkforward_preview(
     if end_date < start_date:
         raise HTTPException(status_code=400, detail="结束日期不能早于起始日期")
     try:
-        folds = generate_folds(start_date, end_date, int(train_days), int(test_days), int(step_days))
+        folds = generate_folds(
+            start_date,
+            end_date,
+            int(train_days),
+            int(test_days),
+            int(step_days),
+            purge_bars=int(purge_bars),
+            embargo_bars=int(embargo_bars),
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     warnings: list[str] = []
+    if int(purge_bars) == 0:
+        warnings.append(
+            "未设置清洗间隔 (purge_bars=0)，跨期持仓可能导致训练末日向测试首日泄漏，建议 ≥20~30 天"
+        )
     if len(folds) < 3:
         warnings.append(f"折数 {len(folds)} < 3, 聚合统计意义不足, 建议扩大区间或减小 step")
     return {
         "n_folds": len(folds),
+        "purge_bars": int(purge_bars),
+        "embargo_bars": int(embargo_bars),
         "folds": [
             {
                 "index": f.index,
                 "train_start": f.train_start.isoformat(),
                 "train_end": f.train_end.isoformat(),
+                "purge_start": f.purge_start.isoformat() if f.purge_start else None,
+                "purge_end": f.purge_end.isoformat() if f.purge_end else None,
                 "test_start": f.test_start.isoformat(),
                 "test_end": f.test_end.isoformat(),
+                "embargo_start": f.embargo_start.isoformat() if f.embargo_start else None,
+                "embargo_end": f.embargo_end.isoformat() if f.embargo_end else None,
             }
             for f in folds
         ],
@@ -1161,12 +1266,15 @@ async def optimize_robust_stream(
     position_sizing: str = "equal",
     mode: str = "position",
     holding_days: int = 5,
+    allow_holdout: bool = False,
+    unlock_reason: str = "",
 ):
     """SSE 流式稳健优化: 每组参数在 K 个互不重叠验证段上评估, 按稳健分排名。
 
     设计: docs/robust-optimizer-plan.md。事件类型与 /optimize/stream 同形:
       - job / progress(robust_optimizer_progress) / done / error
     """
+    from app.backtest.holdout_vault import clamp_end_for_holdout
     from app.backtest.robust_optimizer import RobustOptimizeConfig
     from app.backtest.worker import make_worker_task, run_worker_task
 
@@ -1178,6 +1286,30 @@ async def optimize_robust_stream(
     if start_date is None:
         earliest = request.app.state.repo.earliest_daily_date()
         start_date = earliest or (end_date - timedelta(days=FACTOR_DEFAULT_DAYS))
+
+    holdout_info = clamp_end_for_holdout(
+        settings.data_dir,
+        end_date,
+        source="robust_optimize",
+        strategy_id=strategy_id,
+        reference_date=cn_today(),
+        allow_holdout=bool(allow_holdout),
+        unlock_reason=unlock_reason,
+    )
+    end_date = holdout_info["effective_end"]
+    if start_date >= end_date:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Holdout Vault 截断后区间无效（起始 {start_date.isoformat()} >= 截止 {end_date.isoformat()}），"
+                "请提前起始日期或显式解锁盲测仓"
+            ),
+        )
+    holdout_payload = {
+        **holdout_info,
+        "effective_end": holdout_info["effective_end"].isoformat(),
+        "requested_end": holdout_info["requested_end"].isoformat(),
+    }
 
     # 主目标白名单 (护栏): 稳健排名不容退化目标
     try:
@@ -1275,6 +1407,32 @@ async def optimize_robust_stream(
                                 lambda d: job.progress.append(d),
                                 job.cancel_event,
                             )
+                        if isinstance(result, dict):
+                            result["holdout_vault"] = holdout_payload
+                            try:
+                                from app.backtest.research_ledger import record_experiment
+
+                                dsr_info = result.get("dsr") or {}
+                                record_experiment(
+                                    settings.data_dir,
+                                    strategy_id=strategy_id,
+                                    source="robust_optimize",
+                                    config={
+                                        "strategy_id": strategy_id,
+                                        "start": start_date.isoformat(),
+                                        "end": end_date.isoformat(),
+                                        "objective": objective,
+                                        "k_segments": int(k_segments),
+                                        "param_grid": grid,
+                                    },
+                                    n_trials_added=max(1, int(result.get("n_completed") or 1)),
+                                    sharpe=dsr_info.get("sharpe"),
+                                    n_obs=dsr_info.get("n_obs"),
+                                    start=start_date.isoformat(),
+                                    end=end_date.isoformat(),
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
                         _finish_job(job, result=result)
                     except HeavyJobCancelledError:
                         _finish_job(job, error="优化已取消")
@@ -1340,6 +1498,8 @@ async def walkforward_stream(
     train_days: int = 252,
     test_days: int = 63,
     step_days: int = 63,
+    purge_bars: int = 0,
+    embargo_bars: int = 0,
     max_workers: int = 4,
     matrix_cache_max_mb: int = 512,
     params: str | None = None,       # JSON: 未扫描参数固定为用户当前值 (base_params)
@@ -1358,11 +1518,14 @@ async def walkforward_stream(
     position_sizing: str = "equal",
     mode: str = "position",
     holding_days: int = 5,
+    allow_holdout: bool = False,
+    unlock_reason: str = "",
 ):
     """SSE 流式 walk-forward: 每折训练区间网格优化 -> 测试区间 OOS 回测。
 
     事件: job {key} / progress {type:walkforward_progress,done,total,fold} / done {result} / error {message}
     """
+    from app.backtest.holdout_vault import clamp_end_for_holdout
     from app.backtest.walkforward import WalkForwardConfig
     from app.backtest.worker import make_worker_task, run_worker_task
 
@@ -1385,12 +1548,36 @@ async def walkforward_stream(
         earliest = request.app.state.repo.earliest_daily_date()
         start_date = earliest or (end_date - timedelta(days=STRATEGY_DEFAULT_DAYS))
 
+    holdout_info = clamp_end_for_holdout(
+        settings.data_dir,
+        end_date,
+        source="walkforward",
+        strategy_id=strategy_id,
+        reference_date=cn_today(),
+        allow_holdout=bool(allow_holdout),
+        unlock_reason=unlock_reason,
+    )
+    end_date = holdout_info["effective_end"]
+    if start_date >= end_date:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Holdout Vault 截断后区间无效（起始 {start_date.isoformat()} >= 截止 {end_date.isoformat()}），"
+                "请提前起始日期或显式解锁盲测仓"
+            ),
+        )
+    holdout_payload = {
+        **holdout_info,
+        "effective_end": holdout_info["effective_end"].isoformat(),
+        "requested_end": holdout_info["requested_end"].isoformat(),
+    }
+
     bt_kwargs = _opt_backtest_kwargs(
         matching, fees_pct, commission_pct, stamp_tax_pct, slippage_bps,
         max_positions, max_exposure_pct, initial_capital, position_sizing, mode, holding_days,
     )
     bt_sig = "|".join(f"{k}={bt_kwargs[k]}" for k in _OPT_BT_FIELDS)
-    windows = f"{train_days}/{test_days}/{step_days}"
+    windows = f"{train_days}/{test_days}/{step_days}/p{int(purge_bars)}/e{int(embargo_bars)}"
     job_key = _make_wf_job_key(
         strategy_id,
         symbols,
@@ -1460,6 +1647,8 @@ async def walkforward_stream(
                     train_days=int(train_days),
                     test_days=int(test_days),
                     step_days=int(step_days),
+                    purge_bars=int(purge_bars),
+                    embargo_bars=int(embargo_bars),
                     max_workers=int(max_workers),
                     base_params=base_params if isinstance(base_params, dict) else {},
                     overrides=ov if isinstance(ov, dict) else None,
@@ -1485,6 +1674,36 @@ async def walkforward_stream(
                                 lambda d: job.progress.append(d),
                                 job.cancel_event,
                             )
+                        if isinstance(result, dict):
+                            result["holdout_vault"] = holdout_payload
+                            try:
+                                from app.backtest.research_ledger import record_experiment
+
+                                dsr_info = result.get("dsr") or {}
+                                record_experiment(
+                                    settings.data_dir,
+                                    strategy_id=strategy_id,
+                                    source="walkforward",
+                                    config={
+                                        "strategy_id": strategy_id,
+                                        "start": start_date.isoformat(),
+                                        "end": end_date.isoformat(),
+                                        "objective": objective,
+                                        "train_days": int(train_days),
+                                        "test_days": int(test_days),
+                                        "step_days": int(step_days),
+                                        "purge_bars": int(purge_bars),
+                                        "embargo_bars": int(embargo_bars),
+                                        "param_grid": grid,
+                                    },
+                                    n_trials_added=max(1, int(result.get("n_planned_folds") or 1)),
+                                    sharpe=dsr_info.get("sharpe"),
+                                    n_obs=dsr_info.get("n_obs"),
+                                    start=start_date.isoformat(),
+                                    end=end_date.isoformat(),
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
                         _finish_job(job, result=result)
                     except HeavyJobCancelledError:
                         _finish_job(job, error="walk-forward 已取消")
@@ -1552,9 +1771,9 @@ class HistoryBatchRequest(BaseModel):
     symbols: list[str] | None = None
     start: date | None = None
     end: date | None = None
-    matching: Literal["close_t", "open_t+1"] = "open_t+1"
-    entry_fill: Literal["close_t", "open_t+1"] | None = "open_t+1"
-    exit_fill: Literal["close_t", "open_t+1"] | None = "open_t+1"
+    matching: Literal["close_t", "open_t+1"] = "close_t"
+    entry_fill: Literal["close_t", "open_t+1"] | None = "close_t"
+    exit_fill: Literal["close_t", "open_t+1"] | None = "close_t"
     fees_pct: float = 0.0002
     commission_pct: float | None = 0.0002
     stamp_tax_pct: float | None = 0.001
@@ -1648,6 +1867,17 @@ def history_batch_cache_load(cache_key: str):
     return _stamp_daily_data(_json_safe(loaded), None)
 
 
+@router.delete("/history-batch/caches/{cache_key}")
+def history_batch_cache_delete(cache_key: str):
+    """删除指定的历史回测缓存记录。"""
+    from app.backtest.history_batch_cache import delete_cache_by_key
+
+    deleted = delete_cache_by_key(settings.data_dir, cache_key)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="缓存记录不存在或已删除")
+    return {"ok": True, "cache_key": cache_key}
+
+
 @router.post("/history-batch/run")
 def history_batch_run(req: HistoryBatchRequest, request: Request):
     """同步运行全部（或指定）日线策略的批量历史回测（默认命中今日缓存）。"""
@@ -1732,6 +1962,114 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
     return _stamp_daily_data(_json_safe(result), None)
 
 
+# ── Holdout Vault（锁定盲测仓） & 点时 ST / 退市样本池治理 API ─────────────────
+
+class HoldoutVaultUpdateRequest(BaseModel):
+    enabled: bool
+    mode: Literal["rolling_days", "fixed_date"] = "rolling_days"
+    holdout_days: int = 180
+    holdout_start: str | None = None
+    note: str = ""
+    reason: str = ""
+
+
+class HoldoutVaultEvaluateRequest(BaseModel):
+    strategy_id: str
+    source: str = "overfit_lab"
+    note: str = ""
+
+
+@router.get("/holdout-vault")
+def holdout_vault_status():
+    from app.backtest.holdout_vault import get_vault_status
+
+    return get_vault_status(settings.data_dir, reference_date=cn_today())
+
+
+@router.put("/holdout-vault")
+def holdout_vault_update(req: HoldoutVaultUpdateRequest):
+    from app.backtest.holdout_vault import update_vault_config
+
+    try:
+        return update_vault_config(
+            settings.data_dir,
+            enabled=req.enabled,
+            mode=req.mode,
+            holdout_days=req.holdout_days,
+            holdout_start=req.holdout_start,
+            note=req.note,
+            reason=req.reason,
+            source="holdout_vault_api",
+            reference_date=cn_today(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/holdout-vault/evaluate")
+def holdout_vault_record_eval(req: HoldoutVaultEvaluateRequest):
+    from app.backtest.holdout_vault import record_holdout_evaluation
+
+    if not req.strategy_id.strip():
+        raise HTTPException(status_code=400, detail="strategy_id 不能为空")
+    return record_holdout_evaluation(
+        settings.data_dir,
+        strategy_id=req.strategy_id.strip(),
+        source=req.source,
+        note=req.note,
+        reference_date=cn_today(),
+    )
+
+
+class PitStImportRequest(BaseModel):
+    records: list[dict[str, Any]]
+    merge: bool = True
+
+
+class PitDelistedImportRequest(BaseModel):
+    records: list[dict[str, Any]]
+    merge: bool = True
+
+
+@router.get("/pit-universe/status")
+def pit_universe_status():
+    from app.backtest.pit_universe import get_pit_universe_summary
+
+    return get_pit_universe_summary(settings.data_dir)
+
+
+@router.post("/pit-universe/scan-local")
+def pit_universe_scan_local():
+    from app.backtest.pit_universe import scan_local_pit_universe
+
+    return scan_local_pit_universe(settings.data_dir)
+
+
+@router.post("/pit-universe/import-st")
+def pit_universe_import_st(req: PitStImportRequest):
+    from app.backtest.pit_universe import get_pit_universe_summary, save_st_history
+
+    try:
+        res = save_st_history(settings.data_dir, req.records, merge=req.merge)
+        return {**res, "summary": get_pit_universe_summary(settings.data_dir)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/pit-universe/import-delisted")
+def pit_universe_import_delisted(req: PitDelistedImportRequest):
+    from app.backtest.pit_universe import (
+        get_pit_universe_summary,
+        save_delisted_instruments,
+    )
+
+    try:
+        res = save_delisted_instruments(settings.data_dir, req.records, merge=req.merge)
+        return {**res, "summary": get_pit_universe_summary(settings.data_dir)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/history-batch/stream")
 async def history_batch_stream(
     request: Request,
@@ -1739,9 +2077,9 @@ async def history_batch_stream(
     symbols: str | None = None,
     start: str | None = None,
     end: str | None = None,
-    matching: str = "open_t+1",
-    entry_fill: str | None = "open_t+1",
-    exit_fill: str | None = "open_t+1",
+    matching: str = "close_t",
+    entry_fill: str | None = "close_t",
+    exit_fill: str | None = "close_t",
     fees_pct: float = 0.0002,
     commission_pct: float | None = 0.0002,
     stamp_tax_pct: float | None = 0.001,
@@ -1989,9 +2327,9 @@ async def history_batch_cancel(request: Request):
         symbols=_get("symbols") or None,
         start=_get("start") or None,
         end=_get("end") or None,
-        matching=_get("matching", "open_t+1"),
-        entry_fill=_get("entry_fill") or "open_t+1",
-        exit_fill=_get("exit_fill") or "open_t+1",
+        matching=_get("matching", "close_t"),
+        entry_fill=_get("entry_fill") or "close_t",
+        exit_fill=_get("exit_fill") or "close_t",
         fees_pct=float(_get("fees_pct", "0.0002")),
         commission_pct=_get_opt_float("commission_pct"),
         stamp_tax_pct=_get_opt_float("stamp_tax_pct"),
@@ -2082,3 +2420,111 @@ def portfolio_backtest_run(req: PortfolioBacktestRequest, request: Request):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _stamp_daily_data(_json_safe(result), None)
+
+
+# ── Holdout Vault（锁定盲测仓） & 点时 ST / 退市样本池治理 API ─────────────────
+
+class HoldoutVaultUpdateRequest(BaseModel):
+    enabled: bool
+    mode: Literal["rolling_days", "fixed_date"] = "rolling_days"
+    holdout_days: int = 180
+    holdout_start: str | None = None
+    note: str = ""
+    reason: str = ""
+
+
+class HoldoutVaultEvaluateRequest(BaseModel):
+    strategy_id: str
+    source: str = "overfit_lab"
+    note: str = ""
+
+
+@router.get("/holdout-vault")
+def holdout_vault_status():
+    from app.backtest.holdout_vault import get_vault_status
+
+    return get_vault_status(settings.data_dir, reference_date=cn_today())
+
+
+@router.put("/holdout-vault")
+def holdout_vault_update(req: HoldoutVaultUpdateRequest):
+    from app.backtest.holdout_vault import update_vault_config
+
+    try:
+        return update_vault_config(
+            settings.data_dir,
+            enabled=req.enabled,
+            mode=req.mode,
+            holdout_days=req.holdout_days,
+            holdout_start=req.holdout_start,
+            note=req.note,
+            reason=req.reason,
+            source="holdout_vault_api",
+            reference_date=cn_today(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/holdout-vault/evaluate")
+def holdout_vault_record_eval(req: HoldoutVaultEvaluateRequest):
+    from app.backtest.holdout_vault import record_holdout_evaluation
+
+    if not req.strategy_id.strip():
+        raise HTTPException(status_code=400, detail="strategy_id 不能为空")
+    return record_holdout_evaluation(
+        settings.data_dir,
+        strategy_id=req.strategy_id.strip(),
+        source=req.source,
+        note=req.note,
+        reference_date=cn_today(),
+    )
+
+
+class PitStImportRequest(BaseModel):
+    records: list[dict[str, Any]]
+    merge: bool = True
+
+
+class PitDelistedImportRequest(BaseModel):
+    records: list[dict[str, Any]]
+    merge: bool = True
+
+
+@router.get("/pit-universe/status")
+def pit_universe_status():
+    from app.backtest.pit_universe import get_pit_universe_summary
+
+    return get_pit_universe_summary(settings.data_dir)
+
+
+@router.post("/pit-universe/scan-local")
+def pit_universe_scan_local():
+    from app.backtest.pit_universe import scan_local_pit_universe
+
+    return scan_local_pit_universe(settings.data_dir)
+
+
+@router.post("/pit-universe/import-st")
+def pit_universe_import_st(req: PitStImportRequest):
+    from app.backtest.pit_universe import get_pit_universe_summary, save_st_history
+
+    try:
+        res = save_st_history(settings.data_dir, req.records, merge=req.merge)
+        return {**res, "summary": get_pit_universe_summary(settings.data_dir)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/pit-universe/import-delisted")
+def pit_universe_import_delisted(req: PitDelistedImportRequest):
+    from app.backtest.pit_universe import (
+        get_pit_universe_summary,
+        save_delisted_instruments,
+    )
+
+    try:
+        res = save_delisted_instruments(settings.data_dir, req.records, merge=req.merge)
+        return {**res, "summary": get_pit_universe_summary(settings.data_dir)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

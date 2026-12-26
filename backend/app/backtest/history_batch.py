@@ -227,9 +227,9 @@ class HistoryBatchConfig:
     end: date
     strategy_ids: list[str] | None = None
     symbols: list[str] | None = None
-    matching: Literal["close_t", "open_t+1"] = "open_t+1"
-    entry_fill: Literal["close_t", "open_t+1"] | None = "open_t+1"
-    exit_fill: Literal["close_t", "open_t+1"] | None = "open_t+1"
+    matching: Literal["close_t", "open_t+1"] = "close_t"
+    entry_fill: Literal["close_t", "open_t+1"] | None = "close_t"
+    exit_fill: Literal["close_t", "open_t+1"] | None = "close_t"
     fees_pct: float = 0.0002
     commission_pct: float | None = 0.0002
     stamp_tax_pct: float | None = 0.001
@@ -365,6 +365,22 @@ def _build_summary(
         as_of = max(as_of_counts.items(), key=lambda pair: (pair[1], pair[0]))[0]
     succeeded = sum(1 for item in items if item.get("status") == "ok")
     failed = sum(1 for item in items if item.get("status") != "ok")
+
+    from app.backtest import stats_v2
+
+    sharpes = [
+        sr
+        for item in items
+        if item.get("status") == "ok"
+        and (sr := _finite((item.get("stats") or {}).get("sharpe"))) is not None
+    ]
+    if len(sharpes) >= 2:
+        mean_sr = sum(sharpes) / len(sharpes)
+        sr_var = sum((s - mean_sr) ** 2 for s in sharpes) / (len(sharpes) - 1)
+    else:
+        sr_var = 0.0
+    expected_max_sr = stats_v2.expected_max_sharpe(len(sharpes), sr_var) if sharpes else 0.0
+
     summary = {
         "total_strategies": len(items),
         "succeeded": succeeded,
@@ -377,6 +393,11 @@ def _build_summary(
         "day": _summarize_period(items, "day"),
         "week": _summarize_period(items, "week"),
         "month": _summarize_period(items, "month"),
+        "multiple_testing": {
+            "n_strategies": len(sharpes),
+            "sharpe_variance": _finite(round(sr_var, 4)),
+            "expected_max_sharpe": _finite(round(expected_max_sr, 4)),
+        },
     }
     return as_of, summary
 
@@ -449,6 +470,17 @@ def run_history_batch(
     signal_date_str = signal_day.isoformat() if signal_day is not None else None
     target_date_str = target_day.isoformat() if target_day is not None else None
 
+    override_loader = getattr(strategy_engine, "_override_loader", None)
+    overrides_by_sid: dict[str, dict[str, Any]] = {}
+    if callable(override_loader):
+        for sid, _strat, _meta in targets:
+            try:
+                loaded = override_loader(sid)
+                if isinstance(loaded, dict) and loaded:
+                    overrides_by_sid[sid] = dict(loaded)
+            except Exception:  # noqa: BLE001 — 单策略 override 读取失败回退默认值
+                pass
+
     # 为批量矩阵策略预先构建一份共享 MarketDataMatrix + MatrixComputeCache，
     # 消除 56× 重复指纹计算、manifest 扫描、mmap 重开及 ~20× 基本面矩阵重建。
     shared_market = None
@@ -473,7 +505,9 @@ def run_history_batch(
                     continue
                 if getattr(strat, "matrix_strategy", None) is None:
                     continue
-                params = strategy_engine.resolve_params(strat, {})
+                ov = overrides_by_sid.get(sid) or {}
+                ov_params = ov.get("params") if isinstance(ov.get("params"), dict) else {}
+                params = strategy_engine.resolve_params(strat, ov_params)
                 plans.append(
                     resolver.resolve(
                         strat,
@@ -481,7 +515,7 @@ def run_history_batch(
                         basic_filter=dict(getattr(strat, "basic_filter", None) or {}),
                         entry_signals=[],
                         exit_signals=[],
-                        overrides={},
+                        overrides=ov,
                         minute_fill=False,
                         asset_type=config.asset_type,
                     )
@@ -566,13 +600,15 @@ def run_history_batch(
                     "strategy_name": name,
                 })
 
+            ov = overrides_by_sid.get(sid)
+            ov_params = ov.get("params") if isinstance(ov, dict) and isinstance(ov.get("params"), dict) else None
             scfg = StrategyBacktestConfig(
                 strategy_id=sid,
                 symbols=config.symbols if config.symbols else None,
                 start=signal_day if single_day_mode and signal_day is not None else config.start,
                 end=target_day if single_day_mode and target_day is not None else config.end,
-                params=None,
-                overrides=None,
+                params=ov_params,
+                overrides=ov if ov else None,
                 matching=config.matching,
                 entry_fill=config.entry_fill,
                 exit_fill="close_t" if single_day_mode else config.exit_fill,

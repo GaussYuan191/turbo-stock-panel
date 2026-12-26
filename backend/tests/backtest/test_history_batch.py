@@ -25,6 +25,28 @@ def test_default_max_positions_is_five():
     assert HistoryBatchRequest().max_positions == 5
 
 
+def test_default_fill_modes_are_close_t():
+    sc = StrategyBacktestConfig(
+        strategy_id="demo", symbols=None, start=date(2026, 1, 1), end=date(2026, 3, 1),
+    )
+    assert sc.matching == "close_t"
+    assert sc.entry_fill == "close_t"
+    assert sc.exit_fill == "close_t"
+
+    sr = StrategyBacktestRequest(strategy_id="demo")
+    assert sr.matching == "close_t"
+
+    hc = HistoryBatchConfig(start=date(2026, 1, 1), end=date(2026, 3, 1))
+    assert hc.matching == "close_t"
+    assert hc.entry_fill == "close_t"
+    assert hc.exit_fill == "close_t"
+
+    hr = HistoryBatchRequest()
+    assert hr.matching == "close_t"
+    assert hr.entry_fill == "close_t"
+    assert hr.exit_fill == "close_t"
+
+
 def test_compute_period_returns_empty_and_invalid():
     assert compute_period_returns([], 1_000_000) == {
         "as_of": None, "day": None, "week": None, "month": None,

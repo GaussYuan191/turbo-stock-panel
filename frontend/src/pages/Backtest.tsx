@@ -6,6 +6,7 @@ import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 import { RobustnessValidation } from './backtest/RobustnessValidation'
 import { StrategyBacktest } from './backtest/StrategyBacktest'
 import { PortfolioBacktest } from './backtest/PortfolioBacktest'
+import { HoldoutVaultBar } from './backtest/components/HoldoutVaultBar'
 import { useQuery } from '@tanstack/react-query'
 import { api, type ResearchCandidate } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
@@ -167,6 +168,7 @@ export function Backtest() {
             <strong className="font-medium text-foreground">不代表未来实际收益</strong>，不构成投资建议。
           </span>
         </p>
+        <HoldoutVaultBar className="mb-3" />
         {activeTab === 'strategy' && (
           <StrategyBacktest
             loadCandidate={pendingLoad}

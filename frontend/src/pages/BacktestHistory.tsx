@@ -16,6 +16,7 @@ import {
   Search,
   SlidersHorizontal,
   Square,
+  Trash2,
   X,
 } from 'lucide-react'
 import {
@@ -45,6 +46,7 @@ import { periodStartBoundary } from '@/lib/periodReturns'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
 import { cn } from '@/lib/cn'
 import { SortableTable } from '@/components/SortableTable'
+import { toast } from '@/components/Toast'
 import { regimeBadgeCls, regimeShortLabel } from '@/lib/strategyRegime'
 import { toNavItems } from '@/lib/listNav'
 
@@ -99,6 +101,21 @@ function fmtCacheTime(ts: number | null | undefined): string {
   if (!ts || !Number.isFinite(ts)) return ''
   const d = new Date(ts)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function fmtFillLabel(entry?: string | null, exit?: string | null): string {
+  const e = entry === 'open_t+1' ? '次开买' : '收盘买'
+  const x = exit === 'open_t+1' ? '次开卖' : '收盘卖'
+  return `${e}/${x}`
+}
+
+function fmtCapitalShort(val: number | null | undefined): string {
+  if (val == null || !Number.isFinite(val)) return '—'
+  if (val >= 10_000) {
+    const wan = val / 10_000
+    return Number.isInteger(wan) ? `${wan}万` : `${wan.toFixed(1)}万`
+  }
+  return `${val.toFixed(0)}元`
 }
 
 function yearStartIso(): string {
@@ -192,14 +209,16 @@ export function BacktestHistory() {
   const task = useHistoryBacktestTask()
   const isPending = task?.isPending ?? false
 
-  // Condition state (default matches StrategyBacktest, max_positions = 5)
+  // Condition state (default matches StrategyBacktest: max_positions = 5, close_t / close_t)
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   const [start, setStart] = useState(() => monthsAgoIso(1))
   const [end, setEnd] = useState(() => todayIso())
   const [maxPositions, setMaxPositions] = useState('5')
   const [initialCapital, setInitialCapital] = useState('1000000')
-  const [entryFill, setEntryFill] = useState<'open_t+1' | 'close_t'>('open_t+1')
-  const [exitFill, setExitFill] = useState<'open_t+1' | 'close_t'>('open_t+1')
+  const [entryFill, setEntryFill] = useState<'open_t+1' | 'close_t'>('close_t')
+  const [exitFill, setExitFill] = useState<'open_t+1' | 'close_t'>('close_t')
+  const [cachesExpanded, setCachesExpanded] = useState(false)
+  const [deletingCacheKey, setDeletingCacheKey] = useState<string | null>(null)
   const [commissionBps, setCommissionBps] = useState('2') // 万分之
   const [stampTaxPerMil, setStampTaxPerMil] = useState('1') // 千分之
   const [slippageBps, setSlippageBps] = useState('5')
@@ -212,6 +231,7 @@ export function BacktestHistory() {
   const [regimeStates, setRegimeStates] = useState<string[]>([])
   const [regimeMinScore, setRegimeMinScore] = useState('')
   const [selectedStrategyIds, setSelectedStrategyIds] = useState<string[]>([])
+  const [includeArchived, setIncludeArchived] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [strategyPickerOpen, setStrategyPickerOpen] = useState(false)
   const [pickerSearch, setPickerSearch] = useState('')
@@ -238,9 +258,19 @@ export function BacktestHistory() {
     queryFn: () => api.screenerStrategies(assetType, '1d'),
     staleTime: 60_000,
   })
-  const availableStrategies = useMemo(
+  const allDailyStrategies = useMemo(
     () => (strategiesQuery.data?.presets ?? []).filter(s => s.execution_backend !== 'minute_filter'),
     [strategiesQuery.data],
+  )
+  const archivedStrategyCount = useMemo(
+    () => allDailyStrategies.filter(s => s.library?.archived).length,
+    [allDailyStrategies],
+  )
+  const availableStrategies = useMemo(
+    () => (includeArchived
+      ? allDailyStrategies
+      : allDailyStrategies.filter(s => !s.library?.archived || selectedStrategyIds.includes(s.id))),
+    [allDailyStrategies, includeArchived, selectedStrategyIds],
   )
   const filteredPickerStrategies = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase()
@@ -276,10 +306,48 @@ export function BacktestHistory() {
       if (typeof cfg.end === 'string') setEnd(cfg.end)
       if (cfg.max_positions != null) setMaxPositions(String(cfg.max_positions))
       if (cfg.initial_capital != null) setInitialCapital(String(cfg.initial_capital))
-      if (cfg.entry_fill === 'open_t+1' || cfg.entry_fill === 'close_t') setEntryFill(cfg.entry_fill)
-      if (cfg.exit_fill === 'open_t+1' || cfg.exit_fill === 'close_t') setExitFill(cfg.exit_fill)
+      const ef = cfg.entry_fill ?? cfg.matching
+      const xf = cfg.exit_fill ?? cfg.matching
+      if (ef === 'open_t+1' || ef === 'close_t') setEntryFill(ef)
+      if (xf === 'open_t+1' || xf === 'close_t') setExitFill(xf)
+      if (cfg.commission_pct != null) setCommissionBps(String(Number((Number(cfg.commission_pct) * 10000).toFixed(4))))
+      if (cfg.stamp_tax_pct != null) setStampTaxPerMil(String(Number((Number(cfg.stamp_tax_pct) * 1000).toFixed(4))))
+      if (cfg.slippage_bps != null) setSlippageBps(String(cfg.slippage_bps))
+      if (cfg.max_exposure_pct != null) setMaxExposurePct(String(Math.round(Number(cfg.max_exposure_pct) * 100)))
+      if (cfg.position_sizing === 'equal' || cfg.position_sizing === 'score_weight') setPositionSizing(cfg.position_sizing)
+      if (cfg.mode === 'position' || cfg.mode === 'full') setMode(cfg.mode)
+      if (cfg.holding_days != null) setHoldingDays(String(cfg.holding_days))
+      if (cfg.price_basis === 'qfq' || cfg.price_basis === 'hfq') setPriceBasis(cfg.price_basis)
+      if ('symbols' in cfg) {
+        setSymbolsInput(Array.isArray(cfg.symbols) ? cfg.symbols.join(',') : '')
+      }
+      if ('strategy_ids' in cfg) {
+        setSelectedStrategyIds(Array.isArray(cfg.strategy_ids) ? cfg.strategy_ids.map(String) : [])
+      }
+      const rf = cfg.regime_filter
+      if (rf && typeof rf === 'object' && !Array.isArray(rf)) {
+        setRegimeStates(Array.isArray(rf.states) ? rf.states.map(String) : [])
+        setRegimeMinScore(rf.min_score != null ? String(rf.min_score) : '')
+      } else {
+        setRegimeStates([])
+        setRegimeMinScore('')
+      }
       hydrateHistoryBacktestResult(loaded)
     } catch { /* ignore */ }
+  }
+
+  const handleDeleteCache = async (entry: HistoryBacktestCacheEntry, e: React.MouseEvent) => {
+    e.stopPropagation()
+    setDeletingCacheKey(entry.cache_key)
+    try {
+      await api.historyBacktestCacheDelete(entry.cache_key)
+      toast('已删除缓存记录', 'success')
+      await cachesQuery.refetch()
+    } catch (err) {
+      toast(`删除缓存失败：${err instanceof Error ? err.message : '请重试'}`, 'error')
+    } finally {
+      setDeletingCacheKey(null)
+    }
   }
 
   const buildParams = (force = false) => {
@@ -294,8 +362,12 @@ export function BacktestHistory() {
             ...(regimeMinScore.trim() !== '' ? { min_score: Number(regimeMinScore) } : {}),
           }
         : null
+    const defaultStrategyIds =
+      !includeArchived && archivedStrategyCount > 0 && availableStrategies.length > 0
+        ? availableStrategies.map(s => s.id)
+        : null
     return {
-      strategy_ids: selectedStrategyIds.length > 0 ? selectedStrategyIds : null,
+      strategy_ids: selectedStrategyIds.length > 0 ? selectedStrategyIds : defaultStrategyIds,
       symbols: cleanSymbols.length > 0 ? cleanSymbols : null,
       start,
       end,
@@ -327,8 +399,8 @@ export function BacktestHistory() {
     setEnd(latestDataDate)
     setMaxPositions('5')
     setInitialCapital('1000000')
-    setEntryFill('open_t+1')
-    setExitFill('open_t+1')
+    setEntryFill('close_t')
+    setExitFill('close_t')
     setCommissionBps('2')
     setStampTaxPerMil('1')
     setSlippageBps('5')
@@ -656,26 +728,39 @@ export function BacktestHistory() {
               >
                 <span>
                   {selectedStrategyIds.length === 0
-                    ? `全部日线策略 (${availableStrategies.length})`
+                    ? (!includeArchived && archivedStrategyCount > 0
+                        ? `在用日线策略 (${availableStrategies.length})`
+                        : `全部日线策略 (${availableStrategies.length})`)
                     : `已选 ${selectedStrategyIds.length}/${availableStrategies.length}`}
                 </span>
                 <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', strategyPickerOpen && 'rotate-180')} />
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen(v => !v)}
-              className={cn(
-                'ml-auto inline-flex h-8 items-center gap-1.5 rounded-btn border px-2.5 text-xs transition-colors',
-                advancedOpen
-                  ? 'border-accent/40 bg-accent/10 text-accent'
-                  : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-foreground',
-              )}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              高级条件
-            </button>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen(v => !v)}
+                className="inline-flex h-8 items-center gap-1 rounded-btn border border-border bg-base px-2 text-[11px] font-mono text-secondary transition-colors hover:border-accent/40 hover:text-accent"
+                title="点击展开高级条件修改建仓/清仓成交口径"
+              >
+                <span className="text-muted font-sans">口径</span>
+                <span>{fmtFillLabel(entryFill, exitFill)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen(v => !v)}
+                className={cn(
+                  'inline-flex h-8 items-center gap-1.5 rounded-btn border px-2.5 text-xs transition-colors',
+                  advancedOpen
+                    ? 'border-accent/40 bg-accent/10 text-accent'
+                    : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-foreground',
+                )}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                高级条件
+              </button>
+            </div>
           </div>
 
           {strategyPickerOpen && (
@@ -708,6 +793,17 @@ export function BacktestHistory() {
                     ? `匹配 ${filteredPickerStrategies.length}/${availableStrategies.length}`
                     : `共 ${availableStrategies.length}`}
                 </span>
+                {archivedStrategyCount > 0 && (
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border/70 bg-surface px-1.5 py-0.5 text-[11px] text-secondary hover:border-accent/40 hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={includeArchived}
+                      onChange={e => setIncludeArchived(e.target.checked)}
+                      className="accent-[hsl(var(--accent))]"
+                    />
+                    含已归档 ({archivedStrategyCount})
+                  </label>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedStrategyIds([])}
@@ -762,20 +858,20 @@ export function BacktestHistory() {
                 <label className="text-[11px] text-muted">建仓成交</label>
                 <select value={entryFill} onChange={e => setEntryFill(e.target.value as 'open_t+1' | 'close_t')}
                   className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground">
+                  <option value="close_t">买入信号日收盘 (close_t，默认)</option>
                   <option value="open_t+1">信号次日开盘 (open_t+1)</option>
-                  <option value="close_t">买入信号日收盘 (close_t)</option>
                 </select>
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] text-muted">清仓成交</label>
                 <select value={exitFill} onChange={e => setExitFill(e.target.value as 'open_t+1' | 'close_t')}
                   className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground">
+                  <option value="close_t">卖出信号日收盘 (close_t，默认，T+1已持仓)</option>
                   <option value="open_t+1">信号次日开盘 (open_t+1)</option>
-                  <option value="close_t">卖出信号日收盘 (close_t, T+1已持仓)</option>
                 </select>
               </div>
               <div className="col-span-full text-[11px] text-muted">
-                成交口径基于各策略的买/卖信号日：默认统一采用「信号次日开盘 (open_t+1)」以避免盘后选股与截面轮动策略的前视偏差；选择「信号日收盘」时仍严格遵守 A 股 T+1（不会买入当日卖出）。
+                成交口径与「回测」页统一默认采用「买入信号日收盘建仓 + 卖出信号日收盘清仓 (close_t)」，并严格遵守 A 股 T+1（不会买入当日卖出）；如需避免盘后选股前视偏差，可切换为「信号次日开盘 (open_t+1)」。
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] text-muted">佣金 (万分之)</label>
@@ -871,50 +967,138 @@ export function BacktestHistory() {
           </div>
         )}
 
-        {/* Recent 7-day cache bar */}
+        {/* Recent 7-day cache records */}
         {(task?.result?.cache_date || recentCaches.length > 0) && (
-          <div className="flex flex-wrap items-center gap-2 rounded-card border border-border/70 bg-surface/60 px-3 py-1.5 text-[11px]">
-            <span className="text-muted shrink-0">缓存记录（今日 / 近一周）：</span>
-            {task?.result?.cached && task.result.cache_date && (
-              <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-400 shrink-0">
-                {task.result.cache_date === todayIso() ? '命中今日缓存' : `已加载 ${task.result.cache_date}`}
-                {task.result.cached_at ? ` · ${fmtCacheTime(task.result.cached_at)}` : ''}
+          <section className="rounded-card border border-border/70 bg-surface/60 px-3 py-2 space-y-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground shrink-0">
+                缓存记录（今日 / 近一周 · 共 {recentCaches.length} 条）
               </span>
-            )}
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              {recentCaches.slice(0, 8).map(entry => {
+              {task?.result?.cached && task.result.cache_date && (
+                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-400 shrink-0">
+                  {task.result.cache_date === todayIso() ? '命中今日缓存' : `已加载 ${task.result.cache_date}`}
+                  {task.result.cached_at ? ` · ${fmtCacheTime(task.result.cached_at)}` : ''}
+                </span>
+              )}
+              {recentCaches.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setCachesExpanded(v => !v)}
+                  className="ml-auto text-accent hover:underline shrink-0"
+                >
+                  {cachesExpanded ? '收起' : `展开全部 (${recentCaches.length})`}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
+              {(cachesExpanded ? recentCaches : recentCaches.slice(0, 6)).map(entry => {
                 const isCurrent = task?.result?.cache_key === entry.cache_key
-                const dayLabel = entry.cache_date === todayIso() ? '今日' : entry.cache_date.slice(5)
+                const cfg = (entry.config ?? {}) as Record<string, any>
+                const entryFillCfg = (cfg.entry_fill ?? cfg.matching ?? 'open_t+1') as string
+                const exitFillCfg = (cfg.exit_fill ?? cfg.matching ?? 'open_t+1') as string
+                const dayLabel = entry.cache_date === todayIso() ? '今日' : entry.cache_date
+                const timeStr = fmtCacheTime(entry.cached_at)
                 const rangeLabel = entry.start && entry.end
-                  ? (entry.start === entry.end ? `当天 ${entry.end.slice(5)}` : `${entry.start.slice(5)}~${entry.end.slice(5)}`)
+                  ? (entry.start === entry.end ? `当天 ${entry.end}` : `${entry.start} ~ ${entry.end}`)
                   : '—'
+                const strategyIds = Array.isArray(cfg.strategy_ids) ? cfg.strategy_ids.map(String) : []
+                const strategyScopeLabel = strategyIds.length > 0
+                  ? `指定 ${strategyIds.length} 策略`
+                  : `全部 ${entry.strategy_count} 策略`
+                const strategyNamesHint = (entry.strategy_names?.length
+                  ? entry.strategy_names
+                  : strategyIds).slice(0, 3).join('、')
+                const assetLabel = (entry.asset_type ?? cfg.asset_type) === 'etf' ? 'ETF' : '股票'
+                const capLabel = fmtCapitalShort(cfg.initial_capital != null ? Number(cfg.initial_capital) : null)
+                const modifiers: string[] = []
+                if (cfg.price_basis === 'hfq') modifiers.push('后复权')
+                if (cfg.mode === 'full') modifiers.push('全量信号')
+                if (cfg.position_sizing === 'score_weight') modifiers.push('评分加权')
+                if (Array.isArray(cfg.symbols) && cfg.symbols.length > 0) modifiers.push(`限股池(${cfg.symbols.length})`)
+                if (cfg.regime_filter && (cfg.regime_filter.states?.length || cfg.regime_filter.min_score != null)) {
+                  modifiers.push('环境过滤')
+                }
+                const previewLabel = entry.total_return_avg != null
+                  ? { label: '区间均', value: entry.total_return_avg }
+                  : entry.start === entry.end && entry.day_avg != null
+                    ? { label: '当日均', value: entry.day_avg }
+                    : entry.month_avg != null
+                      ? { label: '月均', value: entry.month_avg }
+                      : null
+                const isDeleting = deletingCacheKey === entry.cache_key
                 return (
-                  <button
+                  <div
                     key={entry.cache_key}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => void handleLoadCache(entry)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        void handleLoadCache(entry)
+                      }
+                    }}
+                    title={`点击秒加载 · ${entry.cache_date} ${timeStr} · ${rangeLabel} · ${strategyScopeLabel}${strategyNamesHint ? ` (${strategyNamesHint})` : ''}`}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono transition-colors',
+                      'group flex items-start justify-between gap-2 rounded-btn border px-2.5 py-1.5 text-left transition-colors cursor-pointer',
                       isCurrent
-                        ? 'border-accent/50 bg-accent/15 text-accent font-medium'
+                        ? 'border-accent/50 bg-accent/10 text-foreground'
                         : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-foreground',
                     )}
-                    title={`点击秒加载缓存 ${entry.cache_date} (${entry.start} ~ ${entry.end}, ${entry.succeeded}/${entry.strategy_count}策略)`}
                   >
-                    <span>{dayLabel}</span>
-                    <span className="text-muted">·</span>
-                    <span>{rangeLabel}</span>
-                    {entry.max_positions != null && (
-                      <>
-                        <span className="text-muted">·</span>
-                        <span>{entry.max_positions}仓</span>
-                      </>
-                    )}
-                  </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={cn('font-mono font-medium tabular-nums', isCurrent ? 'text-accent' : 'text-foreground')}>
+                          {rangeLabel}
+                        </span>
+                        <span className="rounded border border-border/70 bg-surface px-1 py-px text-[10px] text-secondary">
+                          {assetLabel}
+                        </span>
+                        <span className="ml-auto font-mono text-[10px] text-muted tabular-nums">
+                          {dayLabel}{timeStr ? ` ${timeStr}` : ''}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-secondary">
+                        <span className="font-mono text-foreground/90">{fmtFillLabel(entryFillCfg, exitFillCfg)}</span>
+                        <span>
+                          {strategyScopeLabel}
+                          <span className="text-muted tabular-nums"> ({entry.succeeded}/{entry.strategy_count})</span>
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {entry.max_positions ?? cfg.max_positions ?? 5}仓 · {capLabel}
+                        </span>
+                        {modifiers.map(mod => (
+                          <span key={mod} className="rounded border border-border/60 bg-surface px-1 py-px text-[9px] text-muted">
+                            {mod}
+                          </span>
+                        ))}
+                        {previewLabel && (
+                          <span className={cn('ml-auto font-mono tabular-nums font-medium', priceColorClass(previewLabel.value))}>
+                            {previewLabel.label} {fmtPct(previewLabel.value)}
+                          </span>
+                        )}
+                      </div>
+                      {strategyNamesHint && (
+                        <div className="truncate text-[10px] text-muted">
+                          {strategyNamesHint}{strategyIds.length > 3 ? ` 等${strategyIds.length}个` : ''}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={e => void handleDeleteCache(entry, e)}
+                      aria-label="删除缓存记录"
+                      title="删除此缓存记录"
+                      className="shrink-0 rounded p-1 text-muted opacity-70 transition-colors hover:bg-danger/10 hover:text-danger hover:opacity-100 disabled:opacity-40"
+                    >
+                      {isDeleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
                 )
               })}
             </div>
-          </div>
+          </section>
         )}
 
         {/* Live progress banner */}
@@ -1211,7 +1395,12 @@ export function BacktestHistory() {
                                 id: item.strategy_id,
                                 name: item.strategy_name,
                                 kind: 'strategy',
-                                config: { ...buildParams(false), strategy_id: item.strategy_id },
+                                config: {
+                                  ...(task?.result?.config && typeof task.result.config === 'object'
+                                    ? task.result.config
+                                    : buildParams(false)),
+                                  strategy_id: item.strategy_id,
+                                },
                               },
                             }}
                             className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] text-secondary transition-colors hover:border-accent/40 hover:text-accent"

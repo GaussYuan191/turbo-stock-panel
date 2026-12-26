@@ -105,6 +105,56 @@ def test_load_cache_by_key_rejects_traversal(tmp_path):
     assert hbc.load_cache_by_key(tmp_path, "2026-12-23_0123456789ab") is None
 
 
+def test_history_batch_cache_delete_and_enriched_meta(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api import backtest as backtest_api
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    cfg = HistoryBatchConfig(
+        strategy_ids=["boll_breakout", "trend_breakout"],
+        start=date(2026, 12, 1),
+        end=date(2026, 12, 23),
+    )
+    cfg_hash = hbc.history_batch_config_hash(cfg)
+    result = _sample_result("2026-12-01", "2026-12-23")
+    result["config"]["strategy_ids"] = ["boll_breakout", "trend_breakout"]
+    result["items"] = [
+        {"strategy_id": "boll_breakout", "strategy_name": "布林突破", "status": "ok", "stats": {"total_return": 0.12}},
+        {"strategy_id": "trend_breakout", "strategy_name": "趋势突破", "status": "ok", "stats": {"total_return": 0.08}},
+    ]
+    key, _ = hbc.write_cache(
+        tmp_path,
+        cache_date="2026-12-23",
+        config_hash=cfg_hash,
+        strategy_fingerprint="fp_v1",
+        data_signature="sig",
+        result=result,
+        today=date(2026, 12, 23),
+    )
+    listed = hbc.list_recent_caches(tmp_path, days=7, today=date(2026, 12, 23))
+    assert len(listed) == 1
+    assert listed[0]["total_return_avg"] == 0.1
+    assert listed[0]["strategy_names"] == ["布林突破", "趋势突破"]
+
+    # Invalid / missing delete returns False
+    assert hbc.delete_cache_by_key(tmp_path, "../secret") is False
+    assert hbc.delete_cache_by_key(tmp_path, "2026-12-23_000000000000") is False
+
+    app = FastAPI()
+    app.include_router(backtest_api.router)
+    client = TestClient(app)
+    assert client.delete("/api/backtest/history-batch/caches/2026-12-23_000000000000").status_code == 404
+    resp = client.delete(f"/api/backtest/history-batch/caches/{key}")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "cache_key": key}
+    assert hbc.list_recent_caches(tmp_path, days=7, today=date(2026, 12, 23)) == []
+    assert hbc.load_cache_by_key(tmp_path, key) is None
+    assert client.delete(f"/api/backtest/history-batch/caches/{key}").status_code == 404
+
+
 def test_strategy_cache_per_strategy_fingerprint_filter(tmp_path):
     strategy_cache.write_cache(
         tmp_path,

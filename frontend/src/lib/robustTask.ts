@@ -58,6 +58,20 @@ export interface RobustPlateau {
   neighbors: { params: Record<string, any>; score: number | null; decay?: number; disqualified?: boolean; error?: string | null }[]
 }
 
+export interface CscvPboReport {
+  status: 'ok' | 'insufficient'
+  reason?: string
+  pbo: number | null
+  prob_oos_loss?: number | null
+  median_logit?: number | null
+  mean_oos_rank_pct?: number | null
+  n_segments: number
+  n_candidates: number
+  n_splits: number
+  risk_level?: 'low' | 'medium' | 'high'
+  logit_histogram?: { bin_start: number; bin_end: number; count: number; is_overfit: boolean }[]
+}
+
 export interface RobustResult {
   objective: string
   direction: string
@@ -70,6 +84,22 @@ export interface RobustResult {
   best_score: number | null
   convergence: RobustConvergence
   plateau: RobustPlateau | null
+  dsr?: {
+    sharpe: number | null
+    n_obs: number | null
+    n_trials: number
+    expected_max_sharpe: number
+    dsr_probability: number | null
+    risk_level: string
+  } | null
+  pbo?: CscvPboReport | null
+  holdout_vault?: {
+    clamped: boolean
+    unlocked: boolean
+    vault_enabled: boolean
+    cutoff_date: string | null
+    warning: string | null
+  } | null
   stage2: { top_n: number; evaluated: number }
   cancelled: boolean
   elapsed_ms: number

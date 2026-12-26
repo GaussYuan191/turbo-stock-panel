@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -60,8 +61,8 @@ def history_batch_config_hash(config: Any) -> str:
         "symbols": symbols,
         "start": start.isoformat() if isinstance(start, date) else str(start or ""),
         "end": end.isoformat() if isinstance(end, date) else str(end or ""),
-        "entry_fill": getattr(config, "entry_fill", None) or getattr(config, "matching", "open_t+1"),
-        "exit_fill": getattr(config, "exit_fill", None) or getattr(config, "matching", "open_t+1"),
+        "entry_fill": getattr(config, "entry_fill", None) or getattr(config, "matching", "close_t"),
+        "exit_fill": getattr(config, "exit_fill", None) or getattr(config, "matching", "close_t"),
         "fees_pct": getattr(config, "fees_pct", 0.0002),
         "commission_pct": getattr(config, "commission_pct", None),
         "stamp_tax_pct": getattr(config, "stamp_tax_pct", None),
@@ -184,6 +185,23 @@ def write_cache(
     config = result.get("config") if isinstance(result.get("config"), dict) else {}
     items = result.get("items") if isinstance(result.get("items"), list) else []
 
+    total_returns = [
+        float(it["stats"]["total_return"])
+        for it in items
+        if isinstance(it, dict)
+        and it.get("status") == "ok"
+        and isinstance(it.get("stats"), dict)
+        and isinstance(it["stats"].get("total_return"), (int, float))
+        and not isinstance(it["stats"].get("total_return"), bool)
+        and math.isfinite(float(it["stats"]["total_return"]))
+    ]
+    total_return_avg = (sum(total_returns) / len(total_returns)) if total_returns else None
+    strategy_names = (
+        [str(it.get("strategy_name") or it.get("strategy_id") or "") for it in items[:5] if isinstance(it, dict)]
+        if config.get("strategy_ids")
+        else None
+    )
+
     entry = {
         "cache_key": cache_key,
         "cache_date": cache_date,
@@ -202,6 +220,8 @@ def write_cache(
             "day_avg": (summary.get("day") or {}).get("avg_return"),
             "week_avg": (summary.get("week") or {}).get("avg_return"),
             "month_avg": (summary.get("month") or {}).get("avg_return"),
+            "total_return_avg": total_return_avg,
+            "strategy_names": strategy_names,
             "config": config,
         },
         "result": result,
@@ -284,6 +304,8 @@ def list_recent_caches(
                     "day_avg": meta.get("day_avg"),
                     "week_avg": meta.get("week_avg"),
                     "month_avg": meta.get("month_avg"),
+                    "total_return_avg": meta.get("total_return_avg"),
+                    "strategy_names": meta.get("strategy_names"),
                     "config": meta.get("config") or {},
                 }
             )
@@ -310,3 +332,19 @@ def load_cache_by_key(data_dir: Path, cache_key: str) -> dict[str, Any] | None:
         "cache_date": entry.get("cache_date"),
         "cached_at": entry.get("cached_at"),
     }
+
+
+def delete_cache_by_key(data_dir: Path, cache_key: str) -> bool:
+    """Delete a cached batch run and its metadata file by validated cache_key."""
+    if not _is_valid_cache_key(cache_key):
+        return False
+    path = _cache_path(data_dir, cache_key)
+    meta = _meta_path(path)
+    with _lock:
+        existed = path.exists() or meta.exists()
+        if not existed:
+            return False
+        _mem_cache.pop(str(path), None)
+        path.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+    return True

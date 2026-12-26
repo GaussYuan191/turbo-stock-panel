@@ -3084,6 +3084,99 @@ export interface BacktestEvidence {
 
 export type BacktestPriceBasis = 'qfq' | 'hfq' | 'dynamic'
 
+export interface BacktestOverfitDsr {
+  sharpe: number | null
+  n_obs: number | null
+  n_trials: number
+  sharpe_variance: number
+  variance_source: string
+  expected_max_sharpe: number
+  dsr_probability: number | null
+  risk_level: 'low' | 'medium' | 'high' | 'insufficient'
+}
+
+export interface BacktestOverfitConcentration {
+  total_pnl: number
+  n_trades: number
+  pnl_ex_top3_trades: number
+  pnl_ex_top5pct_trades: number
+  pnl_ex_top3_symbols: number
+  top3_trades_share: number | null
+  top3_symbols_share: number | null
+  top3_symbols: { symbol: string; name: string; pnl: number; n_trades: number }[]
+  best_month: string | null
+  best_month_return: number | null
+  yearly_breakdown: {
+    year: string
+    total_return: number | null
+    sharpe: number | null
+    max_drawdown: number | null
+    n_trades: number
+  }[]
+}
+
+export interface HoldoutVaultOverlap {
+  vault_enabled: boolean
+  cutoff_date: string | null
+  overlaps: boolean
+  requested_end: string
+  unlock_count: number
+  clamp_count: number
+  message: string | null
+}
+
+export interface HoldoutVaultAuditEntry {
+  ts: number
+  action: 'lock' | 'unlock' | 'clamp' | 'evaluate' | 'update' | string
+  source: string
+  strategy_id: string | null
+  reason: string
+  requested_end: string | null
+  effective_end: string | null
+  cutoff_date: string | null
+}
+
+export interface HoldoutVaultStatus {
+  enabled: boolean
+  mode: 'rolling_days' | 'fixed_date'
+  holdout_days: number
+  holdout_start: string | null
+  cutoff_date: string | null
+  holdout_start_resolved: string | null
+  note: string
+  locked_at: number | null
+  unlock_count: number
+  clamp_count: number
+  evaluation_count: number
+  audit_log: HoldoutVaultAuditEntry[]
+}
+
+export interface PitUniverseSummary {
+  st_mask_mode: 'pit_interval' | 'static_fallback'
+  st_history_rows: number
+  st_history_symbols: number
+  st_imported_rows: number
+  delisted_count: number
+  dynamic_available: boolean
+  recommended_research_basis: 'dynamic' | 'hfq'
+  basis_reason: string
+}
+
+export interface BacktestOverfitDiagnostics {
+  dsr: BacktestOverfitDsr | null
+  total_runs: number
+  distinct_configs: number
+  effective_trials: number
+  concentration: BacktestOverfitConcentration
+  holdout_overlap: HoldoutVaultOverlap
+  data_basis: {
+    price_basis: string
+    st_mask_mode: 'pit_interval' | 'static_fallback'
+    recommended_research_basis: 'dynamic' | 'hfq'
+    dynamic_available: boolean
+  }
+}
+
 export interface StrategyBacktestResult {
   run_id: string
   config: Record<string, any>
@@ -3128,6 +3221,7 @@ export interface StrategyBacktestResult {
   elapsed_ms: number
   error: string | null
   evidence?: BacktestEvidence | null
+  overfit_diagnostics?: BacktestOverfitDiagnostics | null
 }
 
 export interface PeriodReturnWindow {
@@ -3233,6 +3327,8 @@ export interface HistoryBacktestCacheEntry {
   day_avg: number | null
   week_avg: number | null
   month_avg: number | null
+  total_return_avg?: number | null
+  strategy_names?: string[] | null
   config: Record<string, any>
 }
 
@@ -5430,6 +5526,10 @@ export const api = {
     ),
   historyBacktestCacheLoad: (cacheKey: string) =>
     request<HistoryBacktestResult>(`/api/backtest/history-batch/caches/${encodeURIComponent(cacheKey)}`),
+  historyBacktestCacheDelete: (cacheKey: string) =>
+    request<{ ok: boolean; cache_key: string }>(`/api/backtest/history-batch/caches/${encodeURIComponent(cacheKey)}`, {
+      method: 'DELETE',
+    }),
 
   /** 策略/因子候选 (回测报告的持久化摘要, 模拟盘对比用) */
   backtestCandidates: () =>
@@ -6658,13 +6758,79 @@ export const api = {
     ),
 
   /** 滚动样本外检验折预览: 运行前查看折数/窗口切分与告警 (不回测)。 */
-  walkforwardPreview: (start: string, end: string, trainDays: number, testDays: number, stepDays: number) =>
-    request<{ n_folds: number; folds: { index: number; train_start: string; train_end: string; test_start: string; test_end: string }[]; warnings: string[] }>(
+  walkforwardPreview: (
+    start: string,
+    end: string,
+    trainDays: number,
+    testDays: number,
+    stepDays: number,
+    purgeBars = 0,
+    embargoBars = 0,
+  ) =>
+    request<{
+      n_folds: number
+      purge_bars: number
+      embargo_bars: number
+      folds: {
+        index: number
+        train_start: string
+        train_end: string
+        purge_start: string | null
+        purge_end: string | null
+        test_start: string
+        test_end: string
+        embargo_start: string | null
+        embargo_end: string | null
+      }[]
+      warnings: string[]
+    }>(
       `/api/backtest/walkforward/preview?${new URLSearchParams({
         start, end,
-        train_days: String(trainDays), test_days: String(testDays), step_days: String(stepDays),
+        train_days: String(trainDays),
+        test_days: String(testDays),
+        step_days: String(stepDays),
+        purge_bars: String(purgeBars),
+        embargo_bars: String(embargoBars),
       })}`,
     ),
+
+  // ── Holdout Vault（锁定盲测仓） & 点时样本池治理 ──────────────
+  holdoutVaultStatus: () =>
+    request<HoldoutVaultStatus>('/api/backtest/holdout-vault'),
+
+  holdoutVaultUpdate: (body: {
+    enabled: boolean
+    mode: 'rolling_days' | 'fixed_date'
+    holdout_days: number
+    holdout_start?: string | null
+    note?: string
+    reason?: string
+  }) =>
+    request<HoldoutVaultStatus>('/api/backtest/holdout-vault', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  holdoutVaultRecordEval: (body: { strategy_id: string; source?: string; note?: string }) =>
+    request<HoldoutVaultStatus>('/api/backtest/holdout-vault/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  pitUniverseStatus: () =>
+    request<PitUniverseSummary>('/api/backtest/pit-universe/status'),
+
+  pitUniverseScanLocal: () =>
+    request<{
+      ok: boolean
+      message?: string
+      latest_daily_date?: string | null
+      total_daily_symbols?: number
+      delisted_detected?: number
+      delisted_saved?: number
+      st_snapshot_added?: number
+      summary: PitUniverseSummary
+    }>('/api/backtest/pit-universe/scan-local', { method: 'POST' }),
 
   // ── 策略守护 (发布后持续复验) ──────────────────────────────
   guardianOverview: () =>

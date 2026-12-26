@@ -14,8 +14,12 @@ export interface WFFold {
   index: number
   train_start: string
   train_end: string
+  purge_start?: string | null
+  purge_end?: string | null
   test_start: string
   test_end: string
+  embargo_start?: string | null
+  embargo_end?: string | null
   best_params: Record<string, any> | null
   is_score: number | null
   oos_objective: number | null
@@ -36,12 +40,29 @@ export interface WFSummary {
 export interface WalkForwardResult {
   objective: string
   direction: string
+  purge_bars?: number
+  embargo_bars?: number
   n_folds: number
   n_skipped: number
   n_planned_folds: number
   folds: WFFold[]
   skipped: { index: number; test_start: string; test_end: string; reason: string }[]
   summary: WFSummary
+  dsr?: {
+    sharpe: number | null
+    n_obs: number | null
+    n_trials: number
+    expected_max_sharpe: number
+    dsr_probability: number | null
+    risk_level: string
+  } | null
+  holdout_vault?: {
+    clamped: boolean
+    unlocked: boolean
+    vault_enabled: boolean
+    cutoff_date: string | null
+    warning: string | null
+  } | null
   elapsed_ms: number
 }
 
@@ -60,6 +81,8 @@ export interface StartWalkForwardParams {
   train_days: number
   test_days: number
   step_days: number
+  purge_bars?: number
+  embargo_bars?: number
   params?: Record<string, any> | null       // 未扫描参数固定为用户当前值
   overrides?: Record<string, any> | null     // 策略当前的 basic_filter/信号/风控覆盖
   symbols?: string[] | null
@@ -225,6 +248,8 @@ export function startWalkForward(params: StartWalkForwardParams): void {
     train_days: params.train_days,
     test_days: params.test_days,
     step_days: params.step_days,
+    purge_bars: params.purge_bars ?? 0,
+    embargo_bars: params.embargo_bars ?? 0,
     params: params.params ? JSON.stringify(params.params) : undefined,
     overrides: params.overrides ? JSON.stringify(params.overrides) : undefined,
     symbols: params.symbols?.join(','),
