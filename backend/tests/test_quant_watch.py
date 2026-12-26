@@ -5,6 +5,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import polars as pl
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -201,21 +203,157 @@ def test_quant_watch_extension_api_contract(tmp_path: Path):
     assert pushed[0]["source"] == "quant"
 
 
-def test_collect_strategy_hits_inline_matrix_without_monitor_rules():
-    from app.custom.quant_watch.engine import _collect_strategy_hits
+def _inline_stock_breadth(day, n=24, above=20):
+    return pl.DataFrame({
+        "symbol": [f"{i + 500000:06d}.SH" for i in range(n)],
+        "date": [day] * n,
+        "close": [12. if i < above else 8. for i in range(n)],
+        "ma20": [10.] * n,
+        "volume": [100.] * n,
+    })
+
+
+def _inline_watch_engine():
     from app.strategy.engine import StrategyEngine
 
-    builtin_dir = Path(__file__).resolve().parents[1] / "app" / "strategy" / "builtin"
-    strategy_engine = StrategyEngine(strategy_dirs=[builtin_dir])
+    return StrategyEngine(strategy_dirs=[Path(__file__).resolve().parents[1] / "app" / "strategy" / "builtin"])
+
+
+def _inline_repo(page, *, saved=None, signal_day=None):
+    calls = []
+    observed_day = signal_day or (page["date"][0] if page is not None and not page.is_empty() else None)
+
+    def latest(asset_type, refresh):
+        assert asset_type == "stock" and refresh is False
+        return page, observed_day
+
+    def read(start, end, columns, *, asset_type):
+        calls.append((start, end, columns, asset_type))
+        if saved is not None:
+            return saved
+        return page.select("symbol", "date", "close", "volume") if page is not None else None
+
+    return SimpleNamespace(get_enriched_latest_asset=latest, get_persisted_enriched_range=read), calls
+
+
+def test_collect_strategy_hits_inline_matrix_without_monitor_rules():
+    from app.custom.quant_watch.engine import _collect_strategy_hits
+
     rows = _make_daily_rows(80, breakout=True)
+    signal_day = rows[-1]["date"]
+    repo, calls = _inline_repo(_inline_stock_breadth(signal_day))
+    notes = []
     hits = _collect_strategy_hits(
         monitor_engine=None,
-        strategy_engine=strategy_engine,
+        strategy_engine=_inline_watch_engine(),
         selected_ids=["quant_watch_resonance"],
         target_symbols={"000001.SZ"},
         daily_by_sym={"000001.SZ": rows},
-        as_of="2026-12-26",
+        as_of=signal_day.isoformat(),
+        repo=repo,
+        evaluation_notes=notes,
     )
     assert "000001.SZ" in hits
     assert hits["000001.SZ"][0]["strategy_id"] == "quant_watch_resonance"
-    assert hits["000001.SZ"][0]["as_of"] == "2026-12-26"
+    assert hits["000001.SZ"][0]["as_of"] == signal_day.isoformat()
+    assert len(calls) == 1
+    assert calls[0] == (signal_day, signal_day, ["symbol", "date", "close", "volume"], "stock")
+    assert "20/24" in notes[0]  # Independent, not 1/1 personal assets.
+
+
+@pytest.mark.parametrize("condition", ["missing", "small", "weak", "stale", "future", "duplicate", "suspended", "bad-ma"])
+def test_inline_market_breadth_fails_closed_independently_of_a_large_watchlist(condition):
+    from app.custom.quant_watch.engine import _collect_strategy_hits
+
+    rows = _make_daily_rows(80, breakout=True)
+    day = rows[-1]["date"]
+    page = _inline_stock_breadth(day)
+    if condition == "missing":
+        page = None
+    elif condition == "small":
+        page = page.head(19)
+    elif condition == "weak":
+        page = _inline_stock_breadth(day, above=0)
+    elif condition == "stale":
+        page = page.with_columns(pl.lit(day - timedelta(days=1)).alias("date"))
+    elif condition == "future":
+        page = page.with_columns(pl.lit(day + timedelta(days=1)).alias("date"))
+    elif condition == "duplicate":
+        page = pl.concat([page.head(19), page.head(6)])
+    elif condition in ("suspended", "bad-ma"):
+        col = "volume" if condition == "suspended" else "ma20"
+        page = page.with_columns(pl.lit(0.).alias(col))
+    repo, calls = _inline_repo(page, signal_day=day)
+    # All 24 watched stocks individually satisfy the breakout; personal-pool
+    # breadth is 100% but must never grant market-wide confirmation.
+    targets = {f"{i+1:06d}.SZ" for i in range(24)}
+    notes = []
+    hits = _collect_strategy_hits(
+        None, _inline_watch_engine(), ["quant_watch_resonance"], targets,
+        {s: [dict(r, symbol=s) for r in rows] for s in targets},
+        as_of=day.isoformat(), repo=repo, evaluation_notes=notes,
+    )
+    assert hits == {}
+    assert len(calls) == (0 if condition == "missing" else 1)
+    if condition == "weak":
+        assert "0/24" in notes[0]
+    else:
+        assert "市场宽度数据不足" in notes[0]
+
+
+def test_inline_does_not_use_unfinished_current_bar_or_wrong_day_reference():
+    from app.custom.quant_watch.engine import _collect_strategy_hits
+
+    rows = _make_daily_rows(80, breakout=True)
+    day = rows[-1]["date"]
+    earlier = rows[-2]["date"]
+    repo, calls = _inline_repo(_inline_stock_breadth(day))  # current day is not complete
+    notes = []
+    assert _collect_strategy_hits(
+        None, _inline_watch_engine(), ["quant_watch_resonance"], {"000001.SZ"},
+        {"000001.SZ": rows}, as_of=day.isoformat(), repo=repo,
+        completed_through=earlier, evaluation_notes=notes,
+    ) == {}
+    assert calls == []  # future cache rejected before a partition read
+    assert earlier.isoformat() in notes[0] and "市场宽度数据不足" in notes[0]
+
+
+def test_breadth_reference_only_applies_to_observed_session():
+    from dataclasses import replace
+
+    import numpy as np
+
+    from app.backtest.matrix import build_market_data_matrix
+    from app.strategy.builtin._tech_helpers import market_breadth_above_ma
+
+    rows = _make_daily_rows(80, breakout=True)
+    market = build_market_data_matrix(pl.DataFrame(rows))
+    baseline = market_breadth_above_ma(market, 20)
+    assert np.isnan(baseline).all()
+    reference = replace(market, watch_market_breadth_ma20=(rows[-1]["date"].isoformat(), 12, 24))
+    actual = market_breadth_above_ma(reference, 20)
+    assert np.isnan(actual[:-1]).all() and actual[-1, 0] == .5
+
+
+
+def test_market_reference_rejects_warm_cache_inconsistent_with_persisted_or_intraday():
+    from app.custom.quant_watch.engine import _watch_breadth_ma20
+    from app.market_time import CN_TZ
+
+    day = date(2026, 12, 25)
+    page = _inline_stock_breadth(day)
+    saved = page.select("symbol", "date", "close", "volume")
+    # Correct canonical storage never needs ma20.
+    assert _watch_breadth_ma20(_inline_repo(page, saved=saved)[0], day) == (20, 24)
+    assert _watch_breadth_ma20(
+        _inline_repo(page, saved=saved.with_columns((pl.col("close") + .05).alias("close")))[0],
+        day,
+    ) == (0, 0)
+    intraday = int(datetime(2026, 12, 25, 11, 30, tzinfo=CN_TZ).timestamp() * 1000)
+    assert _watch_breadth_ma20(
+        _inline_repo(page.with_columns(pl.lit(intraday).alias("quote_ts")), saved=saved)[0], day
+    ) == (0, 0)
+    closing = int(datetime(2026, 12, 25, 15, 0, tzinfo=CN_TZ).timestamp() * 1000)
+    assert _watch_breadth_ma20(
+        _inline_repo(page.with_columns(pl.lit(closing).alias("quote_ts")), saved=saved)[0], day
+    ) == (20, 24)

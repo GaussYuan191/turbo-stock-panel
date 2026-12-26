@@ -12,6 +12,7 @@ import logging
 import math
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -592,7 +593,11 @@ def evaluate_symbol_history(
     for hit in hits:
         ann = _finite((hit.get("validation_summary") or {}).get("annual_return_pct"))
         sh = _finite((hit.get("validation_summary") or {}).get("sharpe"))
-        detail = f"策略「{hit.get('name') or hit.get('strategy_id')}」今日入选"
+        hit_day = str(hit.get("as_of") or "")[:10]
+        detail = (
+            f"策略「{hit.get('name') or hit.get('strategy_id')}」日线入选（数据日 {hit_day}）"
+            if hit_day else f"策略「{hit.get('name') or hit.get('strategy_id')}」日线入选（数据日未知）"
+        )
         if ann is not None:
             detail += f"（历史回测年化 {ann:.1f}% / 夏普 {sh:.2f}）" if sh is not None else f"（年化 {ann:.1f}%）"
         signals.append({
@@ -938,6 +943,61 @@ def _collect_minute_rows_batch(
     return {}, False, "当前数据源未提供分钟线能力，已自动切换为日线共振模式"
 
 
+def _watch_breadth_ma20(repo, day: date) -> tuple[int, int]:
+    """Count above-MA20 names in a dated, independently observed stock slice.
+
+    MA20 is a runtime indicator, not normally a stored Parquet column. Read
+    the already-computed market cache without warming it and match its actual
+    close/volume to the bounded persisted stock partition. The stored read
+    follows the repository's generation/health guards. Never scan/recompute an
+    entire market history or use a future session to repair a cold cache.
+    """
+    if repo is None:
+        return 0, 0
+    try:
+        page, snapshot_day = repo.get_enriched_latest_asset("stock", refresh=False)
+        columns = ["symbol", "date", "close", "ma20", "volume"]
+        if snapshot_day != day or page is None or not set(columns).issubset(page.columns) or page.is_empty():
+            return 0, 0
+        persisted = repo.get_persisted_enriched_range(
+            day, day, ["symbol", "date", "close", "volume"], asset_type="stock"
+        )
+        if persisted is None or not {"symbol", "date", "close", "volume"}.issubset(persisted.columns):
+            return 0, 0
+        for frame in (page, persisted):
+            # Ambiguous duplicate rows must not artificially create enough samples.
+            if frame["symbol"].null_count() or frame["symbol"].n_unique() != frame.height:
+                return 0, 0
+            if frame["date"].null_count() or frame.filter(pl.col("date") != day).height:
+                return 0, 0
+        # Explicitly timestamped intraday bars cannot confirm a daily signal,
+        # even if they linger in the cache/partition after the close. Official
+        # vendor daily bars without an intraday quote timestamp remain eligible.
+        if "quote_ts" in page.columns:
+            close_ts = int(datetime(day.year, day.month, day.day, 15, tzinfo=CN_TZ).timestamp() * 1000)
+            next_day_ts = int((datetime(day.year, day.month, day.day, tzinfo=CN_TZ) + timedelta(days=1)).timestamp() * 1000)
+            ts = pl.col("quote_ts").cast(pl.Float64, strict=False)
+            page = page.filter(pl.col("quote_ts").is_null() | (
+                ts.is_finite() & (ts >= close_ts) & (ts < next_day_ts)
+            ))
+        raw = persisted.select("symbol", pl.col("close").cast(pl.Float64, strict=False).alias("saved_close"),
+                              pl.col("volume").cast(pl.Float64, strict=False).alias("saved_volume"))
+        valid = page.select(columns).with_columns([
+            pl.col(col).cast(pl.Float64, strict=False) for col in ("close", "ma20", "volume")
+        ]).join(raw, on="symbol", how="inner").filter(
+            pl.all_horizontal([
+                pl.col(col).is_finite() & (pl.col(col) > 0.0)
+                for col in ("close", "ma20", "volume", "saved_close", "saved_volume")
+            ])
+            & ((pl.col("close") - pl.col("saved_close")).abs() <= pl.col("saved_close") * 1e-6)
+            & ((pl.col("volume") - pl.col("saved_volume")).abs() <= pl.col("saved_volume") * 1e-6)
+        )
+        return valid.filter(pl.col("close") > pl.col("ma20")).height, valid.height
+    except Exception:  # noqa: BLE001 — missing/stale/malformed data must not bypass the gate
+        logger.debug("quant_watch market-wide breadth unavailable", exc_info=True)
+        return 0, 0
+
+
 def _collect_strategy_hits(
     monitor_engine,
     strategy_engine,
@@ -945,8 +1005,12 @@ def _collect_strategy_hits(
     target_symbols: set[str],
     daily_by_sym: dict[str, list[dict[str, Any]]] | None = None,
     as_of: str | None = None,
+    *,
+    repo=None,
+    completed_through: date | None = None,
+    evaluation_notes: list[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """优先读监控引擎缓存；未命中的 matrix_native 内置策略按盯盘池切片即时因果评估。"""
+    """Prefer monitor results; inline daily signals use a separate completed market reference."""
     hits_by_sym: dict[str, list[dict[str, Any]]] = {}
     if not target_symbols:
         return hits_by_sym
@@ -986,10 +1050,21 @@ def _collect_strategy_hits(
 
     # 对尚未进入监控引擎缓存的 matrix_native 策略，使用内存中盯盘池日线切片即时评估（≤50 只，毫秒级）
     if missing_ids and daily_by_sym and strategy_engine is not None and len(target_symbols) <= 50:
+        cutoff = completed_through
+        if as_of is not None:
+            requested_day = date.fromisoformat(as_of[:10])
+            cutoff = min(cutoff, requested_day) if cutoff is not None else requested_day
         panel_rows: list[dict[str, Any]] = []
         for sym in sorted(target_symbols):
             for rec in daily_by_sym.get(sym, []):
-                panel_rows.append(rec)
+                try:
+                    rec_day = date.fromisoformat(str(rec.get("date"))[:10])
+                except ValueError:
+                    continue
+                if cutoff is None or rec_day <= cutoff:
+                    panel_rows.append(rec)
+        if not panel_rows and evaluation_notes is not None:
+            evaluation_notes.append("没有可用的已结束日线；策略未即时确认")
         if panel_rows:
             try:
                 from app.backtest.matrix import build_market_data_matrix
@@ -1000,8 +1075,15 @@ def _collect_strategy_hits(
                     if c in frame.columns
                 }
                 matrix = build_market_data_matrix(frame, field_columns=field_cols)
+                if matrix.shape[0] < 20 and evaluation_notes is not None:
+                    evaluation_notes.append("日线历史不足20根；策略未即时确认")
                 if matrix.shape[0] >= 20 and matrix.shape[1] >= 1:
                     last_t = matrix.shape[0] - 1
+                    signal_date = matrix.timestamp_labels[last_t][:10]
+                    # A 30-name personal pool can be just as biased as a one-name
+                    # pool. The explicit empty reference blocks market-dependent
+                    # formulas until the separate stock snapshot is verified.
+                    breadth_reference = None
                     for sid in missing_ids:
                         sdef = sdef_by_id.get(sid)
                         if (
@@ -1012,7 +1094,22 @@ def _collect_strategy_hits(
                             continue
                         try:
                             params = strategy_engine.resolve_params(sdef)
-                            sig = sdef.matrix_strategy.compute_signals(matrix, params)
+                            needs_breadth = bool(params.get("use_market_regime")) and "market_breadth_min" in params
+                            if needs_breadth and breadth_reference is None:
+                                above, valid = _watch_breadth_ma20(repo, date.fromisoformat(signal_date))
+                                breadth_reference = (signal_date, above, valid)
+                                if evaluation_notes is not None:
+                                    evaluation_notes.append(
+                                        f"{signal_date} 本地股票日线宽度 {above}/{valid}（独立于盯盘池）"
+                                        if valid >= 20
+                                        else f"{signal_date} 市场宽度数据不足：有效股票 {valid}/至少20；依赖宽度的策略未即时确认"
+                                    )
+                            # Never infer market breadth from personal targets. For
+                            # other formulas preserve the existing local signal path.
+                            inline = replace(matrix, watch_market_breadth_ma20=(
+                                breadth_reference if breadth_reference is not None else (signal_date, 0, 0)
+                            ))
+                            sig = sdef.matrix_strategy.compute_signals(inline, params)
                             meta = getattr(sdef, "meta", None) or {}
                             for s_idx, sym in enumerate(matrix.symbols):
                                 if sym not in target_symbols:
@@ -1025,7 +1122,7 @@ def _collect_strategy_hits(
                                         "strategy_id": sid,
                                         "name": meta.get("name") or sid,
                                         "score": sc,
-                                        "as_of": as_of,
+                                        "as_of": signal_date,
                                         "validation_summary": meta.get("validation_summary"),
                                     })
                         except Exception:  # noqa: BLE001 - 单策略缺字段/评估异常隔离跳过
@@ -1169,6 +1266,10 @@ def build_snapshot(
     quote_by_sym = {q["symbol"]: q for q in quotes_list}
     daily_by_sym = _collect_daily_rows_batch(repo, symbols)
     minute_by_sym, minute_capable, minute_note = _collect_minute_rows_batch(repo, capabilities, symbols, today)
+    # Live intraday OHLC is not a completed daily bar. Inline daily
+    # confirmation before 15:05 must use an earlier completed session.
+    strategy_notes: list[str] = []
+    completed_through = today if hhmm >= "15:05" else today - timedelta(days=1)
     strategy_hits_by_sym = _collect_strategy_hits(
         monitor_engine,
         strategy_engine,
@@ -1176,6 +1277,9 @@ def build_snapshot(
         target_set,
         daily_by_sym=daily_by_sym,
         as_of=today.isoformat(),
+        repo=repo,
+        completed_through=completed_through,
+        evaluation_notes=strategy_notes,
     )
     holding_costs = _load_holding_costs(data_dir)
 
@@ -1257,6 +1361,7 @@ def build_snapshot(
         "signals": all_signals[:60],
         "minute_capable": minute_capable,
         "minute_note": minute_note,
+        "strategy_notes": strategy_notes,
         "as_of": now_dt.astimezone(CN_TZ).isoformat(),
         "is_trading_hours": is_trading_hours,
     }

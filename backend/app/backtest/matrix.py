@@ -478,6 +478,11 @@ class MarketDataMatrix:
         repr=False,
     )
 
+    # Only the live personal-watch adapter supplies this independently observed
+    # reference. It never persists in formula fields or historical matrix caches.
+    # (signal session YYYY-MM-DD, number above MA20, number of valid stock bars).
+    watch_market_breadth_ma20: tuple[str, int, int] | None = None
+
     @property
     def shape(self) -> tuple[int, int]:
         return self.open.shape

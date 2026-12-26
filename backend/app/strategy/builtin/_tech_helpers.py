@@ -71,6 +71,18 @@ def market_breadth_above_ma(
     样本不足或停牌时不猜测市场状态: 返回 NaN。小池若无需市场过滤应显式关闭。
     """
     n_time, n_assets = market.shape
+    reference = market.watch_market_breadth_ma20
+    if reference is not None:
+        # On a personal-watch matrix, even a pool of 20+ selected stocks is
+        # not a market sample. Only the date-matched, independently observed
+        # reference is allowed; never backfill an earlier or future row.
+        out = np.full((n_time, 1), np.nan, dtype=np.float64)
+        day, above, valid = reference
+        if int(ma_period) == 20 and valid >= min_stocks and 0 <= above <= valid:
+            for i, label in enumerate(market.timestamp_labels):
+                if label[:10] == day:
+                    out[i, 0] = above / valid
+        return out
     if n_assets < min_stocks or n_time == 0:
         return np.full((n_time, 1), np.nan, dtype=np.float64)
     close = np.asarray(market.close, dtype=np.float64)
