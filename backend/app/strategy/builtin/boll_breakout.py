@@ -46,7 +46,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "牛市进攻",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 89.23,
         "annual_return_pct": 11.77,

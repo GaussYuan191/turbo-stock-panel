@@ -81,3 +81,16 @@ def test_compute_dsr_report_handles_insufficient_obs():
     rep = rl.compute_dsr_report(sharpe=1.2, n_obs=3, n_trials=5)
     assert rep["dsr_probability"] is None
     assert rep["risk_level"] == "insufficient"
+
+
+def test_one_trial_can_have_high_psr_but_cannot_certify_selection_risk():
+    report = rl.compute_dsr_report(sharpe=8, n_obs=65, n_trials=1)
+    assert report["dsr_probability"] > 0.9 and report["risk_level"] == "insufficient"
+
+
+def test_replaying_one_grid_does_not_create_zero_variance_across_its_trials(tmp_path):
+    for _ in range(2):
+        rl.record_experiment(tmp_path, strategy_id="one_grid", source="lab", config={"p": 42},
+                             n_trials_added=10, sharpe=2, n_obs=260)
+    dsr = rl.summarize_strategy_ledger(tmp_path, "one_grid", current_sharpe=2)["dsr"]
+    assert dsr["variance_source"] == "prior_default" and dsr["expected_max_sharpe"] > 0

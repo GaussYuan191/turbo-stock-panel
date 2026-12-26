@@ -103,3 +103,15 @@ def test_invalid_config_raises(tmp_path):
         update_vault_config(tmp_path, enabled=True, mode="fixed_date", holdout_start=None)
     with pytest.raises(ValueError, match="holdout_days"):
         update_vault_config(tmp_path, enabled=True, mode="rolling_days", holdout_days=5)
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "{}", '{"enabled": "false"}',
+    '{"enabled": true, "mode": "fixed_date", "holdout_start": "invalid"}',
+    '{"enabled": true, "mode": "not-a-mode"}', '{"enabled": true, "holdout_days": -9}'])
+def test_corrupt_existing_vault_blocks_research_without_overwrite(tmp_path, content):
+    p = tmp_path / "user_data" / "holdout_vault.json"
+    p.parent.mkdir()
+    p.write_text(content)
+    with pytest.raises(ValueError, match="Holdout Vault"):
+        clamp_end_for_holdout(tmp_path, date(2026, 12, 1), source="optimizer")
+    assert p.read_text() == content

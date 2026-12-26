@@ -21,6 +21,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=120),
     "params": [
+        {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "rank_mode", "label": "排序方式", "type": "select", "options": ["ep_bp", "bp_only"], "default": "ep_bp"},
         {"id": "min_float_cap_yi", "label": "最小流通市值(亿)", "type": "float", "default": 0.0, "min": 0.0, "max": 1000.0, "step": 10.0},
         {"id": "max_pe", "label": "PE上限(0为不限)", "type": "float", "default": 0.0, "min": 0.0, "max": 200.0, "step": 5.0},
@@ -33,7 +34,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "熊市防守",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 26.43,
         "annual_return_pct": 4.17,
@@ -92,6 +93,7 @@ class VQValueEPBPStrategy:
             top_n=int(params.get("top_n", 6)),
             keep_n=int(params.get("keep_n", 12)),
             rebalance_mode="monthly",
+            rebalance_only_entry=bool(params.get("rebalance_only_entry", True)),
             entry_signal_id="signal_vq_value_entry",
             exit_signal_id="signal_vq_value_exit",
         )

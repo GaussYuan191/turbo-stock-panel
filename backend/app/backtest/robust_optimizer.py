@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -60,24 +61,21 @@ def split_validation_windows(start: date, end: date, k: int) -> list[tuple[date,
 
 
 def robust_score(values: list[float | None]) -> dict:
-    """K 段得分 → 稳健分组成。None/非有限值按 -inf 计入最差与中位 (诚实降级)。
+    """K 段得分 → 稳健分组成。缺段仅展示已观察的分布，不给可竞争的分数。
 
     R = 0.6×median + 0.4×worst — 中位数扛单段运气, 最差段惩罚"只在一段行情好用"。
     spread (max-min, 归一空间) 是过拟合警报: 段间离散本身即不稳定信号。
     """
-    finite = [v for v in values if v is not None and v == v and abs(v) != float("inf")]
-    worst = min(
-        (v for v in values if v is not None and v == v and abs(v) != float("inf")),
-        default=float("-inf"),
-    )
-    if not finite:
-        return {"median": None, "worst": None, "spread": None, "score": float("-inf")}
+    finite = sorted(v for v in values if v is not None and math.isfinite(v))
     n = len(finite)
-    s = sorted(finite)
-    median = s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
-    spread = s[-1] - s[0]
-    score = 0.6 * median + 0.4 * worst
-    return {"median": median, "worst": worst, "spread": spread, "score": score}
+    if not n:
+        return {"median": None, "worst": None, "spread": None, "score": float("-inf"), "valid_segments": 0}
+    median = finite[n // 2] if n % 2 else (finite[n // 2 - 1] + finite[n // 2]) / 2
+    worst = finite[0]
+    # Descriptive partial statistics are useful, but missing folds cannot earn a rank.
+    score = 0.6 * median + 0.4 * worst if n == len(values) else float("-inf")
+    return {"median": median, "worst": worst, "spread": finite[-1] - worst,
+            "score": score, "valid_segments": n}
 
 
 def champion_convergence(
@@ -102,7 +100,7 @@ def champion_convergence(
             if v is None or i >= k:
                 continue
             cur = champions[i]
-            if cur is None or _norm(v, direction) > _norm(cur["_v"], direction):
+            if cur is None or v > cur["_v"]:  # oos_values 已由 objective_value 统一成越高越好
                 champions[i] = {"params": row["params"], "_v": v}
     keys = [_key(c["params"]) for c in champions if c is not None]
     if not keys:
@@ -114,7 +112,7 @@ def champion_convergence(
     return {
         "label": label,
         "champions": [
-            {"segment": i, "params": c["params"], "objective_raw": c["_v"]}
+            {"segment": i, "params": c["params"], "objective_raw": _norm(c["_v"], direction)}
             for i, c in enumerate(champions) if c is not None
         ],
         "max_count": max_count,
@@ -191,7 +189,7 @@ def neighborhood_plateau(
         }
     finite_scores = [
         r.get("score") for r in rows
-        if r.get("score") is not None and r.get("score") != float("-inf")
+        if not r.get("disqualified") and not r.get("error") and r.get("score") is not None and math.isfinite(r["score"])
     ]
     scale = max(abs(best_score), max(finite_scores) - min(finite_scores))
     tol = tol_pct * scale
@@ -369,7 +367,10 @@ class RobustOptimizeService:
                 })
             else:
                 sc = robust_score(oos_values)
-                qualified = guards.trades_ok({"n_trades": trades_total}, cfg.min_trades_total)
+                complete = sc["valid_segments"] == cfg.k_segments
+                qualified = complete and guards.trades_ok({"n_trades": trades_total}, cfg.min_trades_total)
+                if not complete:
+                    sc["score"] = None  # JSON-safe, distinct from a valid score of zero
                 rows.append({
                     "params": combo,
                     "oos_values": oos_values,
@@ -377,7 +378,8 @@ class RobustOptimizeService:
                     "trades_total": trades_total,
                     "disqualified": not qualified,
                     "disqualify_reason": None if qualified else (
-                        f"K 段合计交易数 {trades_total} < {cfg.min_trades_total}"
+                        f"有效验证段 {sc['valid_segments']}/{cfg.k_segments}，不参与排名" if not complete
+                        else f"K 段合计交易数 {trades_total} < {cfg.min_trades_total}"
                     ),
                     **sc,
                 })
@@ -401,7 +403,7 @@ class RobustOptimizeService:
             return 0
 
         def _score(r: dict) -> float:
-            return float(r.get("score") or float("-inf"))
+            return float(r["score"]) if r.get("score") is not None else float("-inf")
 
         ordered = (
             sorted([r for r in rows if _tier(r) == 0], key=_score, reverse=True)
@@ -485,7 +487,7 @@ class RobustOptimizeService:
             [r for r in ordered], cfg.k_segments, direction, cfg.objective,
         )
         # 高原判据: 冠军网格邻域的得分衰减 (阶段一数据, 零额外回测)
-        plateau = neighborhood_plateau(ordered, best_row) if best_row is not None else None
+        plateau = neighborhood_plateau(rows, best_row) if best_row is not None else None
 
         # DSR 多重检验校正: 惩罚本次参数网格搜索试验数
         from app.backtest.research_ledger import compute_dsr_report
@@ -531,7 +533,7 @@ class RobustOptimizeService:
                 continue
             vals = r.get("oos_values") or []
             if len(vals) == cfg.k_segments and all(
-                v is not None and isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+                v is not None and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
                 for v in vals
             ):
                 cscv_cols.append([float(v) for v in vals])

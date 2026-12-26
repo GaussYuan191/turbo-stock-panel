@@ -16,6 +16,14 @@ DEFAULT_BUILTIN_GROUPS: list[dict[str, str]] = [
     {"id": "vq_group_fundamental_mf", "name": "基本面多因子"},
 ]
 
+# Ordered research shortlist (not a performance ranking). Keep the full catalog for
+# existing monitors/backtests and manual unarchiving; never rewrite persisted choices.
+DEFAULT_ACTIVE_STRATEGIES = (
+    "quant_watch_resonance", "vq_low_turnover_20d", "vq_small_cap_low_price", "trend_breakout",
+    "vq_price_turn_divergence", "vq_small_cap_rotation", "breakout_new_high_60d", "boll_breakout",
+    "vq_small_cap_profitable", "vq_value_ep_bp", "oversold_bounce", "vq_positive_roe_low_pb",
+)
+
 DEFAULT_BUILTIN_POOL: list[str] = [
     "vq_small_cap_low_price",
     "vq_small_cap_low_turnover",
@@ -156,12 +164,12 @@ def build_default_pool_state(added_at: str) -> dict:
         "version": 2,
         "revision": 0,
         "groups": [dict(g) for g in DEFAULT_BUILTIN_GROUPS],
-        "pool": list(DEFAULT_BUILTIN_POOL),
+        "pool": list(DEFAULT_ACTIVE_STRATEGIES),
         "meta": {
             sid: {
                 "group": DEFAULT_BUILTIN_GROUP_MAP.get(sid),
-                "archived": False,
-                "archived_at": None,
+                "archived": sid not in DEFAULT_ACTIVE_STRATEGIES,
+                "archived_at": added_at if sid not in DEFAULT_ACTIVE_STRATEGIES else None,
                 "added_at": added_at,
             }
             for sid in DEFAULT_BUILTIN_POOL

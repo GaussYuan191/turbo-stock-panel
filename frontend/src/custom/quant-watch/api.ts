@@ -111,6 +111,7 @@ export interface QuantWatchSnapshot {
   signals: QuantSignalItem[]
   minute_capable: boolean
   minute_note: string
+  strategy_notes?: string[]
   as_of: string
   is_trading_hours: boolean
 }

@@ -3153,6 +3153,7 @@ export interface HoldoutVaultStatus {
 
 export interface PitUniverseSummary {
   st_mask_mode: 'pit_interval' | 'static_fallback'
+    st_evidence_scope?: string
   st_history_rows: number
   st_history_symbols: number
   st_imported_rows: number
@@ -3172,6 +3173,7 @@ export interface BacktestOverfitDiagnostics {
   data_basis: {
     price_basis: string
     st_mask_mode: 'pit_interval' | 'static_fallback'
+    st_evidence_scope?: string
     recommended_research_basis: 'dynamic' | 'hfq'
     dynamic_available: boolean
   }

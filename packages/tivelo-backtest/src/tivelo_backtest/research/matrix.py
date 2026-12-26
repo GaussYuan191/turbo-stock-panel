@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import polars as pl
+from .auction import OPEN_LIMIT_FIELDS, OPEN_QUOTE_FIELDS, auction_states
 from tivelo_contracts.errors import ErrorCode, TiveloError
 
 from .minute_trigger import build_minute_exit_reference
@@ -185,6 +186,9 @@ class MarketMatrix:
     entry_price: np.ndarray | None = None
     price_scale: np.ndarray | None = None
 
+    open_buy_state: np.ndarray | None = None
+    open_sell_state: np.ndarray | None = None
+
     def scale_at(self, time_id: int, asset_id: int) -> float:
         return 1.0 if self.price_scale is None else float(self.price_scale[time_id, asset_id])
 
@@ -241,9 +245,14 @@ def build_market_data_matrix(
         "signal_limit_down",
     }
     wanted_fields = set(field_columns or ()) - core_columns
+    if OPEN_LIMIT_FIELDS.intersection(panel.columns):
+        wanted_fields.update(OPEN_QUOTE_FIELDS.intersection(panel.columns))
     fields: dict[str, np.ndarray] = {}
     for column in sorted(wanted_fields):
         if column == "price_limit_pct":
+            continue
+        if column in OPEN_QUOTE_FIELDS and column in panel.columns and not panel[column].dtype.is_numeric():
+            fields[column] = np.full(shape, np.nan, dtype=np.float32)
             continue
         if column in panel.columns and panel[column].dtype.is_numeric():
             fields[column] = float_matrix(column)
@@ -463,7 +472,10 @@ def build_market_matrix_from_signals(
         exit_signal_code,
     )
 
+    buy_auction, sell_auction = auction_states(market.fields, market.open.shape)
     return MarketMatrix(
+        open_buy_state=buy_auction,
+        open_sell_state=sell_auction,
         timestamps=market.timestamps,
         timestamp_labels=market.timestamp_labels,
         session_ids=market.session_ids,

@@ -499,6 +499,7 @@ def _record_backtest_ledger(cfg, result, *, source: str = "backtest") -> None:
             "data_basis": {
                 "price_basis": cfg.price_basis,
                 "st_mask_mode": pit_summary.get("st_mask_mode"),
+                "st_evidence_scope": pit_summary.get("st_evidence_scope"),
                 "recommended_research_basis": pit_summary.get("recommended_research_basis"),
                 "dynamic_available": pit_summary.get("dynamic_available"),
             },

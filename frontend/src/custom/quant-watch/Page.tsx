@@ -375,6 +375,11 @@ export function QuantWatchPage() {
                   {snap.minute_note}
                 </span>
               )}
+              {snap?.strategy_notes?.map((note) => (
+                <span key={note} className="rounded-full border border-border bg-surface px-2.5 py-1 text-secondary">
+                  {note}
+                </span>
+              ))}
               {snap && !snap.minute_capable && (
                 <Link
                   to="/settings?tab=data-sources"

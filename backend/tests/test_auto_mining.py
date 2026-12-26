@@ -156,7 +156,14 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
     app.state.mining_manager = manager
 
     monkeypatch.setattr(mining_api, "require_mining_availability", lambda *a, **k: None)
-    monkeypatch.setattr(mining_api, "enriched_partition_dates", lambda *a, **k: ["2026-08-31"])
+    # Exercise the real partition-date contract (date internally, ISO strings at the API).
+    import polars as pl
+
+    from app.tickflow.repository import enriched_dirname
+
+    partition = tmp_path / enriched_dirname("stock") / "date=2026-08-31"
+    partition.mkdir(parents=True)
+    pl.DataFrame({"date": [date(2026, 8, 31)]}).write_parquet(partition / "part.parquet")
     monkeypatch.setattr(mining_api, "build_data_fingerprint", lambda *a, **k: {"fp": 1})
     return SimpleNamespace(client=TestClient(app), manager=manager, store=store)
 
@@ -181,6 +188,9 @@ def test_auto_start_contract_with_pool(client: Any, monkeypatch: pytest.MonkeyPa
     body = response.json()
     assert body["started"] is True
     assert body["run"]["status"] == "queued"
+    assert body["holdout_vault"]["requested_end"] == "2026-08-31"
+    assert body["holdout_vault"]["effective_end"] == "2026-08-31"
+    assert body["holdout_vault"]["clamped"] is False
     call = client.manager.start_calls[0]
     assert call["source"] == "auto"
     request = call["request"]

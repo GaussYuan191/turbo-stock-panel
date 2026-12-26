@@ -206,7 +206,8 @@ def compute_dsr_report(
             expected_max_sharpe=em / scale,
         )
 
-    if dsr_prob is None:
+    if dsr_prob is None or trials < 2:
+        # One recorded configuration provides a PSR, not a selection-risk assessment.
         risk_level = "insufficient"
     elif dsr_prob >= 0.90:
         risk_level = "low"
@@ -245,7 +246,7 @@ def summarize_strategy_ledger(
     entries = [e for e in all_entries if e.get("strategy_id") == sid]
 
     max_trials_by_sig: dict[str, int] = {}
-    recorded_sharpes: list[float] = []
+    sharpes_by_sig: dict[str, float] = {}
     latest_entry: dict[str, Any] | None = None
     for e in entries:
         sig = str(e.get("config_sig") or "")
@@ -253,8 +254,10 @@ def summarize_strategy_ledger(
         if sig:
             max_trials_by_sig[sig] = max(max_trials_by_sig.get(sig, 0), added)
         sr = _finite(e.get("sharpe"))
-        if sr is not None:
-            recorded_sharpes.append(sr)
+        # Replaying one configuration does not create new cross-trial observations.
+        # A grid's winner is not a sample of every candidate in that grid.
+        if sr is not None and sig and added == 1:
+            sharpes_by_sig[sig] = sr
         if latest_entry is None or int(e.get("ts") or 0) >= int(latest_entry.get("ts") or 0):
             latest_entry = e
 
@@ -268,9 +271,11 @@ def summarize_strategy_ledger(
     if eff_obs is None and latest_entry is not None:
         eff_obs = _finite_int(latest_entry.get("n_obs"))
 
-    trial_sharpes: list[float | None] = list(recorded_sharpes)
-    if current_sharpe is not None:
-        trial_sharpes.append(_finite(current_sharpe))
+    trial_sharpes = list(sharpes_by_sig.values())
+    if any(n > 1 for n in max_trials_by_sig.values()):
+        # Ledger aggregates do not store the whole distribution; use the documented
+        # prior rather than inventing an empirical variance from selected winners.
+        trial_sharpes = []
 
     dsr = compute_dsr_report(
         sharpe=eff_sharpe,

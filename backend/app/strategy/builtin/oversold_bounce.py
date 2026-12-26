@@ -57,7 +57,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "熊市防守",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 28.42,
         "annual_return_pct": 4.46,

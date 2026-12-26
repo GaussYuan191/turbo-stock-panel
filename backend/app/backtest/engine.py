@@ -505,6 +505,10 @@ class BacktestEngine:
                     how="left",
                 )
 
+        # Listing dates are optional provenance metadata, not stored enriched factors.
+        from app.strategy.listing_filter import attach_listing_dates
+
+        df = attach_listing_dates(df, instruments)
         required_columns = set(feature_plan.base_columns) | set(feature_plan.instrument_columns)
         required_columns |= set(feature_plan.signal_columns)
         if not matrix_native:
@@ -580,7 +584,7 @@ class BacktestEngine:
                 panel, start, end, field_columns=field_columns, instruments=instruments,
                 cancel_event=cancel_event,
             )
-            return self._attach_market_fields(market, feature_plan, ext_wanted)
+            return self._attach_market_fields(market, feature_plan, ext_wanted, instruments)
 
         cache_root = (
             self.repo.store.data_dir / ".backtest_matrix_cache"
@@ -634,7 +638,7 @@ class BacktestEngine:
                 if price_basis == "hfq":
                     market = BackwardAdjustment(self.repo.store.data_dir, asset_type).matrix(market)
                 self.assert_data_generation(asset_type, source_generation)
-                return self._attach_market_fields(market, feature_plan, ext_wanted)
+                return self._attach_market_fields(market, feature_plan, ext_wanted, instruments)
             except EnrichedGenerationUnavailableError:
                 if attempt + 1 >= attempts:
                     raise
@@ -647,7 +651,7 @@ class BacktestEngine:
             "unable to read a stable enriched matrix snapshot"
         )
 
-    def _attach_market_fields(self, market, feature_plan, ext_wanted):
+    def _attach_market_fields(self, market, feature_plan, ext_wanted, instruments):
         from app.backtest.fundamentals import attach_matrix_fundamental_fields
 
         fundamental_names = sorted(
@@ -691,7 +695,9 @@ class BacktestEngine:
                     market = replace(market, fields=MappingProxyType(fields))
                     if self._evidence is not None:
                         self._evidence.record_frame("st_history", st_history)
-        return market
+        from app.backtest.matrix import attach_matrix_listing_dates
+
+        return attach_matrix_listing_dates(market, instruments)
 
     def cache_stats(self) -> dict:
         """暴露 PanelCache 遥测快照 (扫盘耗时/次数/命中/复用), 供上层量化 IO 占比。"""

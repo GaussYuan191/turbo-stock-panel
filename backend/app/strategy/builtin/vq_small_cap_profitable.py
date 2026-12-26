@@ -23,6 +23,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "cap_type", "label": "市值口径", "type": "select", "options": ["float", "total"], "default": "float"},
         {"id": "min_price", "label": "最低股价(元)", "type": "float", "default": 3.0, "min": 0.0, "max": 20.0, "step": 0.5},
         {"id": "min_amount_20d_yi", "label": "20日均成交额下限(亿)", "type": "float", "default": 0.1, "min": 0.0, "max": 5.0, "step": 0.05},
@@ -39,7 +40,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "熊市防守",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 216.53,
         "annual_return_pct": 22.26,
@@ -110,6 +111,7 @@ class VQSmallCapProfitableStrategy:
             top_n=int(params.get("top_n", 6)),
             keep_n=int(params.get("keep_n", 12)),
             rebalance_mode="weekly",
+            rebalance_only_entry=bool(params.get("rebalance_only_entry", True)),
             entry_signal_id="signal_vq_small_profitable_entry",
             exit_signal_id="signal_vq_small_profitable_exit",
         )

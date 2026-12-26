@@ -14,7 +14,7 @@ function fmtMoneyShort(val: number | null | undefined): string {
 
 const DSR_BADGE: Record<string, { label: string; cls: string }> = {
   low: {
-    label: '低过拟合风险',
+    label: '本账本 DSR 较高',
     cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
   },
   medium: {
@@ -22,11 +22,11 @@ const DSR_BADGE: Record<string, { label: string; cls: string }> = {
     cls: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
   },
   high: {
-    label: '高过拟合风险',
+    label: '本账本 DSR 较低',
     cls: 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300',
   },
   insufficient: {
-    label: '样本不足',
+    label: '不足以判定选择风险',
     cls: 'border-border bg-elevated text-secondary',
   },
 }
@@ -42,7 +42,7 @@ export function OverfitDiagnosticsStrip({
 
   const dsr = diagnostics.dsr
   const conc = diagnostics.concentration
-  const badge = DSR_BADGE[dsr?.risk_level ?? 'insufficient'] ?? DSR_BADGE.insufficient
+  const badge = DSR_BADGE[(diagnostics.effective_trials ?? 0) < 2 ? 'insufficient' : (dsr?.risk_level ?? 'insufficient')] ?? DSR_BADGE.insufficient
 
   const highConcentration =
     conc.total_pnl > 0 &&
@@ -95,6 +95,7 @@ export function OverfitDiagnosticsStrip({
             </Link>
           )}
         </div>
+        <div className="mt-1 text-[10px] text-muted">只统计本地已记录的试验；单个配置、短样本或未记录的外部挑选不能据此排除过拟合。</div>
       </div>
 
       {/* 2. 收益集中度体检 */}
@@ -174,8 +175,8 @@ export function OverfitDiagnosticsStrip({
               }
             >
               {diagnostics.data_basis.st_mask_mode === 'pit_interval'
-                ? '点时区间掩码 (PIT)'
-                : '静态名称过滤'}
+                ? '部分历史区间（非完整覆盖）'
+                : (diagnostics.data_basis.st_evidence_scope === 'observed_dates_only' ? '仅有日期快照' : '无完整历史区间')}
             </span>
           </div>
           <div className="text-[10px] leading-4 text-muted">

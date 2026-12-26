@@ -50,6 +50,11 @@ def _is_valid_cache_key(cache_key: str) -> bool:
     return bool(_CACHE_KEY_RE.match(cache_key))
 
 
+# Bump for changes to signal, execution, or evidence semantics. Old files remain
+# in history, but a fresh run must not hit a result computed by the old rules.
+_HISTORY_BATCH_PROTOCOL = "research-v2"
+
+
 def history_batch_config_hash(config: Any) -> str:
     """Stable 12-char hash for a HistoryBatchConfig."""
     strategy_ids = sorted(set(getattr(config, "strategy_ids", None) or []))
@@ -58,6 +63,7 @@ def history_batch_config_hash(config: Any) -> str:
     end = getattr(config, "end", None)
     payload = {
         "strategy_ids": strategy_ids,
+        "research_protocol": _HISTORY_BATCH_PROTOCOL,
         "symbols": symbols,
         "start": start.isoformat() if isinstance(start, date) else str(start or ""),
         "end": end.isoformat() if isinstance(end, date) else str(end or ""),

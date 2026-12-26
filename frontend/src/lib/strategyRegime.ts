@@ -64,6 +64,7 @@ export function formatValidationTitle(
   regimeLabel?: string | null,
   vs?: StrategyValidationSummary | null,
 ): string | undefined {
-  if (!regimeLabel || !vs) return undefined
+  if (!regimeLabel) return undefined
+  if (!vs) return `${regimeLabel}（设计假设，不是市场预测）｜本版暂无独立样本外验证`
   return `${regimeLabel} #${vs.regime_rank} | ${vs.period} | 累计 ${vs.total_return_pct != null ? `${vs.total_return_pct >= 0 ? '+' : ''}${vs.total_return_pct.toFixed(2)}%` : '—'} | 年化 ${vs.annual_return_pct != null ? `${vs.annual_return_pct >= 0 ? '+' : ''}${vs.annual_return_pct.toFixed(2)}%` : '—'} | 回撤 ${vs.max_drawdown_pct != null ? `${vs.max_drawdown_pct.toFixed(2)}%` : '—'} | Sharpe ${vs.sharpe != null ? vs.sharpe.toFixed(2) : '—'} | 胜率 ${vs.win_rate_pct != null ? `${vs.win_rate_pct.toFixed(1)}%` : '—'} | ${vs.n_trades}笔`
 }

@@ -174,3 +174,12 @@ def test_strategy_cache_per_strategy_fingerprint_filter(tmp_path):
     assert set(filtered["results"].keys()) == {"s_keep"}
     # Original cached dict must not be mutated
     assert set(cached["results"].keys()) == {"s_keep", "s_edit"}
+
+
+def test_research_protocol_is_part_of_cache_identity(monkeypatch):
+    from types import SimpleNamespace
+    from app.backtest import history_batch_cache
+    cfg = SimpleNamespace(strategy_ids=["vq_small_cap_rotation"])
+    old = history_batch_cache.history_batch_config_hash(cfg)
+    monkeypatch.setattr(history_batch_cache, "_HISTORY_BATCH_PROTOCOL", "next")
+    assert history_batch_cache.history_batch_config_hash(cfg) != old
