@@ -13,6 +13,7 @@ from typing import Literal
 import numpy as np
 import polars as pl
 
+from ..research.auction import auction_decision, auction_states, OPEN_QUOTE_FIELDS
 from ..research.matrix import MarketMatrix, build_market_matrix
 
 logger = logging.getLogger(__name__)
@@ -546,6 +547,9 @@ class LegacySimulator:
                 return False, "buy_suspended"
             if not _valid_price(entry_prices[time_id, asset_id]):
                 return False, "buy_invalid_price"
+            if (config.entry_fill == "open_t+1" and not _intraday_entry(time_id, asset_id)
+                    and matrix.open_buy_state is not None):
+                return auction_decision(matrix.open_buy_state, (time_id, asset_id), "buy")
             if config.entry_fill == "close_t" and bool(matrix.limit_up_locked[time_id, asset_id]):
                 # close_t 按信号日收盘价成交: 收盘封板(含一字)在收盘价的买队排队
                 # 现实中排不进, 一律拦截 — 旧实现只拦一字板, 尾盘封板股按涨停价
@@ -561,6 +565,9 @@ class LegacySimulator:
             price = override if override is not None else exit_prices[time_id, asset_id]
             if not _valid_price(price):
                 return False, "sell_invalid_price"
+            if (override is None and config.exit_fill == "open_t+1" and not config.minute_fill
+                    and matrix.open_sell_state is not None):
+                return auction_decision(matrix.open_sell_state, (time_id, asset_id), "sell")
             if (
                 override is None
                 and config.exit_fill == "close_t"
@@ -1037,11 +1044,17 @@ class LegacySimulator:
                 return bool(limit_up_flags[idx]) and same_price
             return bool(limit_down_flags[idx]) and same_price
 
+        quote_fields = {c: panel[c].cast(pl.Float64, strict=False).to_numpy()
+                        for c in OPEN_QUOTE_FIELDS.intersection(panel.columns)}
+        buy_auction, sell_auction = auction_states(quote_fields, (len(panel),))
+
         def _can_buy(idx: int) -> tuple[bool, str]:
             if _is_suspended(idx):
                 return False, "buy_suspended"
             if not _valid_price(entry_prices[idx]):
                 return False, "buy_invalid_price"
+            if config.entry_fill == "open_t+1" and not config.minute_fill and buy_auction is not None:
+                return auction_decision(buy_auction, idx, "buy")
             if config.entry_fill == "close_t" and bool(limit_up_flags[idx]):
                 # close_t 按信号日收盘价成交: 收盘封板(含一字)在收盘价的买队排队
                 # 现实中排不进, 一律拦截 — 旧实现只拦一字板, 尾盘封板股按涨停价
@@ -1059,6 +1072,9 @@ class LegacySimulator:
             )
             if not _valid_price(exit_price):
                 return False, "sell_invalid_price"
+            if (exit_price_override is None and config.exit_fill == "open_t+1" and not config.minute_fill
+                    and sell_auction is not None):
+                return auction_decision(sell_auction, idx, "sell")
             if (
                 exit_price_override is None
                 and config.exit_fill == "close_t"
@@ -1566,6 +1582,9 @@ class LegacySimulator:
                 return False, "buy_suspended"
             if not _valid_price(entry_prices[time_id, asset_id]):
                 return False, "buy_invalid_price"
+            if (config.entry_fill == "open_t+1" and not _intraday_entry(time_id, asset_id)
+                    and matrix.open_buy_state is not None):
+                return auction_decision(matrix.open_buy_state, (time_id, asset_id), "buy")
             if config.entry_fill == "close_t" and bool(matrix.limit_up_locked[time_id, asset_id]):
                 # close_t 按信号日收盘价成交: 收盘封板(含一字)在收盘价的买队排队
                 # 现实中排不进, 一律拦截 — 旧实现只拦一字板, 尾盘封板股按涨停价
@@ -1583,6 +1602,9 @@ class LegacySimulator:
             price = override if override is not None else exit_prices[time_id, asset_id]
             if not _valid_price(price):
                 return False, "sell_invalid_price"
+            if (override is None and config.exit_fill == "open_t+1" and not config.minute_fill
+                    and matrix.open_sell_state is not None):
+                return auction_decision(matrix.open_sell_state, (time_id, asset_id), "sell")
             if (
                 override is None
                 and config.exit_fill == "close_t"
@@ -2283,11 +2305,17 @@ class LegacySimulator:
                 return bool(limit_up_flags[idx]) and same_price
             return bool(limit_down_flags[idx]) and same_price
 
+        quote_fields = {c: panel[c].cast(pl.Float64, strict=False).to_numpy()
+                        for c in OPEN_QUOTE_FIELDS.intersection(panel.columns)}
+        buy_auction, sell_auction = auction_states(quote_fields, (len(panel),))
+
         def _can_buy(idx: int) -> tuple[bool, str]:
             if _is_suspended(idx):
                 return False, "buy_suspended"
             if not _valid_price(entry_prices[idx]):
                 return False, "buy_invalid_price"
+            if config.entry_fill == "open_t+1" and not config.minute_fill and buy_auction is not None:
+                return auction_decision(buy_auction, idx, "buy")
             if config.entry_fill == "close_t" and bool(limit_up_flags[idx]):
                 # close_t 按信号日收盘价成交: 收盘封板(含一字)在收盘价的买队排队
                 # 现实中排不进, 一律拦截 — 旧实现只拦一字板, 尾盘封板股按涨停价
@@ -2305,6 +2333,9 @@ class LegacySimulator:
             )
             if not _valid_price(exit_price):
                 return False, "sell_invalid_price"
+            if (exit_price_override is None and config.exit_fill == "open_t+1" and not config.minute_fill
+                    and sell_auction is not None):
+                return auction_decision(sell_auction, idx, "sell")
             if (
                 exit_price_override is None
                 and config.exit_fill == "close_t"

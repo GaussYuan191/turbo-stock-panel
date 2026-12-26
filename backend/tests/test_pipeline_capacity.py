@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
+import polars as pl
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.services import heavy_job_limiter, pipeline_jobs, preferences
 from app.services.heavy_job_limiter import HeavyJobLimiter
 from app.services.pipeline_jobs import JobCancelledError, JobStore, run_with_capacity
-from app.tickflow.repository import KlineRepository
+from app.tickflow.repository import DataStore, KlineRepository, enriched_dirname
 
 
 def wait_for(predicate, timeout=2):
@@ -39,6 +40,9 @@ def capacity(monkeypatch, tmp_path):
     limiter = HeavyJobLimiter(capacity=2, cancel_poll_interval=0.005)
     monkeypatch.setattr(pipeline_jobs, "job_store", store)
     monkeypatch.setattr(heavy_job_limiter, "shared_heavy_job_limiter", limiter)
+    # Capacity/FIFO is tested here; memory admission is tested separately. Avoid
+    # an unrelated host memory threshold making this suite nondeterministic.
+    monkeypatch.setattr(heavy_job_limiter, "_memory_admission_ok", lambda: True)
     return store, limiter
 
 
@@ -110,9 +114,14 @@ def test_cancel_does_not_release_running_worker_capacity(capacity):
     assert limiter.in_use == 0
 
 
-def test_cache_refresh_queues_and_can_nest_in_pipeline(capacity, monkeypatch):
+def test_cache_refresh_queues_and_can_nest_in_pipeline(capacity, monkeypatch, tmp_path):
     store, limiter = capacity
-    repo = object.__new__(KlineRepository)
+    repo = KlineRepository(DataStore(tmp_path, defer_database=True))
+    partition = tmp_path / enriched_dirname("stock") / "date=2026-08-31"
+    partition.mkdir()
+    pl.DataFrame({"date": [date(2026, 8, 31)], "symbol": ["600000.SH"], "close": [10.0]}).write_parquet(
+        partition / "part.parquet"
+    )
     calls = []
     monkeypatch.setattr(repo, "_refresh_enriched_impl", lambda: calls.append(limiter.in_use))
     assert limiter.acquire("normal", timeout=0)
@@ -123,10 +132,30 @@ def test_cache_refresh_queues_and_can_nest_in_pipeline(capacity, monkeypatch):
             assert calls == []
         finally:
             limiter.release("normal")
-        future.result(timeout=1)
+        assert future.result(timeout=1) is False
     jid, _ = store.create()
     run_with_capacity(jid, repo._refresh_enriched)
     assert calls == [2, 2]
+    assert limiter.in_use == 0
+
+
+def test_empty_cache_refresh_clears_stale_data_without_taking_a_heavy_slot(capacity, monkeypatch, tmp_path):
+    _, limiter = capacity
+    repo = KlineRepository(DataStore(tmp_path, defer_database=True))
+    stale = pl.DataFrame({"date": [date(2026, 8, 31)], "symbol": ["600000.SH"], "close": [10.0]})
+    repo._enriched_cache = stale
+    repo._enriched_cache_date = date(2026, 8, 31)
+    repo._enriched_history_cache = stale
+    monkeypatch.setattr(repo, "_refresh_enriched_impl", lambda: pytest.fail("empty refresh must not compute"))
+    # The cache is empty on disk. A normal slot in this thread cannot be upgraded
+    # to an exclusive one, so this must take the fast empty-database path.
+    with limiter.slot("normal", timeout=0):
+        assert repo._refresh_enriched() is False
+        assert repo._enriched_cache is None
+        assert repo._enriched_cache_date is None
+        assert repo._enriched_history_cache is None
+        assert limiter.in_use == 1
+        assert limiter.snapshot()["waiting"] == 0
     assert limiter.in_use == 0
 
 
@@ -195,6 +224,9 @@ def test_api_jobs_wait_before_computing(
         return result
 
     monkeypatch.setattr(importlib.import_module(module_name), function_name, compute)
+    # The app's capability stub below represents a usable TickFlow deployment.
+    # Select that route explicitly; no installed custom plugin is required.
+    monkeypatch.setattr(preferences, "get_minute_data_provider", lambda: "tickflow")
     monkeypatch.setattr(pipeline, "job_store", store)
     monkeypatch.setattr("app.tickflow.pools.get_pool", lambda *args: [])
     monkeypatch.setattr(daily_pipeline, "_refresh_single_view", lambda *args: None)

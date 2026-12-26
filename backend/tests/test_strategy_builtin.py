@@ -294,7 +294,11 @@ def test_quant_watch_resonance_signals_and_causality():
         )
 
     params = engine.resolve_params(strategy)
-    sig = strategy.matrix_strategy.compute_signals(_make_matrix(close, open_, high, low, vol, consec), params)
+    market = _make_matrix(close, open_, high, low, vol, consec)
+    # A two-symbol unit fixture cannot substantiate a market-wide regime.
+    assert not strategy.matrix_strategy.compute_signals(market, params).entry.any()
+    params = {**params, "use_market_regime": False}
+    sig = strategy.matrix_strategy.compute_signals(market, params)
     assert sig.entry[70, 0] == 1 and sig.entry_signal_code[70, 0] == 0  # box breakout
     assert sig.entry[70, 1] == 1 and sig.entry_signal_code[70, 1] == 1  # active pullback
     assert sig.exit[72, 1] == 1 and sig.exit_signal_code[72, 1] == 1    # blowoff
@@ -306,3 +310,28 @@ def test_quant_watch_resonance_signals_and_causality():
     sig_f = strategy.matrix_strategy.compute_signals(_make_matrix(close_f, open_, high, low, vol, consec), params)
     assert np.array_equal(sig.entry[:71], sig_f.entry[:71])
     assert np.array_equal(sig.exit[:71], sig_f.exit[:71])
+
+
+def test_active_shortlist_has_twelve_versioned_signals_and_retains_the_archive():
+    from app.strategy.default_pool import DEFAULT_ACTIVE_STRATEGIES, build_default_pool_state
+    state = build_default_pool_state("2026-12-27")
+    assert len(state["pool"]) == len(set(state["pool"])) == 12
+    assert set(state["pool"]) == {sid for sid, meta in state["meta"].items() if not meta["archived"]}
+    assert len(state["meta"]) == EXPECTED_BUILTIN_COUNT
+    engine = _build_engine()
+    for sid in DEFAULT_ACTIVE_STRATEGIES:
+        s = engine.get(sid)
+        assert s.meta["prior_validation_summary"]["period"] and not s.meta.get("validation_summary")
+        if sid.startswith("vq_"):
+            assert engine.resolve_params(s)["rebalance_only_entry"] is True
+
+
+def test_matrix_filter_is_prefix_causal_even_without_any_earlier_observation():
+    import numpy as np
+    from app.backtest.matrix import _apply_bound
+    masks = []
+    for x in (np.array([[np.nan], [np.nan]]), np.array([[np.nan], [1.]])):
+        mask = np.ones((2, 1), dtype=bool)
+        _apply_bound(mask, x, {"turnover_min": 0.5}, "turnover")
+        masks.append(mask[:, 0].tolist())
+    assert masks == [[False, False], [False, True]]

@@ -1251,16 +1251,15 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     && dynamicChoice?.state === 'available' && dynamicChoice.ordinary_backtest === true
   const [start, setStart] = useState(snapshotInput?.start ?? saved?.start ?? THREE_MONTHS_AGO)
   const [end, setEnd] = useState(snapshotInput?.end ?? saved?.end ?? TODAY)
-  // 成交口径: 建仓/清仓可独立配置，统一默认买入/卖出信号日收盘 (close_t)。
-  // defaultsVersion < 3 的旧缓存自动迁移到 close_t/close_t，与历史回测页默认口径对齐。
-  const hasFillV3 = (saved?.defaultsVersion ?? 0) >= 3
+  // Closing-price/volume signals are only known after the close. Preserve explicit
+  // saved choices; default fresh research to the next executable session.
   const [entryFill, setEntryFill] = useState<'close_t' | 'open_t+1'>(
-    hasFillV3 ? (saved?.entryFill ?? saved?.matching ?? 'close_t') : 'close_t',
+    saved?.entryFill ?? saved?.matching ?? 'open_t+1',
   )
   const [exitFill, setExitFill] = useState<'close_t' | 'open_t+1' | 'signal_next_minute'>(
     snapshotInput && saved?.exitFill === 'signal_next_minute'
-      ? 'close_t'
-      : hasFillV3 ? (saved?.exitFill ?? saved?.matching ?? 'close_t') : 'close_t',
+      ? 'open_t+1'
+      : saved?.exitFill ?? saved?.matching ?? 'open_t+1',
   )
   const [fees, setFees] = useState(saved?.fees ?? '2')
   const [stampTax, setStampTax] = useState(saved?.stampTax ?? '1')
@@ -1311,7 +1310,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   const toggleMinuteFill = () => {
     if (!hasMinuteBatch) return
     if (highGranularity) {
-      if (exitFill === 'signal_next_minute') setExitFill('close_t')
+      if (exitFill === 'signal_next_minute') setExitFill('open_t+1')
     }
     setHighGranularity(value => !value)
   }
@@ -1325,7 +1324,15 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   // result 不从 localStorage 恢复:它是运行产物(净值/交易),大且易过时,
   // 跨会话/拉新代码后自动渲染一个可能对应已失效策略的旧结果会造成困惑
   // (切页不卸载组件,内存中的 result 仍保留,无需靠 localStorage 恢复)。
-  const [result, setResult] = useState<StrategyBacktestResult | null>(null)
+  const formEvidenceKey = JSON.stringify([selectedStrategy, assetType, snapshotInput?.ref.snapshot_id,
+    symbols, start, end, entryFill, exitFill, fees, stampTax, slippage, maxPositions, maxExposure,
+    initialCapital, positionSizing, positionPolicyId, positionPolicyParams, priceBasis, simMode,
+    holdingDays, highGranularity, regimeStates, regimeMinScore, marketFilterSource, entryFilters,
+    strategyParams, overrides])
+  const submittedKey = useRef<string | null>(null)
+  const [finished, setFinished] = useState<{ key: string; value: StrategyBacktestResult } | null>(null)
+  // Results and exports belong to the actual request, never to the next selection.
+  const result = finished?.key === formEvidenceKey ? finished.value : null
 
   const resultPriceBasis = readPriceBasis(result?.config?.price_basis)
   const resultPriceBasisLabel = resultPriceBasis === 'hfq' ? '后复权' : '前复权'
@@ -1509,7 +1516,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       setCandidateFilterVersion(undefined)
       setStrategyParams({})
       setOverrides({})
-      setResult(null)
+      setFinished(null)
     }
   }, [strategies.isLoading, strategyList, selectedStrategy, snapshotInput])
 
@@ -1621,7 +1628,10 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
   // 当全局回测任务完成时, 把结果写入组件 (切页回来也能恢复)
   useEffect(() => {
     if (backtestTask && !backtestTask.isPending && backtestTask.result) {
-      setResult(backtestTask.result)
+      const produced = backtestTask.result
+      if ((selectedStrategy !== null && (produced.config?.strategy_id ?? produced.strategy_info?.id) !== selectedStrategy)
+          || (submittedKey.current !== null && submittedKey.current !== formEvidenceKey)) return
+      setFinished({ key: formEvidenceKey, value: produced })
       setCandidateFilterVersion(current => current === null ? undefined : current)
       setResultTab('daily')
       setDailyPage(0)
@@ -1694,6 +1704,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     && (!snapshotInput || (!!strategyDetail.data && strategyDetail.data.execution_backend !== 'minute_filter'))
   const handleRun = (force = false, useLatest = false) => {
     if (!canRun || !selectedStrategy) return
+    submittedKey.current = formEvidenceKey
+    setFinished(null)
     const requestOverrides = detail
       ? normalizeStrategyOverrides(detail, overrides)
       : overrides
@@ -2194,7 +2206,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
 
   useEffect(() => {
     if (highGranularity && minuteExitTriggerSupported && !isMinuteStrategy) return
-    if (exitFill === 'signal_next_minute') setExitFill('close_t')
+    if (exitFill === 'signal_next_minute') setExitFill('open_t+1')
   }, [exitFill, highGranularity, minuteExitTriggerSupported, isMinuteStrategy])
 
   const scoring = useMemo(() => (overrides.scoring ?? {}) as Record<string, number>, [overrides.scoring])
@@ -2802,8 +2814,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               </div>
             ) : (
               <select value={entryFill} onChange={e => setEntryFill(e.target.value as 'close_t' | 'open_t+1')} className={INPUT_CLS}>
-                <option value="close_t">买入信号日收盘（默认）</option>
-                <option value="open_t+1">次日开盘 (open_t+1)</option>
+                <option value="close_t">买入信号日收盘（事后对照）</option>
+                <option value="open_t+1">次日开盘（默认，open_t+1）</option>
               </select>
             )}
           </div>
@@ -2814,8 +2826,8 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
               onChange={e => setExitFill(e.target.value as 'close_t' | 'open_t+1' | 'signal_next_minute')}
               className={INPUT_CLS}
             >
-              <option value="close_t">卖出信号日收盘（默认，T+1 已持仓尾盘卖）</option>
-              <option value="open_t+1">次日开盘 (open_t+1)</option>
+              <option value="close_t">卖出信号日收盘（事后对照）</option>
+              <option value="open_t+1">次日开盘（默认，open_t+1）</option>
               {!dynamicMode && highGranularity && minuteExitTriggerSupported && !isMinuteStrategy && (
                 <option value="signal_next_minute">信号触发卖出 BETA</option>
               )}

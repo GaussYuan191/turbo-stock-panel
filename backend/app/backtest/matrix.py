@@ -14,7 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from types import MappingProxyType
@@ -22,6 +22,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import polars as pl
+from tivelo_backtest.research.auction import OPEN_LIMIT_FIELDS, OPEN_QUOTE_FIELDS, auction_states
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.dataset as pads
@@ -39,6 +40,13 @@ from app.price_limits import (
     numpy_limit_price,
     parse_listing_date,
     write_numpy_price_limit_matrix,
+)
+from app.strategy.listing_filter import (
+    EPOCH,
+    LISTING_ORDINAL_FIELD,
+    listing_age_days,
+    listing_date_expr,
+    listing_dates,
 )
 from app.strategy.scoring import SCORING_DIRECTION_LOW
 
@@ -58,7 +66,7 @@ except ImportError:
 
 _MATRIX_CACHE_VERSION = 1
 # Price-limit rules are baked into the mmap fields and lock arrays.
-_DIRECT_MATRIX_LOADER_VERSION = 7
+_DIRECT_MATRIX_LOADER_VERSION = 9
 _MATRIX_AXIS_INDEX_VERSION = 1
 _ARROW_BATCH_SIZE = 131_072
 _SCORE_ASSET_CHUNK_SIZE = 256
@@ -470,6 +478,11 @@ class MarketDataMatrix:
         repr=False,
     )
 
+    # Only the live personal-watch adapter supplies this independently observed
+    # reference. It never persists in formula fields or historical matrix caches.
+    # (signal session YYYY-MM-DD, number above MA20, number of valid stock bars).
+    watch_market_breadth_ma20: tuple[str, int, int] | None = None
+
     @property
     def shape(self) -> tuple[int, int]:
         return self.open.shape
@@ -585,9 +598,14 @@ def build_market_data_matrix(
         "signal_limit_down",
     }
     wanted_fields = set(field_columns or ()) - core_columns
+    if OPEN_LIMIT_FIELDS.intersection(panel.columns):
+        wanted_fields.update(OPEN_QUOTE_FIELDS.intersection(panel.columns))
     fields: dict[str, np.ndarray] = {}
     for column in sorted(wanted_fields):
         if column == "price_limit_pct":
+            continue
+        if column in OPEN_QUOTE_FIELDS and column in panel.columns and not panel[column].dtype.is_numeric():
+            fields[column] = np.full(shape, np.nan, dtype=np.float32)
             continue
         if column in panel.columns and panel[column].dtype.is_numeric():
             fields[column] = float_matrix(column)
@@ -596,6 +614,16 @@ def build_market_data_matrix(
             # field is supplied. Keep this explicit compatibility contract for
             # strategies that estimate market value from historical raw prices.
             fields[column] = np.array(close, copy=True)
+
+    # Date metadata is not a numeric factor. Encode the original dates per row,
+    # leaving absent rows unknown; never borrow a future row's date across a gap.
+    if "listing_date" in panel.columns:
+        listed = panel.select(
+            listing_date_expr(panel.schema["listing_date"]).cast(pl.Int32).cast(pl.Float32)
+        ).to_series().to_numpy()
+        ordinal = np.full(shape, np.nan, dtype=np.float32)
+        ordinal[time_id, asset_id] = listed
+        fields[LISTING_ORDINAL_FIELD] = ordinal
 
     names = [""] * len(symbol_values)
     if "name" in panel.columns:
@@ -665,6 +693,7 @@ def load_market_data_matrix_from_daily_panel(
     """Build with the same daily scanner, field projection and limit masks as Parquet."""
     dataset = pads.dataset(panel.to_arrow())
     _validate_matrix_dataset_schema(dataset)
+    field_columns = frozenset(field_columns) | _physical_auction_fields(dataset)
     return _build_market_data_matrix_from_dataset(
         dataset, start, end, _normalize_matrix_cache_fields(field_columns), None, instruments,
         batch_size=_ARROW_BATCH_SIZE, cache_status="none", cancel_event=cancel_event,
@@ -735,6 +764,10 @@ def load_market_data_matrix_from_parquet(
         partitioning=partitioning,
     )
     _validate_matrix_dataset_schema(dataset)
+    # Cache hits must preserve the physical inputs even if a signal requests no price fields.
+    physical = _physical_auction_fields(dataset)
+    requested_fields |= physical
+    build_fields |= physical
 
     if cache_root is None:
         return _build_market_data_matrix_from_dataset(
@@ -843,6 +876,11 @@ def load_market_data_matrix_from_parquet(
     )
 
 
+def _physical_auction_fields(dataset: pads.Dataset) -> frozenset[str]:
+    declared = set(dataset.schema.names)
+    return OPEN_QUOTE_FIELDS & declared if OPEN_LIMIT_FIELDS.intersection(declared) else frozenset()
+
+
 def _validate_matrix_dataset_schema(dataset: pads.Dataset) -> None:
     available = set(dataset.schema.names)
     required = {"symbol", "date", "open", "high", "low", "close", "volume"}
@@ -903,6 +941,9 @@ def _resolve_matrix_storage_fields(
     )
     instrument_columns = set(instruments.columns) if instruments is not None else set()
     matrix_fields = set(parquet_fields)
+    if OPEN_LIMIT_FIELDS.intersection(available):
+        # Arrow null-typed price columns still mean "declared, unknown".
+        matrix_fields.update(OPEN_QUOTE_FIELDS & available & wanted_fields)
     vector_fields = {
         name
         for name in ("total_shares", "float_shares")
@@ -914,8 +955,16 @@ def _resolve_matrix_storage_fields(
         matrix_fields.add("raw_close")
     if "turnover_rate" in wanted_fields:
         matrix_fields.add("turnover_rate")
-        if "turnover_rate" not in parquet_fields and "float_shares" in instrument_columns:
-            vector_fields.add("float_shares")
+        if "turnover_rate" not in parquet_fields:
+            # Prefer that day's denominator: the instrument master only contains the
+            # latest share count and must not overwrite known historical changes.
+            if "float_shares" in available and _arrow_numeric(dataset.schema.field("float_shares").type):
+                if "float_shares" not in parquet_fields:
+                    parquet_fields = sorted([*parquet_fields, "float_shares"])
+                matrix_fields.add("float_shares")
+                vector_fields.discard("float_shares")
+            elif "float_shares" in instrument_columns:
+                vector_fields.add("float_shares")
     if "price_limit_pct" in wanted_fields:
         matrix_fields.add("price_limit_pct")
     resolved = matrix_fields | vector_fields
@@ -2110,6 +2159,26 @@ def _arrow_float_values(values: pa.Array, *, null_fill: float) -> np.ndarray:
     return result
 
 
+def attach_matrix_listing_dates(
+    market: MarketDataMatrix, instruments: pl.DataFrame,
+) -> MarketDataMatrix:
+    """Attach the immutable listing event outside mmap caches, aligned by symbol."""
+    dates = listing_dates(instruments)
+    if dates is None:
+        return market
+    by_symbol = dict(dates.iter_rows())
+    ordinal = np.array(
+        [
+            float((listed - EPOCH).days) if (listed := by_symbol.get(symbol)) else np.nan
+            for symbol in market.symbols
+        ],
+        dtype=np.float32,
+    )
+    fields = dict(market.fields)
+    fields[LISTING_ORDINAL_FIELD] = np.broadcast_to(ordinal, market.shape)
+    return replace(market, fields=MappingProxyType(fields))
+
+
 def _arrow_numeric(value_type: pa.DataType) -> bool:
     return bool(
         pa.types.is_integer(value_type)
@@ -2417,7 +2486,10 @@ def build_market_matrix_from_signals(
         exit_signal_code,
     )
 
+    buy_auction, sell_auction = auction_states(market.fields, market.open.shape)
     return MarketMatrix(
+        open_buy_state=buy_auction,
+        open_sell_state=sell_auction,
         timestamps=market.timestamps,
         timestamp_labels=market.timestamp_labels,
         session_ids=market.session_ids,
@@ -2683,6 +2755,10 @@ class RealtimeMarketDataMatrix:
             latest_panel,
             field_columns=self.field_columns,
         )
+        # Rebuild if metadata availability changes; an old buffer must not
+        # silently discard the first newly attached IPO field.
+        if (LISTING_ORDINAL_FIELD in self.market.fields) != (LISTING_ORDINAL_FIELD in latest.fields):
+            raise ValueError("live matrix listing-date metadata changed; rebuild required")
         target_ids = _live_target_asset_ids(self.market.symbols, latest.symbols)
         latest_timestamp = int(latest.timestamps[0])
         current_timestamp = int(self.market.timestamps[-1])
@@ -3767,12 +3843,29 @@ def build_basic_filter_mask(market: MarketDataMatrix, config: dict) -> np.ndarra
     )
 
 
+def missing_filter_evidence(market: MarketDataMatrix, config: dict, required: tuple[str, ...] = ()) -> list[str]:
+    """Explain a *finished* empty result; never used in decisions or historic masks."""
+    fields = list(required)
+    config = config if config and config.get("enabled", True) else {}
+    for prefix, field in (("market_cap", "total_shares"), ("float_cap", "float_shares"),
+                          ("turnover", "turnover_rate"), ("amount", "amount")):
+        if config.get(f"{prefix}_min") is None and config.get(f"{prefix}_max") is None:
+            continue
+        fields.append(field)
+    missing = []
+    for field in dict.fromkeys(fields):
+        value = market.fields.get(field)
+        if value is None or not np.isfinite(value).any():
+            missing.append(field)
+    return missing
+
+
 def _build_basic_filter_mask_uncached(market: MarketDataMatrix, config: dict) -> np.ndarray:
     if not config or not config.get("enabled", True):
         return np.ones(market.shape, dtype=bool)
 
     mask = np.ones(market.shape, dtype=bool)
-    close = market.field("raw_close") if REPLAY_SCALE in market.fields else market.close
+    close = market.field("raw_close") if REPLAY_SCALE in market.fields else market.fields.get("raw_close", market.close)
     if config.get("price_min") is not None:
         mask &= close >= float(config["price_min"])
     if config.get("price_max") is not None:
@@ -3782,6 +3875,18 @@ def _build_basic_filter_mask_uncached(market: MarketDataMatrix, config: dict) ->
     _apply_bound(mask, close * _optional_field(market, "float_shares"), config, "float_cap")
     _apply_bound(mask, _required_field_for_bound(market, config, "amount"), config, "amount")
     _apply_bound(mask, _optional_field(market, "turnover_rate"), config, "turnover")
+
+    min_listing_age = listing_age_days(config)
+    if min_listing_age:
+        listing = market.fields.get(LISTING_ORDINAL_FIELD)
+        if listing is None:
+            logger.warning("exclude_new_days 未执行：缺少上市日期维表，结果不构成过滤通过证据")
+        else:
+            signal_ord = np.array(
+                [(date.fromisoformat(label[:10]) - EPOCH).days for label in market.timestamp_labels],
+                dtype=np.float32,
+            )
+            mask &= np.isfinite(listing) & (listing <= signal_ord[:, None] - min_listing_age)
 
     if config.get("exclude_st"):
         pit_st = market.fields.get("_pit_is_st")
@@ -4472,10 +4577,10 @@ def _required_field_for_bound(
 def _apply_bound(mask: np.ndarray, values: np.ndarray, config: dict, prefix: str) -> None:
     minimum = config.get(f"{prefix}_min")
     maximum = config.get(f"{prefix}_max")
-    if minimum is not None and np.isfinite(values).any():
-        mask &= values >= float(minimum)
-    if maximum is not None and np.isfinite(values).any():
-        mask &= values <= float(maximum)
+    if minimum is not None:
+        mask &= np.isfinite(values) & (values >= float(minimum))
+    if maximum is not None:
+        mask &= np.isfinite(values) & (values <= float(maximum))
 
 
 def _symbol_in_boards(symbol: str, boards: list[str]) -> bool:

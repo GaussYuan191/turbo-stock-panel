@@ -209,14 +209,14 @@ export function BacktestHistory() {
   const task = useHistoryBacktestTask()
   const isPending = task?.isPending ?? false
 
-  // Condition state (default matches StrategyBacktest: max_positions = 5, close_t / close_t)
+  // Condition state (default matches StrategyBacktest: max_positions = 5, open_t+1 / open_t+1)
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   const [start, setStart] = useState(() => monthsAgoIso(1))
   const [end, setEnd] = useState(() => todayIso())
   const [maxPositions, setMaxPositions] = useState('5')
   const [initialCapital, setInitialCapital] = useState('1000000')
-  const [entryFill, setEntryFill] = useState<'open_t+1' | 'close_t'>('close_t')
-  const [exitFill, setExitFill] = useState<'open_t+1' | 'close_t'>('close_t')
+  const [entryFill, setEntryFill] = useState<'open_t+1' | 'close_t'>('open_t+1')
+  const [exitFill, setExitFill] = useState<'open_t+1' | 'close_t'>('open_t+1')
   const [cachesExpanded, setCachesExpanded] = useState(false)
   const [deletingCacheKey, setDeletingCacheKey] = useState<string | null>(null)
   const [commissionBps, setCommissionBps] = useState('2') // 万分之
@@ -399,8 +399,8 @@ export function BacktestHistory() {
     setEnd(latestDataDate)
     setMaxPositions('5')
     setInitialCapital('1000000')
-    setEntryFill('close_t')
-    setExitFill('close_t')
+    setEntryFill('open_t+1')
+    setExitFill('open_t+1')
     setCommissionBps('2')
     setStampTaxPerMil('1')
     setSlippageBps('5')
@@ -858,7 +858,7 @@ export function BacktestHistory() {
                 <label className="text-[11px] text-muted">建仓成交</label>
                 <select value={entryFill} onChange={e => setEntryFill(e.target.value as 'open_t+1' | 'close_t')}
                   className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground">
-                  <option value="close_t">买入信号日收盘 (close_t，默认)</option>
+                  <option value="close_t">买入信号日收盘 (close_t，事后对照)</option>
                   <option value="open_t+1">信号次日开盘 (open_t+1)</option>
                 </select>
               </div>
@@ -866,12 +866,12 @@ export function BacktestHistory() {
                 <label className="text-[11px] text-muted">清仓成交</label>
                 <select value={exitFill} onChange={e => setExitFill(e.target.value as 'open_t+1' | 'close_t')}
                   className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground">
-                  <option value="close_t">卖出信号日收盘 (close_t，默认，T+1已持仓)</option>
+                  <option value="close_t">卖出信号日收盘 (close_t，事后对照)</option>
                   <option value="open_t+1">信号次日开盘 (open_t+1)</option>
                 </select>
               </div>
               <div className="col-span-full text-[11px] text-muted">
-                成交口径与「回测」页统一默认采用「买入信号日收盘建仓 + 卖出信号日收盘清仓 (close_t)」，并严格遵守 A 股 T+1（不会买入当日卖出）；如需避免盘后选股前视偏差，可切换为「信号次日开盘 (open_t+1)」。
+                日线策略默认「信号次日开盘 (open_t+1)」建仓、清仓，遵守 A 股 T+1。收盘价或当日完整成交量生成的信号无法保证以同一收盘价成交；close_t 仅作事后对照。
               </div>
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] text-muted">佣金 (万分之)</label>

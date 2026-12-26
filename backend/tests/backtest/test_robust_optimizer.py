@@ -653,3 +653,26 @@ def test_robust_cancel_by_echoed_job_key():
         assert asyncio.run(optimize_robust_cancel(_Req({"job_key": "nope"})))["ok"] is False
     finally:
         _running_jobs.pop(key, None)
+
+
+def test_incomplete_candidate_and_zero_score_cannot_be_misranked():
+    # p=1: 单段爆发 + 三段无有效目标；p=2: 零；p=3: 负。
+    svc = _FakeService(lambda p, start, end: (
+        (9.0 if start == date(2024, 1, 1) else float("nan")) if p["p"] == 1 else 2.0 - p["p"]
+    ))
+    out = RobustOptimizeService(svc, _FakeStrategyEngine(_PARAMS_META)).robust_optimize(_cfg())
+    assert out["best_params"] == {"p": 2}
+    assert [r["params"]["p"] for r in out["results"]] == [2, 3, 1]
+    invalid = out["results"][-1]
+    assert invalid["disqualified"] and invalid["score"] is None
+    assert invalid["valid_segments"] == 1
+    assert len(out["plateau"]["neighbors"]) == 2  # 与原始网格相邻，而非成绩序
+    assert out["stage2"]["evaluated"] == 2
+
+
+def test_no_finite_candidate_has_no_champion():
+    svc = _FakeService(lambda p, start, end: float("nan"))
+    out = RobustOptimizeService(svc, _FakeStrategyEngine(_PARAMS_META)).robust_optimize(_cfg())
+    assert out["best_params"] is None and out["best_score"] is None
+    assert out["convergence"]["label"] == "no_data" and out["plateau"] is None
+    assert out["stage2"]["evaluated"] == 0

@@ -22,6 +22,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from app.market_time import cn_today
 from app.price_limits import is_risk_warning_name, polars_is_risk_warning_name
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,42 @@ def _write_parquet_atomic(path: Path, df: pl.DataFrame) -> None:
         _st_cache.pop(cache_key, None)
 
 
+# Old current_snapshot rows were backdated to the IPO without storing a true
+# observation date. They are retained for inspection but never treated as events.
+_LEGACY_SNAPSHOT = "current_snapshot"
+_OBSERVATION = "observed_date"
+
+
+def _st_priority() -> pl.Expr:
+    return (
+        pl.when(pl.col("source") == "official").then(pl.lit(4))
+        .when(pl.col("source") == "imported").then(pl.lit(3))
+        .when(pl.col("source") == _OBSERVATION).then(pl.lit(1))
+        .when(pl.col("source") == _LEGACY_SNAPSHOT).then(pl.lit(0))
+        .otherwise(pl.lit(2))
+    )
+
+
+def _st_events(history: pl.DataFrame) -> pl.DataFrame:
+    # Older user-supplied interval tables without a source column are explicit
+    # intervals, not rows made by the historical snapshot scanner.
+    if "source" not in history.columns:
+        history = history.with_columns(pl.lit("imported").alias("source"))
+    return history.with_columns(_st_priority().alias("_prio")).filter(
+        (pl.col("_prio") > 0) & pl.col("start_date").is_not_null()
+        & ((pl.col("source") != _OBSERVATION) | (pl.col("end_date") == pl.col("start_date")))
+    )
+
+
+def _st_sort(frame: pl.DataFrame) -> pl.DataFrame:
+    # Highest source authority last, then later start and shorter interval.
+    # Last key resolves malformed, exactly contradictory rows conservatively.
+    return frame.sort(
+        ["_prio", "start_date", "end_date", "is_st"],
+        descending=[False, False, True, False], nulls_last=False,
+    )
+
+
 def save_st_history(
     data_dir: Path,
     records: list[dict[str, Any]],
@@ -162,18 +199,12 @@ def save_st_history(
         combined = incoming
 
     if not combined.is_empty():
-        # 按 (symbol, start_date, end_date) 去重，保留导入记录优先于推断记录
+        # The latest correction at the same priority supersedes a previous row;
+        # a lower-authority import or scanner observation cannot replace it.
         combined = (
-            combined.with_columns(
-                pl.when(pl.col("source") == "imported")
-                .then(pl.lit(0))
-                .when(pl.col("source") == "official")
-                .then(pl.lit(0))
-                .otherwise(pl.lit(1))
-                .alias("_prio")
-            )
-            .sort(["symbol", "start_date", "_prio"])
-            .unique(subset=["symbol", "start_date", "end_date"], keep="first")
+            combined.with_columns(_st_priority().alias("_prio"))
+            .sort("_prio", maintain_order=True)
+            .unique(subset=["symbol", "start_date", "end_date"], keep="last")
             .drop("_prio")
             .sort(["symbol", "start_date"])
         )
@@ -263,8 +294,8 @@ def build_pit_st_matrix(
     """构建 `(T, N)` 点时 ST 布尔矩阵（True=该日属于 ST/风险警示状态）。
 
     - ``st_history`` 为空时返回 ``None``，调用方走静态名称回退（零开销）。
-    - 有记录的标的严格按 ``[start_date, end_date]``（``end_date`` 为空持续至今）判定，
-      区间外视为 ``False``。
+    - 有记录者仅按有效区间（官方优先）或新快照的观测当日判定；
+      False 表示当日无已知 ST 排除依据，并不证明历史上为非 ST。旧回填快照不生效。
     - 无记录的标的回退到静态 ``is_risk_warning_name(name)``。
     """
     if st_history is None or st_history.is_empty() or not timestamp_labels or not symbols:
@@ -279,22 +310,25 @@ def build_pit_st_matrix(
     fallback = np.asarray([is_risk_warning_name(n) for n in names], dtype=bool)
     mask = np.broadcast_to(fallback[None, :], (t_len, n_len)).copy()
 
-    covered_cols: set[int] = set()
-    rows = st_history.select(["symbol", "start_date", "end_date", "is_st"]).iter_rows()
-    segments: list[tuple[int, date, date | None, bool]] = []
-    for sym, start_d, end_d, is_st in rows:
-        col = sym_to_col.get(str(sym))
-        if col is None or start_d is None:
-            continue
-        covered_cols.add(col)
-        segments.append((col, start_d, end_d, bool(is_st)))
-
+    # When a tracked symbol has no reliable event for that date, False means
+    # “no known exclusion”, not verified non-ST. In particular, never infer its
+    # past from a legacy snapshot or today's name. Untracked symbols retain the
+    # explicitly documented name-based compatibility fallback.
+    covered_cols = {
+        sym_to_col[s] for s in st_history["symbol"].unique().to_list() if s in sym_to_col
+    }
     if not covered_cols:
         return None
-
     for col in covered_cols:
         mask[:, col] = False
 
+    events = _st_sort(_st_events(st_history))
+    segments = (
+        (sym_to_col[sym], start_d, end_d, bool(is_st))
+        for sym, start_d, end_d, is_st in events.select(
+            ["symbol", "start_date", "end_date", "is_st"]
+        ).iter_rows() if sym in sym_to_col
+    )
     for col, start_d, end_d, is_st in segments:
         lo = int(np.searchsorted(days, np.datetime64(start_d, "D"), side="left"))
         if end_d is not None:
@@ -328,37 +362,34 @@ def attach_pit_st_column(
     dates_dtype = df.schema["date"]
     date_expr = pl.col("date").cast(pl.Date) if dates_dtype != pl.Date else pl.col("date")
 
-    intervals = (
-        st_history.select([
-            pl.col("symbol").cast(pl.Utf8),
-            pl.col("start_date").cast(pl.Date).alias("_st_start"),
-            pl.col("end_date").cast(pl.Date).alias("_st_end"),
-            pl.col("is_st").cast(pl.Boolean).alias("_st_flag"),
-        ])
-        .with_columns(
-            pl.col("_st_end").fill_null(date(2099, 12, 31))
-        )
-    )
-
+    events = _st_events(st_history)
     tmp = df.with_row_index("_pit_row_idx").with_columns(date_expr.alias("_pit_date"))
+    # Daily observations may accumulate for years. An exact date join avoids
+    # multiplying every panel day by every observed day of the same stock.
+    observed = events.filter(pl.col("source") == _OBSERVATION).select(
+        "symbol", pl.col("start_date").alias("_pit_date"), pl.col("is_st").alias("_observed")
+    ).group_by(["symbol", "_pit_date"]).agg(pl.col("_observed").max())
+    intervals = events.filter(pl.col("source") != _OBSERVATION).select(
+        "symbol", "start_date", "end_date", "is_st", "_prio"
+    )
     hits = (
         tmp.select(["_pit_row_idx", "symbol", "_pit_date"])
         .join(intervals, on="symbol", how="inner")
-        .filter((pl.col("_pit_date") >= pl.col("_st_start")) & (pl.col("_pit_date") <= pl.col("_st_end")))
-        .sort(["_pit_row_idx", "_st_start"])
-        .group_by("_pit_row_idx")
-        .agg(pl.col("_st_flag").last().alias("_pit_hit_flag"))
+        .filter((pl.col("_pit_date") >= pl.col("start_date")) & (
+            pl.col("end_date").is_null() | (pl.col("_pit_date") <= pl.col("end_date"))
+        ))
     )
-
+    flags = _st_sort(hits).group_by("_pit_row_idx").agg(pl.col("is_st").last().alias("_pit_hit_flag"))
     return (
-        tmp.join(hits, on="_pit_row_idx", how="left")
+        tmp.join(flags, on="_pit_row_idx", how="left")
+        .join(observed, on=["symbol", "_pit_date"], how="left")
         .with_columns(
             pl.when(pl.col("symbol").is_in(covered_syms))
-            .then(pl.col("_pit_hit_flag").fill_null(False))
+            .then(pl.coalesce("_pit_hit_flag", "_observed", pl.lit(False)))
             .otherwise(fallback_expr)
             .alias("_pit_is_st")
         )
-        .drop(["_pit_row_idx", "_pit_date", "_pit_hit_flag"])
+        .drop(["_pit_row_idx", "_pit_date", "_pit_hit_flag", "_observed"])
     )
 
 
@@ -475,23 +506,32 @@ def scan_local_pit_universe(data_dir: Path) -> dict[str, Any]:
         data_dir, delisted_records, merge=True, default_source="local_scan"
     )
 
-    # 登记当前 ST/*ST/退市名称标的（标注 source="current_snapshot"，不覆盖历史精确导入记录）
+    # A currently observed name is evidence for its observation date only.
+    # A stale K-line tail or an IPO date is not a timestamp for this name.
     st_records: list[dict[str, Any]] = []
     if not inst_df.is_empty() and "name" in inst_df.columns:
-        existing_st_syms = set(load_st_history(data_dir)["symbol"].to_list())
+        observed_on = cn_today()
+        existing = load_st_history(data_dir)
+        observed_flags = dict(
+            existing.filter((pl.col("source") == _OBSERVATION) & (pl.col("start_date") == observed_on))
+            .select(["symbol", "is_st"]).iter_rows()
+        )
+        authoritative_today = set(existing.filter(
+            (pl.col("start_date") == observed_on) & (pl.col("end_date") == observed_on)
+            & (_st_priority() > 1)
+        )["symbol"].to_list())
+        tracked = set(existing["symbol"].to_list())
         for sym, name in inst_names.items():
-            if is_risk_warning_name(name) and sym not in existing_st_syms:
-                start_d = inst_listing.get(sym) or date(2020, 1, 1)
+            if not name.strip() or sym in authoritative_today:
+                continue
+            flag = is_risk_warning_name(name)
+            if (flag or sym in tracked) and observed_flags.get(sym) != flag:
                 st_records.append({
-                    "symbol": sym,
-                    "start_date": start_d,
-                    "end_date": None,
-                    "is_st": True,
-                    "name": name,
-                    "source": "current_snapshot",
+                    "symbol": sym, "start_date": observed_on, "end_date": observed_on,
+                    "is_st": flag, "name": name, "source": _OBSERVATION,
                 })
     st_res = save_st_history(
-        data_dir, st_records, merge=True, default_source="current_snapshot"
+        data_dir, st_records, merge=True, default_source=_OBSERVATION
     ) if st_records else {
         "rows_total": int(load_st_history(data_dir).height),
         "symbols_covered": int(load_st_history(data_dir)["symbol"].n_unique()) if not load_st_history(data_dir).is_empty() else 0,
@@ -510,15 +550,35 @@ def scan_local_pit_universe(data_dir: Path) -> dict[str, Any]:
 
 
 def get_pit_universe_summary(data_dir: Path | None) -> dict[str, Any]:
+    from app.strategy.listing_filter import local_listing_evidence
+
     st_df = load_st_history(data_dir)
     delisted_df = load_delisted_instruments(data_dir)
     st_rows = int(st_df.height)
     st_syms = int(st_df["symbol"].n_unique()) if not st_df.is_empty() else 0
     imported_rows = int(st_df.filter(pl.col("source").is_in(["imported", "official"])).height) if not st_df.is_empty() and "source" in st_df.columns else 0
+    events = _st_events(st_df)
+    intervals = events.filter(pl.col("_prio") >= 2)
+    observed_rows = int(events.filter(pl.col("source") == _OBSERVATION).height)
+    legacy_rows = int(st_df.filter(pl.col("source") == _LEGACY_SNAPSHOT).height) if "source" in st_df.columns else 0
+    if intervals.height:
+        scope, note = "partial_intervals", "有明确日期的历史区间；不代表全部股票、全部日期均有权威覆盖。"
+    elif observed_rows:
+        scope, note = "observed_dates_only", "仅有本地扫描当日的名称观察，不回填历史，也不证明其余日期为正常状态。"
+    elif st_rows:
+        scope, note = "legacy_unverified", "旧快照没有可信观察日期，不用来推断历史 ST。请导入权威历史区间。"
+    else:
+        scope, note = "static_fallback", "没有历史 ST 记录，按名称兼容回退；存在前视风险，不能作为正式检验。"
     delisted_rows = int(delisted_df.height)
     basis = resolve_research_price_basis(data_dir)
     return {
-        "st_mask_mode": "pit_interval" if st_rows > 0 else "static_fallback",
+        **local_listing_evidence(data_dir),
+        "st_mask_mode": "pit_interval" if intervals.height else "static_fallback",
+        "st_evidence_scope": scope,
+        "st_evidence_note": note,
+        "st_interval_symbols": int(intervals["symbol"].n_unique()),
+        "st_observed_rows": observed_rows,
+        "st_legacy_unverified_rows": legacy_rows,
         "st_history_rows": st_rows,
         "st_history_symbols": st_syms,
         "st_imported_rows": imported_rows,

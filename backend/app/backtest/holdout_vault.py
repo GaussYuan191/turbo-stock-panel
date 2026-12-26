@@ -50,26 +50,29 @@ def _default_state() -> dict[str, Any]:
 def _read_state_unlocked(data_dir: Path) -> dict[str, Any]:
     path = _vault_path(data_dir)
     base = _default_state()
-    if not path.is_file():
-        return base
+    # Only a missing file means "never configured". Never release sealed history
+    # or overwrite the operator's audit trail after a read/parse error.
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return base
     except (OSError, ValueError) as exc:
-        logger.warning("读取 Holdout Vault 失败，使用默认未启用状态: %s", exc)
-        return base
-    if not isinstance(raw, dict):
-        return base
+        raise ValueError("Holdout Vault 状态不可读；已阻止研究，请从备份恢复配置") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("enabled"), bool):
+        raise ValueError("Holdout Vault 状态缺少有效 enabled 字段；已阻止研究")
     state = dict(base)
-    state["enabled"] = bool(raw.get("enabled", False))
-    mode = str(raw.get("mode") or "rolling_days")
-    state["mode"] = mode if mode in ("rolling_days", "fixed_date") else "rolling_days"
-    try:
-        days = int(raw.get("holdout_days", DEFAULT_HOLD_DAYS))
-    except (TypeError, ValueError):
-        days = DEFAULT_HOLD_DAYS
-    state["holdout_days"] = max(MIN_HOLD_DAYS, min(MAX_HOLD_DAYS, days))
-    hs = raw.get("holdout_start")
-    state["holdout_start"] = str(hs).strip()[:10] if hs else None
+    state["enabled"] = raw["enabled"]
+    mode = raw.get("mode", "rolling_days")
+    if mode not in ("rolling_days", "fixed_date"):
+        raise ValueError("Holdout Vault 模式无效；已阻止研究")
+    state["mode"] = mode
+    days = raw.get("holdout_days", DEFAULT_HOLD_DAYS)
+    if not isinstance(days, int) or isinstance(days, bool) or not MIN_HOLD_DAYS <= days <= MAX_HOLD_DAYS:
+        raise ValueError("Holdout Vault 保护天数无效；已阻止研究")
+    state["holdout_days"] = days
+    state["holdout_start"] = raw.get("holdout_start")
+    if state["enabled"] and mode == "fixed_date":
+        resolve_cutoff_date(state)
     state["note"] = str(raw.get("note") or "")
     locked_at = raw.get("locked_at")
     state["locked_at"] = int(locked_at) if isinstance(locked_at, (int, float)) else None
@@ -129,13 +132,11 @@ def resolve_cutoff_date(
     mode = state.get("mode", "rolling_days")
     if mode == "fixed_date":
         hs = state.get("holdout_start")
-        if not hs:
-            return None
         try:
-            holdout_start = date.fromisoformat(str(hs)[:10])
-        except ValueError:
-            return None
-        return holdout_start - timedelta(days=1)
+            holdout_start = date.fromisoformat(str(hs))
+            return holdout_start - timedelta(days=1)
+        except (ValueError, OverflowError) as exc:
+            raise ValueError("Holdout Vault 锁定日期无效；已阻止研究") from exc
     ref = reference_date or date.today()
     days = max(MIN_HOLD_DAYS, min(MAX_HOLD_DAYS, int(state.get("holdout_days") or DEFAULT_HOLD_DAYS)))
     return ref - timedelta(days=days)

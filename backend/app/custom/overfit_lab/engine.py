@@ -101,13 +101,27 @@ def _reports_dir(data_dir: Path) -> Path:
     return data_dir / "user_data" / REPORTS_DIR_NAME
 
 
+_EVIDENCE_PROTOCOL = 2
+
+
+def _project_report_version(loaded: dict) -> dict:
+    if loaded.get("evidence_protocol") == _EVIDENCE_PROTOCOL:
+        return loaded
+    # Retain historical metrics for inspection, but never show an old certificate
+    # for today's signal definitions, missingness checks or cost assumptions.
+    verdict = loaded.get("verdict") or {}
+    return {**loaded, "verdict": {**verdict, "historical_status": verdict.get("status"),
+            "historical_score": verdict.get("score"), "status": "insufficient", "score": None,
+            "summary": "历史口径报告：信号或证据规则已更新。请重新运行，本记录不能验证当前策略。"}}
+
+
 def save_latest_report(data_dir: Path, strategy_id: str, report: dict[str, Any]) -> None:
     base = _reports_dir(data_dir)
     base.mkdir(parents=True, exist_ok=True)
     path = base / f"{_safe_report_name(strategy_id)}.json"
     tmp = path.with_name(f"{path.name}.tmp")
     tmp.write_text(
-        json.dumps(_sanitize_json(report), ensure_ascii=False, default=str),
+        json.dumps(_sanitize_json({"evidence_protocol": _EVIDENCE_PROTOCOL, **report}), ensure_ascii=False, default=str),
         encoding="utf-8",
     )
     os.replace(tmp, path)
@@ -119,7 +133,7 @@ def load_latest_report(data_dir: Path, strategy_id: str) -> dict[str, Any] | Non
         return None
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-        return loaded if isinstance(loaded, dict) else None
+        return _project_report_version(loaded) if isinstance(loaded, dict) else None
     except (OSError, ValueError):
         return None
 
@@ -137,7 +151,7 @@ def list_report_summaries(data_dir: Path) -> dict[str, dict[str, Any]]:
             sid = str(loaded.get("strategy_id") or "")
             if not sid:
                 continue
-            verdict = loaded.get("verdict") or {}
+            verdict = _project_report_version(loaded).get("verdict") or {}
             cfg = loaded.get("config") or {}
             out[sid] = {
                 "run_id": loaded.get("run_id"),
@@ -272,6 +286,8 @@ def _slice_market_matrix_time(mm: MarketMatrix, t0: int, t1: int) -> MarketMatri
         exit_signal_ids=mm.exit_signal_ids,
         entry_price=_slice_optional_2d_time(mm.entry_price, t0, t1),
         price_scale=_slice_optional_2d_time(mm.price_scale, t0, t1),
+        open_sell_state=_slice_optional_2d_time(mm.open_sell_state, t0, t1),
+        open_buy_state=_slice_optional_2d_time(mm.open_buy_state, t0, t1),
     )
 
 
@@ -305,6 +321,8 @@ def _slice_market_matrix_symbols(mm: MarketMatrix, cols: np.ndarray) -> MarketMa
         exit_signal_ids=mm.exit_signal_ids,
         entry_price=_slice_optional_2d_cols(mm.entry_price, cols),
         price_scale=_slice_optional_2d_cols(mm.price_scale, cols),
+        open_sell_state=_slice_optional_2d_cols(mm.open_sell_state, cols),
+        open_buy_state=_slice_optional_2d_cols(mm.open_buy_state, cols),
     )
 
 
@@ -371,6 +389,35 @@ def _compute_concentration(
     return compute_return_concentration(trades, equity_curve, initial_capital)
 
 
+def _equal_weight_daily_returns(mm: MarketMatrix) -> np.ndarray:
+    """Frictionless research index: assign tradable capital at t close, observe t+1.
+    Suspended sleeves remain invested at the last mark. No clipping the realised
+    tails. Missing terminal settlements still need a delisting source, not a guess.
+    """
+    close = np.asarray(mm.close, dtype=np.float64)
+    trade = np.asarray(mm.tradable, dtype=bool)
+    nt, ns = close.shape
+    returns = np.zeros(nt, dtype=float)
+    shares = np.zeros(ns, dtype=float)
+    last = np.zeros(ns, dtype=float)
+    cash = previous = 1.
+    for t in range(nt):
+        observed = np.isfinite(close[t]) & (close[t] > 0)
+        last[observed] = close[t, observed]
+        values = shares * last
+        value = cash + float(values.sum())
+        if t and previous > 0:
+            returns[t] = value / previous - 1.
+        can_trade = observed & trade[t]
+        n = np.count_nonzero(can_trade)
+        if n:
+            liquid = cash + float(values[can_trade].sum())
+            shares[can_trade] = (liquid / n) / last[can_trade]
+            cash = 0.
+        previous = value
+    return returns
+
+
 def _compute_equal_weight_benchmark(mm: MarketMatrix) -> dict[str, Any]:
     """零成本基于 MarketMatrix 计算全市场可交易等权基准日收益与市场环境分类。"""
     t_len = int(mm.close.shape[0])
@@ -390,27 +437,7 @@ def _compute_equal_weight_benchmark(mm: MarketMatrix) -> dict[str, Any]:
             "is_short_sample": True,
             "sample_warning": "样本交易日不足",
         }
-    close = np.asarray(mm.close, dtype=np.float64)
-    tradable = np.asarray(mm.tradable, dtype=bool)
-    daily_rets = np.zeros(t_len, dtype=np.float64)
-    if t_len >= 2:
-        prev_c = close[:-1]
-        cur_c = close[1:]
-        valid = (
-            np.isfinite(prev_c)
-            & np.isfinite(cur_c)
-            & (prev_c > 0.0)
-            & (cur_c > 0.0)
-            & tradable[:-1]
-            & tradable[1:]
-        )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            raw = np.where(valid, cur_c / prev_c - 1.0, np.nan)
-        raw = np.where(np.isfinite(raw) & (np.abs(raw) <= 0.25), raw, np.nan)
-        counts = np.sum(np.isfinite(raw), axis=1)
-        sums = np.nansum(raw, axis=1)
-        daily_rets[1:] = np.where(counts > 0, sums / np.maximum(counts, 1), 0.0)
-
+    daily_rets = _equal_weight_daily_returns(mm)
     eq = np.cumprod(1.0 + daily_rets)
     total_ret = float(eq[-1] - 1.0)
     years = max(1e-6, t_len / 252.0)
@@ -479,7 +506,7 @@ def _curve_daily_returns_aligned(
             if prev_v is not None and prev_v > 0:
                 s_list.append(cur_v / prev_v - 1.0)
                 b_list.append(float(bench_rets[idx]))
-            prev_v = cur_v
+        prev_v = cur_v  # A gap is not a one-day return; never annualize it as one.
     if not s_list:
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
     return np.asarray(s_list, dtype=np.float64), np.asarray(b_list, dtype=np.float64)
@@ -523,31 +550,34 @@ def _excess_metrics(
 def _slice_bench_return(bench_eq: np.ndarray, t0: int, t1: int) -> float:
     if bench_eq.size == 0 or t1 <= t0:
         return 0.0
-    base = float(bench_eq[t0 - 1]) if t0 > 0 else 1.0
+    base = float(bench_eq[t0])  # strategy starts flat; exclude return earned before the first close
     end_v = float(bench_eq[min(t1, bench_eq.size) - 1])
     return round(end_v / max(base, 1e-12) - 1.0, 4)
 
 
 def _sub_universe_bench_return(sub_mm: MarketMatrix) -> float:
-    close = np.asarray(sub_mm.close, dtype=np.float64)
-    tradable = np.asarray(sub_mm.tradable, dtype=bool)
-    t_len = int(close.shape[0])
-    if t_len < 2 or close.shape[1] == 0:
-        return 0.0
-    prev_c = close[:-1]
-    cur_c = close[1:]
-    valid = (
-        np.isfinite(prev_c) & np.isfinite(cur_c)
-        & (prev_c > 0.0) & (cur_c > 0.0)
-        & tradable[:-1] & tradable[1:]
-    )
-    with np.errstate(divide="ignore", invalid="ignore"):
-        raw = np.where(valid, cur_c / prev_c - 1.0, np.nan)
-    raw = np.where(np.isfinite(raw) & (np.abs(raw) <= 0.25), raw, np.nan)
-    counts = np.sum(np.isfinite(raw), axis=1)
-    sums = np.nansum(raw, axis=1)
-    d_ret = np.where(counts > 0, sums / np.maximum(counts, 1), 0.0)
-    return round(float(np.prod(1.0 + d_ret) - 1.0), 4)
+    returns = _equal_weight_daily_returns(sub_mm)
+    return round(float(np.prod(1.0 + returns) - 1.0), 4)
+
+
+def _prior_regime_attribution(curve: list[dict], bench: dict) -> dict:
+    """Fixed *descriptive* thresholds: each day's regime uses only prior closes."""
+    labels, eq = bench["labels"], bench["equity"]
+    lookup = {str(p.get("date") or "")[:10]: _finite(p.get("value")) for p in (curve or []) if isinstance(p, dict)}
+    groups: dict[str, list[tuple[float, float]]] = {"bull": [], "range": [], "bear": []}
+    lookback = 60
+    for t in range(lookback + 1, len(labels)):
+        before, after = lookup.get(labels[t-1]), lookup.get(labels[t])
+        if not before or before <= 0 or after is None or after <= 0:
+            continue
+        trend = eq[t-1] / eq[t-1-lookback] - 1.
+        regime = "bull" if trend > .05 else "bear" if trend < -.05 else "range"
+        groups[regime].append((after / before - 1., bench["daily_returns"][t]))
+    rows = []
+    for regime, pairs in groups.items():
+        avg = None if not pairs else float(np.mean([a-b for a, b in pairs]))
+        rows.append({"regime": regime, "days": len(pairs), "mean_daily_excess": avg})
+    return {"lookback": lookback, "threshold": .05, "rows": rows}
 
 
 def _build_param_perturbation_neighbors(
@@ -890,7 +920,10 @@ def _run_placebo_slice(
             "sharpe_histogram": [],
         }
     eligible_per_day = [
-        np.flatnonzero(np.asarray(mm.tradable[t], dtype=bool) & ~np.asarray(mm.limit_up_locked[t], dtype=bool))
+        np.flatnonzero(np.asarray(mm.tradable[t], dtype=bool) & (
+            ~np.asarray(mm.limit_up_locked[t], dtype=bool) if matcher_cfg.entry_fill == "close_t"
+            else (mm.open_buy_state[t] == 0 if mm.open_buy_state is not None else True)
+        ))
         for t in range(t_len)
     ]
     pl_returns: list[float] = []
@@ -995,7 +1028,7 @@ def _compute_temporal_oos(
                 is_end = cand_is_end
                 oos_start = cand_oos_start
 
-    if split_type == "insufficient" and t_len >= 120:
+    if split_type == "insufficient" and holdout_mode != "evaluate_holdout" and t_len >= 120:
         cand_is_end = int(t_len * 0.7)
         cand_oos_start = min(t_len, cand_is_end + purge)
         if cand_is_end >= 60 and (t_len - cand_oos_start) >= 30:
@@ -1115,6 +1148,25 @@ def _compute_temporal_oos(
     }
 
 
+def _cscv_candidate_returns(curve: list[dict] | None) -> tuple[tuple[str, ...], np.ndarray] | None:
+    """Do not align different dates by position or silently delete a failed valuation."""
+    if not curve or len(curve) < 10:
+        return None
+    dates: list[str] = []
+    vals: list[float] = []
+    for point in curve:
+        if not isinstance(point, dict):
+            return None
+        day = str(point.get("date") or "")[:10]
+        val = _finite(point.get("value"))
+        if not day or (dates and day <= dates[-1]) or val is None or val <= 0:
+            return None
+        dates.append(day)
+        vals.append(val)
+    arr = np.asarray(vals)
+    return tuple(dates), np.diff(arr) / arr[:-1]
+
+
 def _compute_param_robustness(
     *,
     strategy: Any,
@@ -1178,6 +1230,8 @@ def _compute_param_robustness(
     prepared_panel = None
     neighbor_rows: list[dict[str, Any]] = []
     daily_series_by_cand: list[np.ndarray] = []
+    candidate_calendars: set[tuple[str, ...]] = set()
+    n_attempted = 0
 
     try:
         if backend == "matrix_native":
@@ -1194,17 +1248,15 @@ def _compute_param_robustness(
                 run_kwargs["prepared"] = prepared
             elif prepared_panel is not None:
                 run_kwargs["prepared_panel"] = prepared_panel
+            n_attempted += 1
             res = real_service.run(bt_cfg, **run_kwargs)
             if not res.error:
                 st = _compact_stats(res.stats)
-                vals = [
-                    float(pt["value"])
-                    for pt in (res.equity_curve or [])
-                    if isinstance(pt, dict) and _finite(pt.get("value")) is not None and float(pt["value"]) > 0
-                ]
-                if len(vals) >= 10:
-                    arr = np.asarray(vals, dtype=np.float64)
-                    daily_series_by_cand.append(np.diff(arr) / arr[:-1])
+                aligned = _cscv_candidate_returns(res.equity_curve)
+                if aligned is not None:
+                    calendar, daily = aligned
+                    candidate_calendars.add(calendar)
+                    daily_series_by_cand.append(daily)
                 if idx > 0:
                     neighbor_rows.append({
                         "label": label,
@@ -1220,7 +1272,7 @@ def _compute_param_robustness(
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("参数扰动高原/CSCV 计算失败 (%s): %s", strategy.id, exc)
-        return {"status": "skipped", "reason": f"共享扰动计算降级: {exc}"}
+        return {"status": "skipped", "reason": f"共享扰动计算降级: {exc}", "n_attempted": n_attempted}
     finally:
         if prepared is not None:
             prepared.compute_cache.close()
@@ -1230,7 +1282,7 @@ def _compute_param_robustness(
     base_sr = baseline_sharpe
 
     plateau_survival: float | None = None
-    if n_sharpes and base_sr is not None:
+    if len(n_sharpes) == len(neighbors) and base_sr is not None:
         thr = base_sr * 0.65 if base_sr > 0.25 and bench_regime != "bear" else base_sr - 0.35
         plateau_survival = round(sum(1 for s in n_sharpes if s >= thr) / len(n_sharpes), 4)
 
@@ -1241,8 +1293,8 @@ def _compute_param_robustness(
     )
 
     # CSCV / PBO：按等长日收益切分为 S 个带 purge 的时间块，每块算年化夏普
-    cscv_result: dict[str, Any] = {"status": "insufficient", "pbo": None, "reason": "候选收益序列不足"}
-    if len(daily_series_by_cand) >= 3:
+    cscv_result: dict[str, Any] = {"status": "insufficient", "pbo": None, "reason": "所有候选必须具备同一组完整的交易日净值且研究长度充足"}
+    if len(daily_series_by_cand) == len(cfg_entries) and len(candidate_calendars) == 1:
         min_len = min(int(s.size) for s in daily_series_by_cand)
         if min_len >= 80:
             n_segs = 6 if min_len >= 240 else 4
@@ -1265,6 +1317,7 @@ def _compute_param_robustness(
     return {
         "status": "ok" if neighbor_rows else "skipped",
         "n_neighbors": len(neighbor_rows),
+        "n_attempted": n_attempted,
         "baseline_sharpe": base_sr,
         "median_neighbor_sharpe": med_n_sr,
         "sharpe_retention": sr_retention,
@@ -1337,7 +1390,7 @@ def _compute_verdict(
             (oos_ex is not None and oos_ex > 0)
             and ((oos_sr is not None and oos_sr > 0.15) or (oos_is_bear and (oos_ir or 0) >= 0.45 and (oos_sr or -9) > -0.25))
             and (ret_ratio is None or ret_ratio >= 0.35 or (oos_ir or 0) >= 0.60)
-            and (fold_beat is None or fold_beat >= 0.55)
+            and (fold_beat is not None and fold_beat >= 0.55)
         ):
             checks.append({"id": "temporal_oos", "label": "时序 OOS 留出验证", "status": "pass", "metric": f"超额 {oos_ex:+.1%} / SR {oos_sr:.2f}", "threshold": "OOS超额>0 且多折≥55%", "detail": f"样本外跑赢同期等权基准，Purged 滚动折胜出 {(fold_beat or 0):.0%}"})
         elif (oos_ex is not None and oos_ex <= -0.03) or ((is_sr or 0) > 0.5 and (oos_ret or 0) < 0 and (oos_ex or 0) <= 0):
@@ -1361,7 +1414,7 @@ def _compute_verdict(
                 checks.append({"id": "param_robustness", "label": "参数高原与 PBO", "status": "warn", "metric": f"PBO {pbo_val:.0%} / 高原 {(plat or 0):.0%}", "threshold": "PBO<25% 且高原≥65%", "detail": "参数对微调有一定敏感度，建议避免精调"})
         else:
             if plat is not None and plat >= 0.65:
-                checks.append({"id": "param_robustness", "label": "参数高原与 PBO", "status": "pass", "metric": f"高原 {plat:.0%}", "threshold": "邻域留存 ≥ 65%", "detail": "邻域参数扰动后夏普维持稳健"})
+                checks.append({"id": "param_robustness", "label": "参数高原与 PBO", "status": "warn", "metric": f"高原 {plat:.0%} / PBO —", "threshold": "PBO<25% 且高原≥65%", "detail": "邻域稳定，但 PBO 证据不足，不算通过"})
             elif plat is not None and plat < 0.40:
                 checks.append({"id": "param_robustness", "label": "参数高原与 PBO", "status": "fail", "metric": f"高原 {plat:.0%}", "threshold": "邻域留存 ≥ 65%", "detail": "参数微调后表现大幅塌方"})
             else:
@@ -1382,7 +1435,7 @@ def _compute_verdict(
         else:
             checks.append({"id": "random_windows", "label": "随机时间窗", "status": "fail", "metric": f"超额胜率 {(rw_beat or 0):.0%} / 正 {rw_pos:.0%}", "threshold": "熊市跑赢≥65% 且超额中位>0", "detail": "熊市中不仅亏损且多数窗口跑输等权基准"})
     else:
-        if rw_pos >= 0.60 and (rw_beat is None or rw_beat >= 0.55):
+        if rw_pos >= 0.60 and (rw_beat is not None and rw_beat >= 0.55):
             checks.append({"id": "random_windows", "label": "随机时间窗", "status": "pass", "metric": f"正 {rw_pos:.0%} / 跑赢 {(rw_beat or 0):.0%}", "threshold": "正≥60% 且跑赢大盘≥55%", "detail": f"共 {random_windows.get('n_trials', 0)} 个随机窗口兼顾绝对与超额稳定"})
         elif rw_pos >= 0.45 and (rw_beat is None or rw_beat >= 0.40):
             checks.append({"id": "random_windows", "label": "随机时间窗", "status": "warn", "metric": f"正 {rw_pos:.0%} / 跑赢 {(rw_beat or 0):.0%}", "threshold": "正≥60% 且跑赢大盘≥55%", "detail": "部分窗口跑输大盘或阶段性回撤"})
@@ -1404,7 +1457,7 @@ def _compute_verdict(
         else:
             checks.append({"id": "random_universes", "label": "随机股票子池", "status": "fail", "metric": f"跑赢 {(ru_beat or 0):.0%} / 正 {ru_pos:.0%}", "threshold": "熊市跑赢≥75% 且超额>0", "detail": "大多数随机子池跑输自身等权基准"})
     else:
-        if ru_pos >= 0.70 and (ru_beat is None or ru_beat >= 0.60) and (ru_cv is None or ru_cv <= 0.80):
+        if ru_pos >= 0.70 and (ru_beat is not None and ru_beat >= 0.60) and (ru_cv is None or ru_cv <= 0.80):
             checks.append({"id": "random_universes", "label": "随机股票子池", "status": "pass", "metric": f"正 {ru_pos:.0%} / 跑赢 {(ru_beat or 0):.0%}", "threshold": "正≥70% 且跑赢≥60% CV≤0.8", "detail": "信号在随机子池中普遍有效，不靠个别妖股"})
         elif ru_pos >= 0.50 and (ru_beat is None or ru_beat >= 0.45):
             checks.append({"id": "random_universes", "label": "随机股票子池", "status": "warn", "metric": f"正 {ru_pos:.0%} / 跑赢 {(ru_beat or 0):.0%}", "threshold": "正≥70% 且跑赢≥60% CV≤0.8", "detail": "子池间波动偏大，存在一定标的集中风险"})
@@ -1416,8 +1469,8 @@ def _compute_verdict(
     z_sr = random_placebo.get("z_score_sharpe")
     if p_sr is None:
         checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "skip", "metric": "—", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "未产生足够交易"})
-    elif p_sr <= 0.05 and (z_sr is None or z_sr >= 1.65):
-        checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "pass", "metric": f"p={p_sr:.3f} Z={z_sr:.2f}" if z_sr is not None else f"p={p_sr:.3f}", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "显著跑赢同频次随机盲选，选股规则具备真实 Alpha"})
+    elif p_sr <= 0.05 and z_sr is not None and z_sr >= 1.65:
+        checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "pass", "metric": f"p={p_sr:.3f} Z={z_sr:.2f}" if z_sr is not None else f"p={p_sr:.3f}", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "在此样本中显著优于同频次随机盲选；不等于证明未来有 Alpha"})
     elif p_sr <= 0.15:
         checks.append({"id": "placebo", "label": "随机盲选安慰剂", "status": "warn", "metric": f"p={p_sr:.3f} Z={z_sr:.2f}" if z_sr is not None else f"p={p_sr:.3f}", "threshold": "p ≤ 0.05 且 Z ≥ 1.65", "detail": "略优于随机盲选但未达严格显著水平"})
     else:
@@ -1426,6 +1479,8 @@ def _compute_verdict(
     # 7. 合成零 Alpha 随机行情反证
     if synthetic.get("status") != "ok":
         checks.append({"id": "synthetic", "label": "合成随机行情反证", "status": "skip", "metric": "已跳过", "threshold": "无持续虚高盈利", "detail": synthetic.get("reason") or "策略依赖财务或分钟数据"})
+    elif synthetic.get("mean_trades") == 0:
+        checks.append({"id": "synthetic", "label": "合成随机行情反证", "status": "skip", "metric": "0 笔成交", "threshold": "反证必须实际触发交易", "detail": "全部未成交，不能据此排除泄漏"})
     elif synthetic.get("leak_suspect"):
         checks.append({"id": "synthetic", "label": "合成随机行情反证", "status": "fail", "metric": f"正 {synthetic.get('positive_ratio', 0):.0%} / SR {synthetic.get('mean_sharpe', 0):.2f}", "threshold": "零Alpha不应持续盈利", "detail": "在严格因果零漂移随机行情中持续虚高盈利，怀疑存在代码或前视偏差"})
     else:
@@ -1439,10 +1494,12 @@ def _compute_verdict(
     short_sample = bars < 350
     if dsr_p is None:
         checks.append({"id": "dsr", "label": "DSR 多重检验", "status": "skip", "metric": "—", "threshold": "DSR ≥ 0.85", "detail": "样本观测不足"})
+    elif n_trials < 2:
+        checks.append({"id": "dsr", "label": "DSR 多重检验", "status": "skip", "metric": "仅 1 次", "threshold": "覆盖候选试验", "detail": "只记录了一项试验，未估计挑选参数/策略的风险"})
     elif short_sample:
         ir_str = f" / IR-DSR {ir_dsr:.2f}" if ir_dsr is not None else ""
         if dsr_p >= 0.85 and (ir_dsr is None or ir_dsr >= 0.80):
-            checks.append({"id": "dsr", "label": "DSR 多重检验", "status": "pass", "metric": f"DSR {dsr_p:.2f} (N={n_trials})", "threshold": "DSR≥0.85 且跨周期", "detail": f"短样本下绝对与超额显著性均达标{ir_str}"})
+            checks.append({"id": "dsr", "label": "DSR 多重检验", "status": "warn", "metric": f"DSR {dsr_p:.2f} (N={n_trials})", "threshold": "DSR≥0.85 且跨周期", "detail": f"短样本显著性较高，但 {bars} 日不能支持跨周期稳健性{ir_str}"})
         elif dsr_p >= 0.50 or (ir_dsr is not None and ir_dsr >= 0.70):
             checks.append({"id": "dsr", "label": "DSR 多重检验", "status": "warn", "metric": f"DSR {dsr_p:.2f} (N={n_trials})", "threshold": "DSR≥0.85 (短样本效力低)", "detail": f"仅 {bars} 日统计效力有限{ir_str}，建议拉长至跨牛熊区间"})
         else:
@@ -1478,19 +1535,31 @@ def _compute_verdict(
         total_score = max(0, total_score - 8)
 
     fails = sum(1 for c in checks if c["status"] == "fail")
-    if fails >= 2 or total_score < 55:
+    coverage = {"completed": len(active_scores), "total": len(checks)}
+    if len(active_scores) < len(checks) and fails < 2:
+        status = "insufficient"
+        missing = "、".join(c["label"] for c in checks if c["status"] == "skip")
+        summary = f"证据不足：仅完成 {len(active_scores)}/{len(checks)} 项，缺失：{missing}。不得据此认定策略稳健。"
+    elif fails >= 2 or total_score < 55:
         status = "high_risk"
         summary = "高危过拟合：多项严格反证未通过，不建议直接实盘或放大仓位。"
-    elif fails == 1 or total_score < 80:
+    elif fails == 1 or total_score < 80 or any(c["status"] == "warn" for c in checks):
         status = "watch"
         summary = "需警惕：部分维度存在敏感性、样本较短或衰减迹象，建议先在模拟盘前瞻观察。"
     else:
         status = "passed"
         summary = "通过严格 8 维验证：策略在超额收益、时序 OOS、参数高原、安慰剂与随机反证下均表现稳健。"
 
+    pit = basis_audit.get("pit_universe")
+    # Counts of imported intervals/delisted symbols do not certify population coverage.
+    if status == "passed" and isinstance(pit, dict) and pit.get("universe_coverage_verified") is not True:
+        status = "insufficient"
+        summary = "八项诊断均达标，但历史可投资股票池、ST 和退市覆盖未独立核实；不能认定全市场稳健。"
+
     return {
-        "score": total_score,
+        "score": None if status == "insufficient" else total_score,
         "base_score": base_score,
+        "evidence_coverage": coverage,
         "status": status,
         "summary": summary,
         "checks": checks,
@@ -1662,8 +1731,10 @@ def run_overfit_validation(
         "years_approx": bench["years_approx"],
         "is_short_sample": bench["is_short_sample"],
         "sample_warning": bench["sample_warning"],
+        "benchmark_note": "样本池理论等权：前收盘配权，停牌按末价保留，复牌计入跳空；无指数交易费，不是可成交指数，也未估计缺失的退市清偿。",
     }
 
+    market_context["prior_regimes"] = _prior_regime_attribution(res_open.equity_curve, bench)
     sim = LegacySimulator()
     curve_opts = SimulationOptions(
         include_monte_carlo=False,
@@ -1838,7 +1909,11 @@ def run_overfit_validation(
     )
 
     # 6. 参数邻域扰动高原 & CSCV/PBO
-    if cfg.enable_param_perturbation and cfg.max_param_neighbors > 0:
+    if mode_applied == "evaluate_holdout":
+        # Keep final data sealed from parameter search. Reuse a separately-run
+        # research report for sensitivity instead of grading new candidates after unsealing.
+        param_robustness = {"status": "skipped", "reason": "正式盲测不在封存样本上重跑候选参数；请使用拆封前的参数稳健性报告。"}
+    elif cfg.enable_param_perturbation and cfg.max_param_neighbors > 0:
         _emit("参数邻域扰动高原与 CSCV/PBO...", 74.0, "param_robustness")
         param_robustness = _compute_param_robustness(
             strategy=strategy,
@@ -1999,7 +2074,7 @@ def run_overfit_validation(
         strategy_id=cfg.strategy_id,
         source="overfit_lab",
         config={**eff_cfg_dict, "overrides": overrides},
-        n_trials_added=1,
+        n_trials_added=max(1, int(param_robustness.get("n_attempted") or 1)),
         sharpe=open_st["sharpe"],
         total_return=open_st["total_return"],
         max_drawdown=open_st["max_drawdown"],
@@ -2020,14 +2095,16 @@ def run_overfit_validation(
     )
 
     if mode_applied == "evaluate_holdout" and cutoff_d is not None:
+        # Log access even for an inadequate sample, but do not certify it as a valid blind test.
+        valid_holdout = temporal_oos.get("split_type") == "holdout_vault"
         holdout_vault.record_holdout_evaluation(
             data_dir,
             strategy_id=cfg.strategy_id,
             source="overfit_lab",
-            note=f"IS {effective_start.isoformat()}~{cutoff_d.isoformat()} vs OOS >{cutoff_d.isoformat()}",
+            note=(f"IS 至 {cutoff_d.isoformat()} / 锁定留出已访问" if valid_holdout else "锁定期验收尝试：样本不足，未形成有效盲测"),
             reference_date=today_ref,
         )
-        holdout_info["evaluated"] = True
+        holdout_info["evaluated"] = valid_holdout
 
     verdict = _compute_verdict(
         baselines=baselines,
@@ -2045,6 +2122,7 @@ def run_overfit_validation(
 
     report = _sanitize_json({
         "run_id": run_id,
+        "evidence_protocol": _EVIDENCE_PROTOCOL,
         "ts": int(time.time() * 1000),
         "strategy_id": cfg.strategy_id,
         "strategy_name": str(strategy.meta.get("name") or cfg.strategy_id),

@@ -19,6 +19,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "top_n", "label": "持仓数量", "type": "int", "default": 20, "min": 1, "max": 100, "step": 1},
         {"id": "keep_n", "label": "保留名次阈值", "type": "int", "default": 40, "min": 1, "max": 100, "step": 1},
         {"id": "rebalance_mode", "label": "调仓周期", "type": "select", "options": ["monthly", "weekly", "daily", "every_n"], "default": "monthly"},
@@ -28,7 +29,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "牛市进攻",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 328.49,
         "annual_return_pct": 28.89,
@@ -50,7 +51,11 @@ TAKE_PROFIT = 0.25
 
 class VQPriceTurnDivergenceStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"close", "volume", "turnover_rate"})
+        return frozenset({"close", "raw_close", "volume", "turnover_rate"})
+
+    def coverage_fields(self, params: dict) -> tuple[str, ...]:
+        """Non-optional economic observations for explaining an empty run."""
+        return ("turnover_rate",)
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -69,6 +74,7 @@ class VQPriceTurnDivergenceStrategy:
             top_n=int(params.get("top_n", 20)),
             keep_n=int(params.get("keep_n", 40)),
             rebalance_mode=str(params.get("rebalance_mode", "monthly")),
+            rebalance_only_entry=bool(params.get("rebalance_only_entry", True)),
             entry_signal_id="signal_vq36_entry",
             exit_signal_id="signal_vq36_exit",
         )

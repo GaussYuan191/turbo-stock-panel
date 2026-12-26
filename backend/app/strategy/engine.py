@@ -2030,36 +2030,36 @@ class StrategyEngine:
     def _basic_filter_expr(df: pl.DataFrame, bf: dict) -> pl.Expr | None:
         """构建基础过滤表达式。回测可复用为买入候选 mask，不删除行情行。"""
         exprs: list[pl.Expr] = []
-        if bf.get("price_min") is not None:
-            exprs.append(pl.col("close") >= bf["price_min"])
-        if bf.get("price_max") is not None:
-            exprs.append(pl.col("close") <= bf["price_max"])
-        if bf.get("market_cap_min") is not None and "total_shares" in df.columns:
-            exprs.append(
-                pl.col("close") * pl.col("total_shares") >= bf["market_cap_min"]
-            )
-        if bf.get("market_cap_max") is not None and "total_shares" in df.columns:
-            exprs.append(
-                pl.col("close") * pl.col("total_shares") <= bf["market_cap_max"]
-            )
-        # 流通市值
-        if bf.get("float_cap_min") is not None and "float_shares" in df.columns:
-            exprs.append(
-                pl.col("close") * pl.col("float_shares") >= bf["float_cap_min"]
-            )
-        if bf.get("float_cap_max") is not None and "float_shares" in df.columns:
-            exprs.append(
-                pl.col("close") * pl.col("float_shares") <= bf["float_cap_max"]
-            )
-        if bf.get("amount_min") is not None:
-            exprs.append(pl.col("amount") >= bf["amount_min"])
-        if bf.get("amount_max") is not None:
-            exprs.append(pl.col("amount") <= bf["amount_max"])
-        # 换手率
-        if bf.get("turnover_min") is not None and "turnover_rate" in df.columns:
-            exprs.append(pl.col("turnover_rate") >= bf["turnover_min"])
-        if bf.get("turnover_max") is not None and "turnover_rate" in df.columns:
-            exprs.append(pl.col("turnover_rate") <= bf["turnover_max"])
+        # Absolute thresholds and capitalisation use contemporary, unadjusted prices.
+        quote = pl.col("raw_close" if "raw_close" in df.columns else "close")
+        for prefix, source in (("price", None), ("market_cap", "total_shares"), ("float_cap", "float_shares"),
+                               ("amount", "amount"), ("turnover", "turnover_rate")):
+            lo, hi = bf.get(prefix + "_min"), bf.get(prefix + "_max")
+            if lo is None and hi is None:
+                continue
+            if source is not None and source not in df.columns:
+                exprs.append(pl.lit(False))  # No evidence for an explicitly active numeric bound.
+                continue
+            value = quote if source is None else pl.col(source)
+            if prefix in {"market_cap", "float_cap"}:
+                value = quote * value
+            check = value.is_finite().fill_null(False)
+            if lo is not None:
+                check = check & (value >= float(lo))
+            if hi is not None:
+                check = check & (value <= float(hi))
+            exprs.append(check)
+        from app.strategy.listing_filter import listing_age_days, listing_date_expr
+
+        min_listing_age = listing_age_days(bf)
+        if min_listing_age:
+            date_col = "date" if "date" in df.columns else "datetime"
+            if "listing_date" in df.columns and date_col in df.columns:
+                listed = listing_date_expr(df.schema["listing_date"])
+                as_of = pl.col(date_col).cast(pl.Date, strict=False)
+                exprs.append(((as_of - listed).dt.total_days() >= min_listing_age).fill_null(False))
+            else:
+                logger.warning("exclude_new_days 未执行：缺少上市日期或信号日期，结果不构成过滤通过证据")
         if bf.get("exclude_st"):
             if "_pit_is_st" in df.columns:
                 exprs.append(~pl.col("_pit_is_st").fill_null(False))
@@ -2108,7 +2108,7 @@ class StrategyEngine:
     # close 不在列 — 分钟策略输出的 close 是最后一根分钟K收盘价, 优先于日线快照。
     MINUTE_JOIN_COLUMNS: tuple[str, ...] = (
         "name", "total_shares", "float_shares", "amount",
-        "turnover_rate", "change_pct", "pre_close",
+        "turnover_rate", "change_pct", "pre_close", "listing_date",
     )
 
     def _user_data_dir(self) -> Path | None:

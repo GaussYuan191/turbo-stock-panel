@@ -525,3 +525,39 @@ it('策略列表同步显示市场风格标签，支持按风格筛选并按收�
   expect(pickerButtons[0].getAttribute('title')).toContain('稳健策略 #1')
   expect(pickerButtons[0].getAttribute('title')).toContain('+140.04%')
 })
+
+it('新回测用次开；切换策略或新任务失败时绝不显示旧收益、run_id 或导出', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: libraryStrategies, load_errors: [], legacy_migration: undefined })
+  vi.mocked(api.strategyGet).mockImplementation(async id => ({
+    ...libraryStrategies.find(s => s.id === id), params: [], params_defaults: {}, basic_filter: {}, scoring: {},
+    entry_signals: [], exit_signals: [], asset_types: ['stock'], timeframes: ['1d'],
+  } as StrategyDetail))
+  await renderPage()
+  const select = async (name: string) => {
+    const button = [...host.querySelectorAll('button')].find(b => b.textContent?.includes(name))!
+    await act(async () => button.click())
+    await act(async () => { await new Promise(r => setTimeout(r, 75)) })
+  }
+  await select('观察组策略')
+  await act(async () => runButton()!.click())
+  expect(startBacktest).toHaveBeenLastCalledWith(expect.objectContaining({ entry_fill: 'open_t+1', exit_fill: 'open_t+1' }))
+  const task = {
+    id: 42, isPending: false, reconnecting: false, progress: null, error: null,
+    result: { config: { strategy_id: 'grouped', start: '2025-01-01', end: '2025-02-01' }, run_id: 'first-only-evidence',
+      strategy_info: { id: 'grouped', name: '观察组策略', description: '', entry_signals: [], exit_signals: [], stop_loss: null, take_profit: null, trailing_stop: null, trailing_take_profit_activate: null, trailing_take_profit_drawdown: null, score_min: null, score_max: null, max_hold_days: null, source: 'builtin' }, stats: { total_return: .2717 },
+      trades: [], per_symbol_stats: [], equity_curve: [], drawdown_curve: [], elapsed_ms: 1, error: null } as StrategyBacktestResult,
+  }
+  vi.mocked(useBacktestTask).mockReturnValue(task)
+  await renderPage()
+  expect(host.textContent).toContain('27.17%')
+  await select('未分组策略')
+  expect(host.textContent).not.toContain('27.17%')
+  await act(async () => runButton()!.click())
+  vi.mocked(useBacktestTask).mockReturnValue({ ...task, id: 43, result: null, error: '缺少财务数据' })
+  await renderPage()
+  expect(host.textContent).toContain('缺少财务数据')
+  expect(host.textContent).not.toContain('27.17%')
+  expect(host.textContent).not.toContain('first-only-evidence')
+})

@@ -21,7 +21,7 @@ from app.backtest.matrix import (
 META = {
     "id": "breakout_new_high_60d",
     "name": "放量创60日新高",
-    "description": "收盘突破前60日最高价, 量比配合, 趋势强度确认",
+    "description": "收盘突破此前60日最高收盘价, 量比配合, 趋势强度确认",
     "tags": ["突破", "新高"],
     "asset_types": ["stock", "etf"],
     "timeframes": ["1d"],
@@ -56,7 +56,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "牛市进攻",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 230.48,
         "annual_return_pct": 23.18,

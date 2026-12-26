@@ -20,6 +20,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "min_amount_20d_yi", "label": "20日均成交额下限(亿)", "type": "float", "default": 0.1, "min": 0.0, "max": 5.0, "step": 0.05},
         {"id": "top_n", "label": "持仓数量", "type": "int", "default": 6, "min": 1, "max": 50, "step": 1},
         {"id": "keep_n", "label": "保留名次阈值", "type": "int", "default": 12, "min": 1, "max": 100, "step": 1},
@@ -30,7 +31,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "稳健策略",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 146.21,
         "annual_return_pct": 17.01,
@@ -54,6 +55,10 @@ class VQLowTurnover20dStrategy:
     def required_fields(self) -> frozenset[str]:
         return frozenset({"close", "volume", "amount", "turnover_rate"})
 
+    def coverage_fields(self, params: dict) -> tuple[str, ...]:
+        """Non-optional economic observations for explaining an empty run."""
+        return ("turnover_rate",)
+
     def required_warmup_bars(self, params: dict) -> int:
         del params
         return 25
@@ -73,6 +78,7 @@ class VQLowTurnover20dStrategy:
             top_n=int(params.get("top_n", 6)),
             keep_n=int(params.get("keep_n", 12)),
             rebalance_mode=str(params.get("rebalance_mode", "monthly")),
+            rebalance_only_entry=bool(params.get("rebalance_only_entry", True)),
             entry_signal_id="signal_vq10_entry",
             exit_signal_id="signal_vq10_exit",
         )

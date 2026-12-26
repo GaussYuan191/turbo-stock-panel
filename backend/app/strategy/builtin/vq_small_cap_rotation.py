@@ -23,6 +23,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "cap_type", "label": "市值口径", "type": "select", "options": ["total", "float"], "default": "total"},
         {"id": "min_price", "label": "最低股价(元)", "type": "float", "default": 0.0, "min": 0.0, "max": 20.0, "step": 0.5},
         {"id": "min_amount_20d_yi", "label": "20日均成交额下限(亿)", "type": "float", "default": 0.0, "min": 0.0, "max": 5.0, "step": 0.05},
@@ -36,7 +37,7 @@ META = {
     "descending": True,
     "limit": 100,
     "regime_label": "牛市进攻",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 777.89,
         "annual_return_pct": 46.06,
@@ -59,6 +60,10 @@ TAKE_PROFIT = 0.25
 class VQSmallCapRotationStrategy:
     def required_fields(self) -> frozenset[str]:
         return frozenset({"close", "volume", "amount", "raw_close", "total_shares", "float_shares"})
+
+    def coverage_fields(self, params: dict) -> tuple[str, ...]:
+        """Non-optional economic observations for explaining an empty run."""
+        return ("float_shares",) if params.get("cap_type") == "float" else ("total_shares",)
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -86,6 +91,7 @@ class VQSmallCapRotationStrategy:
             keep_n=int(params.get("keep_n", 10)),
             rebalance_mode=str(params.get("rebalance_mode", "monthly")),
             rebalance_interval=int(params.get("rebalance_interval", 5)),
+            rebalance_only_entry=bool(params.get("rebalance_only_entry", True)),
             entry_signal_id="signal_vq_small_cap_entry",
             exit_signal_id="signal_vq_small_cap_exit",
         )
