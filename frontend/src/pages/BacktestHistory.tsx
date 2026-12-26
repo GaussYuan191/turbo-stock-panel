@@ -599,6 +599,7 @@ export function BacktestHistory() {
                   { label: '近3月', s: monthsAgoIso(3), e: todayIso() },
                   { label: '近6月', s: monthsAgoIso(6), e: todayIso() },
                   { label: '近1年', s: monthsAgoIso(12), e: todayIso() },
+                  { label: '近3年', s: monthsAgoIso(36), e: todayIso() },
                   { label: '今年以来', s: yearStartIso(), e: todayIso() },
                 ].map(p => {
                   const active = p.label === '当天' ? start === end : (start === p.s && end === p.e)
