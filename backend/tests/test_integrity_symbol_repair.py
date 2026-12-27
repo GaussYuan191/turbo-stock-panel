@@ -126,6 +126,12 @@ def _offline_env(tmp_path, monkeypatch):
 
 
 def test_targeted_repair_passes_defect_symbols_and_selfheals(tmp_path, monkeypatch):
+    from app.services import preferences
+
+    # Focus this scenario on stock repair; index and ETF feeds are external.
+    monkeypatch.setattr(preferences, "get_pipeline_pull_index", lambda: False)
+    monkeypatch.setattr(preferences, "get_pipeline_pull_etf", lambda: False)
+
     day = _recent_trading_day_before(TODAY)
     _write_mixed_partition(tmp_path, "kline_daily", day, [
         ("600001.SH", None, 100.0),

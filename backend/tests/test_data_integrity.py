@@ -603,7 +603,7 @@ def test_pipeline_self_heals_snapshot_day(tmp_path, monkeypatch):
     降级为从坏日起的范围拉取, 并把坏 enriched 分区删后重算。"""
     from app.config import settings as app_settings
     from app.jobs import daily_pipeline
-    from app.services import instrument_sync, kline_sync
+    from app.services import instrument_sync, kline_sync, preferences
     from app.tickflow.repository import DataStore, KlineRepository
 
     today = datetime.now(CN_TZ).date()
@@ -614,6 +614,9 @@ def test_pipeline_self_heals_snapshot_day(tmp_path, monkeypatch):
     _write_full_partition(tmp_path, "kline_daily_enriched", yesterday, _ts_ms(yesterday, time(11, 58)))
     _write_full_partition(tmp_path, "kline_daily_enriched", today, _ts_ms(today, time(10, 0)))
 
+    # 只验证股票的盘中快照补写，不依赖进程内指数/ETF源或外部行情。
+    monkeypatch.setattr(preferences, "get_pipeline_pull_index", lambda: False)
+    monkeypatch.setattr(preferences, "get_pipeline_pull_etf", lambda: False)
     # 网络函数离线化: 维表同步 + 日K batch 拉取(记录参数)
     monkeypatch.setattr(instrument_sync, "sync_instruments", lambda data_dir: 0)
     batch_calls: list[dict] = []

@@ -118,6 +118,30 @@ def test_inspect_and_apply_roundtrip(
     assert by_key["custom_factors"]["imported"] == 1
 
 
+def test_new_import_tracks_paper_account_in_import_workspace(
+    client: TestClient, tmp_path_factory, monkeypatch
+) -> None:
+    from app.config import settings
+    from app.strategy.paper_strategy_sync import tracked_strategy_ids
+
+    blob = client.get("/api/strategies/custom_standalone/bundle").content
+    fresh = tmp_path_factory.mktemp("import-workspace")
+    monkeypatch.setattr(settings, "data_dir", fresh)
+    client.app.state.strategy_engine = StrategyEngine(
+        strategy_dirs=[fresh / "strategies" / "custom"]
+    )
+    assert not tracked_strategy_ids(fresh)
+
+    response = client.post(
+        "/api/strategies/bundle/apply",
+        files={"file": ("strategy.zip", blob, "application/zip")},
+    )
+
+    assert response.status_code == 200
+    assert (fresh / "strategies/custom/custom_standalone.py").is_file()
+    assert tracked_strategy_ids(fresh) == {"custom_standalone"}
+
+
 def test_apply_rejects_out_of_scope(client: TestClient) -> None:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
