@@ -109,6 +109,12 @@ _hist_cache_lock = threading.Lock()
 _hist_cache: dict[str, Any] = {}
 _HIST_CACHE_TTL = 60.0
 
+
+def invalidate_cache() -> None:
+    """清空异动边缘快照缓存（enriched 或指数基准更新后调用）。"""
+    with _hist_cache_lock:
+        _hist_cache.clear()
+
 _STATUS_TRIGGERED = "triggered"
 _STATUS_EDGE = "edge"
 _STATUS_WATCH = "watch"

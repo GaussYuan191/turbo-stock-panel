@@ -345,7 +345,7 @@ def test_financial_scheduler_does_not_record_zero_row_sync(tmp_path, monkeypatch
 def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkeypatch):
     import polars as pl
 
-    from app.services import auto_bootstrap, index_sync, preferences
+    from app.services import abnormal_moves, auto_bootstrap, index_sync, preferences
 
     # 模拟股票已就绪 (65 天)，指数仅 2 天
     for i in range(65):
@@ -357,6 +357,7 @@ def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkey
     monkeypatch.setattr(auto_bootstrap, "_financial_source_usable", lambda _c: True)
     monkeypatch.setattr(preferences, "get_pipeline_pull_index", lambda: True)
     index_called = []
+    refresh_called = []
     monkeypatch.setattr(
         index_sync,
         "sync_and_persist_index_daily",
@@ -366,6 +367,8 @@ def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkey
     repo = _empty_repo(tmp_path)
     repo.get_instruments = lambda: pl.DataFrame({"symbol": ["000001.SZ"]})
     repo.refresh_index_views = lambda: None
+    repo.refresh_cache = lambda: refresh_called.append(True)
+    abnormal_moves._hist_cache["data"] = {"_ts": 9e12, "rows": {}, "cache_date": None}
     fs = MagicMock()
     fs.ensure_missing_tables.return_value = {"started": True, "tables": ["metrics"]}
     state = SimpleNamespace(repo=repo, capabilities=SimpleNamespace(), financial_scheduler=fs)
@@ -375,6 +378,8 @@ def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkey
     assert actions["index"] is True
     assert actions["financials"] is True
     assert index_called == [True]
+    assert refresh_called == [True]
+    assert abnormal_moves._hist_cache == {}
     fs.ensure_missing_tables.assert_called_once()
 
 

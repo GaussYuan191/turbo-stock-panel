@@ -226,6 +226,14 @@ The project has repository caches, enriched history caches, realtime aggregation
 - When existing behavior must change, the PR must list the migration approach, degradation behavior, and scope of impact.
 - Path, encoding, recycle-bin, and permission behavior differ across Windows, macOS, Linux, and Docker. For anything involving the filesystem, review the cross-platform failure paths at minimum.
 
+### 8.1 Web (Source) vs. Packaged Desktop (`sys.frozen` / EXE) Parity
+
+- **Packaged assets and dynamic modules**: Every non-`.py` runtime asset (`.json`, `.yaml`, `.md`, etc.) under `backend/app/` must be explicitly listed in `packaging/tsp.spec` `datas`; every `importlib` / `pkgutil`-discovered module must be declared in both `datas` and `hiddenimports`. Never assume repo-root files (e.g., `VERSION`, or `frontend/package.json` via `Path(__file__).parents[...]`) exist under `sys.frozen` (`_MEIPASS`) — always use `app.__version__` or `settings.*` frozen-aware path helpers.
+- **No silent persistence of broken or empty state**: Distinguish "user explicitly deleted" from "built-in catalog missing or failed to load" (do not mark missing built-ins as permanently seeded). Sync and bootstrap jobs must not record `last_sync` on `0`-row or schema-incomplete fallback results; degraded data sources must enrich required columns (e.g., `listing_date`, `float_shares`) or trigger self-healing on startup.
+- **Independent failure isolation across cold starts**: Because Web and desktop EXE run against separate `data/` directories and cold-start at different times, upstream public-source hiccups hit them asymmetrically. Isolate circuit breakers by upstream host (`push2` vs `datacenter-web`), and ensure downstream consumers handle degraded optional or all-null columns safely without turning partial upstream noise into silent zero-signal results.
+- **Complete cache invalidation and signatures**: Any background backfill (`auto_bootstrap`, `instrument_sync`, `index_sync`, `financial_sync`) must refresh all dependent in-memory caches (`repo.refresh_cache()`, `abnormal_moves.invalidate_cache()`, `strategy_cache.clear_cache()`, `ScreenerService.clear_history_cache()`), and cache signatures (`daily_data_signature`) must cover every input dataset affecting strategy/backtest output.
+- **Mandatory parity verification**: Changes touching runtime assets, `packaging/tsp.spec`, or cold-start data flows must pass `pytest tests/test_packaging_spec.py` (AST guard enforcing 100% coverage of `backend/app/` non-`.py` assets) and `tests/test_fresh_env_fallbacks.py`. Before shipping a desktop build, verify `0` missing non-`.py` assets in `_internal/app/`, byte-identical `frontend/dist` vs `_internal/static`, and endpoint parity on a clean or preserved `data/` directory.
+
 ## 9. Verification Matrix
 
 Execute the minimum sufficient verification based on the scope of the change. The following are minimum requirements, not upper limits.
@@ -242,6 +250,7 @@ Execute the minimum sufficient verification based on the scope of the change. Th
 | Frontend components or pages | `pnpm build`, plus manual checks of loading, empty, error, switching, and realtime refresh states |
 | Frontend and backend contract changes together | Targeted backend tests + frontend build + corresponding page integration check |
 | Files, Docker, or cross-platform logic | Normal path, permission/capability-missing, and target-unavailable failure paths |
+| Packaged desktop, runtime assets, or cold-start bootstrap | `pytest tests/test_packaging_spec.py tests/test_fresh_env_fallbacks.py`; when building EXE, verify `_internal/app/` asset parity and clean-env startup |
 
 Common commands:
 
@@ -360,6 +369,7 @@ A PR must not be merged if any of the following applies:
 - Tests do not reproduce the problem, cover only happy paths, or the necessary tests/frontend build fail.
 - The PR contains secrets, user data, local data directories, machine absolute paths, or a large amount of unrelated changes.
 - `P0`, `P1`, or `P2` issues raised in review have not been addressed or verified.
+- Adds a runtime non-`.py` asset, dynamic module, or `Path(__file__)` / repo-root file read under `backend/app/` without declaring it in `packaging/tsp.spec` and passing `tests/test_packaging_spec.py`, or introduces silent Web vs. packaged desktop (`sys.frozen`) data divergence.
 
 ## 13. Additional Rules for AI Coding Agents
 
@@ -663,6 +673,14 @@ The measure of following this guide is not how much documentation is written, bu
 - 必须改变既有行为时，在 PR 中列出迁移方式、降级行为和影响范围。
 - Windows、macOS、Linux 和 Docker 的路径、编码、回收站及权限行为不同；涉及文件系统时至少审查跨平台失败路径。
 
+### 8.1 Web（源码态）与打包桌面版（`sys.frozen` / EXE）一致性约束
+
+- **随包资源与动态模块**：`backend/app/` 下所有非 `.py` 运行时资源（`.json`、`.yaml`、`.md` 等）必须显式声明在 `packaging/tsp.spec` 的 `datas` 中；所有通过 `importlib` / `pkgutil` 动态发现的模块必须在 `datas` 与 `hiddenimports` 中双声明。冻结态（`sys.frozen` / `_MEIPASS`）下严禁假设仓库根目录文件（如 `VERSION`、经 `Path(__file__).parents[...]` 拼出的 `frontend/package.json`）存在，版本号与路径必须统一走 `app.__version__` 或 `settings.*` 等冻结感知工具。
+- **禁止静默固化空态或残缺态**：必须区分“用户主动删除”与“内置清单缺失/读取失败”（缺失时不得将未加载的内置项标记为已种入）。同步与自动补数任务不得在 `0` 行或核心列缺失的降级结果上记录 `last_sync`；降级数据源必须补齐关键字段（如 `listing_date`、`float_shares`）或在启动期触发自愈。
+- **冷启动故障隔离**：Web 端与打包 EXE 使用各自独立的 `data/` 目录且冷启动时机不同，公网数据源抖动对两端的影响天然不对称。必须按上游域名隔离熔断器（如 `push2` 与 `datacenter-web`），并确保下游消费方安全处理降级/可选/全空列，不把局部抖动放大为静默 `0` 信号。
+- **缓存失效与签名完整覆盖**：任何后台补数（`auto_bootstrap`、`instrument_sync`、`index_sync`、`financial_sync`）必须同步刷新依赖的内存缓存（`repo.refresh_cache()`、`abnormal_moves.invalidate_cache()`、`strategy_cache.clear_cache()`、`ScreenerService.clear_history_cache()`），缓存签名（`daily_data_signature`）必须覆盖所有影响策略/回测结果的输入数据集。
+- **强制一致性验证**：涉及运行时资源、`packaging/tsp.spec` 或冷启动数据流的改动必须通过 `pytest tests/test_packaging_spec.py`（AST 守卫强制检查 `backend/app/` 非 `.py` 资源 100% 落盘）与 `tests/test_fresh_env_fallbacks.py`。发布桌面版前，必须核验 `_internal/app/` 缺失资源为 `0`、`frontend/dist` 与 `_internal/static` 字节一致，并在干净或保留数据的环境下完成核心端点一致性核对。
+
 ## 9. 验证矩阵
 
 根据改动范围执行最小但充分的验证。以下是最低要求，不是上限。
@@ -679,6 +697,7 @@ The measure of following this guide is not how much documentation is written, bu
 | 前端组件或页面 | `pnpm build`，并手工检查加载、空、错、切换和实时刷新状态 |
 | 前后端契约同时变化 | 后端定向测试 + 前端构建 + 对应页面联调 |
 | 文件、Docker 或跨平台逻辑 | 正常路径、权限/能力缺失和目标不可用的失败路径 |
+| 打包桌面版、运行时资源或新环境冷启动补数 | `pytest tests/test_packaging_spec.py tests/test_fresh_env_fallbacks.py`；打包 EXE 时核验 `_internal/app/` 资产 0 遗漏与干净环境启动 |
 
 常用命令：
 
@@ -797,6 +816,7 @@ PR 描述必须包含：
 - 测试没有复现问题、只覆盖正常路径，或必要测试/前端构建失败。
 - PR 包含密钥、用户数据、本地数据目录、机器绝对路径或大量无关改动。
 - 对评审提出的 `P0`、`P1`、`P2` 问题尚未处理或验证。
+- 在 `backend/app/` 下新增运行时非 `.py` 资源、动态加载模块或依赖 `Path(__file__)` / 仓库根目录文件读取，却未在 `packaging/tsp.spec` 声明并通过 `tests/test_packaging_spec.py`，或引入静默的 Web 与打包桌面版（`sys.frozen`）数据分歧。
 
 ## 13. AI 编码代理额外规则
 

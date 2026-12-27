@@ -129,6 +129,23 @@ def test_legacy_incremental_seed_and_url_migration(isolated_data_dir: Path) -> N
     assert migrated["description"]
 
 
+def test_empty_seeded_ids_self_heals_when_catalog_available(isolated_data_dir: Path) -> None:
+    user_dir = isolated_data_dir / "user_data"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    # 模拟旧版打包 EXE 缺少 external_systems_builtins.json 时写入的空记录
+    (user_dir / "external_systems.json").write_text(
+        json.dumps({"version": 1, "seeded": True, "seeded_builtin_ids": [], "items": []}),
+        encoding="utf-8",
+    )
+
+    items = svc.list_items()
+    ids = {x["id"] for x in items}
+    assert ids == {"builtin_eypai", "builtin_jiucaishuo", "builtin_coderli_invest"}
+
+    stored = json.loads((user_dir / "external_systems.json").read_text(encoding="utf-8"))
+    assert set(stored["seeded_builtin_ids"]) == ids
+
+
 def test_crud_reorder_and_validation_api(client: TestClient) -> None:
     res = client.get("/api/external-systems")
     assert res.status_code == 200

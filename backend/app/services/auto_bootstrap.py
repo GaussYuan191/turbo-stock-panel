@@ -113,6 +113,10 @@ def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> 
                 invalidate_data_cache("index_daily")
                 invalidate_data_cache("index_enriched")
                 if rows > 0:
+                    from app.services import abnormal_moves
+
+                    repo.refresh_cache()
+                    abnormal_moves.invalidate_cache()
                     actions["index"] = True
                     logger.info("auto_bootstrap: 补齐核心指数日K %d 行", rows)
             except Exception as exc:  # noqa: BLE001

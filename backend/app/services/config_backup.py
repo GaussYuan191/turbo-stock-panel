@@ -123,7 +123,11 @@ def _data_dir() -> Path:
 
 
 def _app_version() -> str:
-    """manifest 记录来源版本, 打包环境缺 VERSION 文件时留空即可。"""
+    """manifest 记录来源版本, 优先读取运行态 app.__version__ (兼容冻结包)。"""
+    from app import __version__
+
+    if __version__:
+        return str(__version__).strip()
     try:
         return (Path(__file__).resolve().parents[3] / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:

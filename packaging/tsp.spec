@@ -213,6 +213,8 @@ datas += [(RESEARCH_TEMPLATE, "app/strategy/research")]
 datas += [(str(ROOT / "backend" / "app" / "strategy" / "seeds"), "app/strategy/seeds")]
 # AI 指南由 Path(__file__) 读取，必须作为数据文件落盘。
 datas += [(str(ROOT / "backend" / "app" / "strategy" / "prompts"), "app/strategy/prompts")]
+# 外部系统内置站点清单由 Path(__file__).with_name(...) 读取，必须落盘到 app/services。
+datas += [(str(ROOT / "backend" / "app" / "services" / "external_systems_builtins.json"), "app/services")]
 
 # ── 排除桌面运行不需要的分析与开发依赖 ──────────────────
 excludes = [

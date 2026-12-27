@@ -286,12 +286,23 @@ def test_export_contains_all_categories_and_manifest(src_env):
     assert manifest["format"] == config_backup.BACKUP_FORMAT
     assert manifest["version"] == config_backup.BACKUP_VERSION
     assert manifest["include_secrets"] is False
+    assert manifest["app_version"]
     counts = {c["key"]: c["count"] for c in manifest["categories"]}
     assert counts["strategies"] == 3
     assert counts["watchlist"] == 2
     assert counts["paper"] == 3
     assert counts["ext_pages"] == 2
     assert "auth" not in counts and "secrets" not in counts
+
+
+def test_app_version_prefers_runtime_package_version(src_env, monkeypatch):
+    import app
+
+    monkeypatch.setattr(app, "__version__", "9.9.9-frozen")
+    assert config_backup._app_version() == "9.9.9-frozen"
+    data, _ = config_backup.build_backup(categories=["preferences"])
+    manifest = json.loads(_zip_entries(data)["manifest.json"])
+    assert manifest["app_version"] == "9.9.9-frozen"
 
 
 def test_export_sanitizes_secrets_by_default(src_env):

@@ -15,6 +15,20 @@
 | 3 | 基本面/财务策略（`vq_value_ep_bp`、`vq_small_cap_profitable`、`vq_positive_roe_low_pb`）在有财务文件时仍 `0 信号` | 东财 `RPT_F10_FINANCE_MAINFINADATA` 报 `9701 服务器繁忙` 后降级到 `_get_metrics_fallback_cpd`：① 曾提前 `return` 只拉 13 只；② 字段名误写 `eps` 而非 `eps_basic`；③ 缺少 `XSMLL`/`YSTZ`/`SJLTZ`/`net_margin`；④ `fundamentals.py::load_fundamental_snapshot` 缺任一指标列即 `return None`，连带丢弃全部 6 张财务/分红表 | `backend/app/plugins/public_cn/provider.py`、`backend/app/backtest/fundamentals.py` |
 | 4 | 核心指数日K缺失 + 财务四表 `0 行` 被误记为已同步 | ① `push2` 指数维表失败时 `sync_and_persist_index_daily` 直接返回 `0`；② 行情 `push2` 与财务 `datacenter-web` 共用 `_em_down_until` 600s 熔断器，单次抖动连杀 `balance_sheet`/`cash_flow`/`shares`/`dividends`；③ `FinancialScheduler._run_body` 写 `0` 行也记录 `last_sync` | `backend/app/services/index_sync.py`、`backend/app/plugins/public_cn/provider.py`、`backend/app/services/financial_sync.py` |
 | 5 | 即使数据后来自动补齐，历史回测仍命中旧的 `0/12` 缓存 | `daily_data_signature` 只看 `kline_daily_enriched` 最新分区 stat，不包含 `instruments/instruments.parquet` 与 `financials/*/part.parquet`（且 ETF 目录误写为 `etf_daily_enriched`）；`auto_bootstrap` 修复维表/财务后也未清理 `strategy_cache` | `backend/app/services/strategy_fingerprint.py`、`backend/app/services/auto_bootstrap.py`、`backend/app/services/financial_sync.py` |
+| 6 | Web 端外部系统有 3 个内置站点，打包 `TSP.exe` 为 `0` 个 | `packaging/tsp.spec` 遗漏 `backend/app/services/external_systems_builtins.json`（全量 106 个非 `.py` 资源中唯一缺失项），冻结版启动写入 `seeded_builtin_ids: []` | `packaging/tsp.spec`、`backend/tests/test_packaging_spec.py` |
+| 7 | 打包 `TSP.exe` 导出的配置备份 `manifest.json` 中 `app_version` 为空 | `config_backup._app_version()` 直接读取 `parents[3]/VERSION`，冻结版 `_MEIPASS` 不含仓库根 `VERSION` 文件 | `backend/app/services/config_backup.py` |
+| 8 | 新环境自动补齐核心指数后 `/api/abnormal/overview` 仍为 `0` 行（重启后才恢复） | `auto_bootstrap` 补齐 `kline_index_daily` 后仅调 `repo.refresh_index_views()`，未刷新内存 `enriched` 缓存（含 `deviate_3d/10d/30d`）也未清理 `abnormal_moves._hist_cache` | `backend/app/services/auto_bootstrap.py`、`backend/app/services/abnormal_moves.py`、`backend/app/api/data.py` |
+
+---
+
+## 为什么 Web 端和打包 `.exe` 会出现数据不一致（四类根因）
+
+1. **源码运行态 vs PyInstaller 冻结态（`sys.frozen` / `_MEIPASS`）的路径与资源差异**：源码模式直接从磁盘读取仓库文件，而打包版只包含 `packaging/tsp.spec` 显式声明进入 `_internal/` 的资源。典型案例：`external_systems_builtins.json` 未加入 `datas` 导致 EXE 外部系统为 `0` 个；`config_backup._app_version()` 读取仓库根 `VERSION` 导致 EXE 备份版本号为空。
+2. **独立 `data/` 目录与不同冷启动时机，放大公网数据源抖动的不对称性**：Web（`data-fresh/`）与 EXE（`backend/dist/TSP/data/`）各自拉取公网数据。只要一端恰好遇上东财 `push2` 断连或 `datacenter-web` 繁忙，就可能走新浪兜底（缺 `listing_date`）或触发共享熔断器，造成同一套代码在两端落地的数据不完整。
+3. **静默降级 + 持久化空状态，把瞬时故障固化为长期无数据**：如 `load_builtin_catalog()` 读不到 JSON 时静默返回 `[]` 并被持久化为 `seeded: true`；财务同步写入 `0` 行仍记录 `last_sync`；`load_fundamental_snapshot()` 缺单个可选列即丢弃整张快照。
+4. **缓存签名漏覆盖与后台补数未刷新内存视图，导致“重启才恢复”的状态漂移**：`daily_data_signature` 漏掉维表与财务表时，数据补齐后仍命中旧的 `0/12` 回测缓存；`auto_bootstrap` 补齐指数日K后未调用 `repo.refresh_cache()` 与 `abnormal_moves.invalidate_cache()`，导致内存 `deviate_3d/10d/30d` 长期为空。
+
+> 上述规范已同步写入仓库强制规则：[`AGENTS.md`](../AGENTS.md) 与 [`CONTRIBUTING.md`](../CONTRIBUTING.md) §8.1 / §9 / §12。
 
 ---
 
@@ -44,6 +58,11 @@
 5. **缓存签名覆盖所有影响选股/回测结果的输入**
    - `daily_data_signature(data_dir, "stock")` 必须包含 `kline_daily_enriched` 最新分区、`instruments/instruments.parquet` 以及全部 6 张 `financials/*/part.parquet` 的 stat 签名。
    - 维表或财务表写入后必须同时清理 `ScreenerService.clear_history_cache("stock")`、`strategy_cache.clear_cache(data_dir)` 并失效对应 `data_status` 缓存。
+   - `auto_bootstrap` 补齐指数日K后必须同步调用 `repo.refresh_cache()` 与 `abnormal_moves.invalidate_cache()`。
+
+6. **Web 与打包 `.exe` 资产/接口一致性约束**
+   - `backend/app/` 下所有非 `.py` 静态资源（JSON/YAML/MD 等）必须由 `packaging/tsp.spec` 的 `datas` 显式落盘到 `_internal/app/` 对应路径，由 `backend/tests/test_packaging_spec.py::test_spec_covers_all_backend_app_non_py_assets` 强制守卫。
+   - 冻结运行态禁止直接读取仓库根 `VERSION` 等源码树文件，版本号统一走 `app.__version__`（已兼容 `_MEIPASS/package.json`）。
 
 ---
 
@@ -57,4 +76,5 @@
 - [ ] 策略页 `/api/screener/prepare` 返回 `status: "ready"`，不卡在 `待重试`。
 - [ ] 历史回测默认 12 个日线策略（近 1 月 `2026-11-27 ~ 2026-12-27` 等典型区间）**不再全军覆没 `0/12`**；非财务策略与财务策略均可产生真实交易。
 - [ ] 确认 `daily_data_signature` 在 `instruments.parquet` 或 `financials/*/part.parquet` 更新后发生变化。
-- [ ] 回归测试全绿：`tests/test_public_cn_fallback.py`、`tests/test_fundamental_factors.py`、`tests/backtest/test_listing_filter.py`、`tests/test_page_data.py`、`tests/test_fresh_env_fallbacks.py`、`tests/test_index_sync_custom_daily.py`。
+- [ ] 回归测试全绿：`tests/test_public_cn_fallback.py`、`tests/test_fundamental_factors.py`、`tests/backtest/test_listing_filter.py`、`tests/test_page_data.py`、`tests/test_fresh_env_fallbacks.py`、`tests/test_index_sync_custom_daily.py`、`tests/test_packaging_spec.py`、`tests/test_external_systems.py`、`tests/test_config_backup.py`。
+- [ ] Web 与打包 `.exe` 对比：OpenAPI 路由完全一致，`backend/app/` 非 `.py` 资源 0 遗漏，`/api/external-systems` 均返回全部 3 个内置站点。

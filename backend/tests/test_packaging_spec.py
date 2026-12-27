@@ -9,6 +9,7 @@ app/extensions/loader.py 用 importlib.import_module + pkgutil.iter_modules 在
     保 pkgutil.iter_modules 可枚举(与 fuyao 插件同一处理方式)。
 """
 
+import ast
 import re
 from pathlib import Path
 from xml.etree import ElementTree
@@ -34,6 +35,87 @@ def test_spec_carries_strategy_prompts_as_files():
 def test_spec_carries_builtin_strategies_as_files():
     """内置策略按目录扫描加载, 未落盘则冻结包里 0 个内置策略。"""
     assert '(str(ROOT / "backend" / "app" / "strategy" / "builtin"), "app/strategy/builtin")' in SPEC_CODE
+
+
+def test_spec_carries_external_systems_builtins_json():
+    """外部系统内置站点清单按 Path(__file__).with_name 读取, 未落盘则桌面版为 0 站点。"""
+    assert (
+        '(str(ROOT / "backend" / "app" / "services" / "external_systems_builtins.json"), "app/services")'
+        in SPEC_CODE
+    )
+
+
+def _eval_spec_path(node: ast.AST, env: dict[str, Path]) -> Path | None:
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return Path(node.value)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str" and len(node.args) == 1:
+        return _eval_spec_path(node.args[0], env)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _eval_spec_path(node.left, env)
+        if left is not None and isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
+            return left / node.right.value
+    return None
+
+
+def _extract_app_data_mappings(spec_text: str, repo_root: Path) -> list[tuple[Path, str]]:
+    tree = ast.parse(spec_text, filename="packaging/tsp.spec")
+    env: dict[str, Path] = {"ROOT": repo_root}
+    mappings: list[tuple[Path, str]] = []
+    backend_app = (repo_root / "backend" / "app").resolve()
+
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            val = _eval_spec_path(node.value, env)
+            if val is not None:
+                env[node.targets[0].id] = val
+        elif (
+            isinstance(node, ast.AugAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "datas"
+            and isinstance(node.op, ast.Add)
+            and isinstance(node.value, ast.List)
+        ):
+            for elt in node.value.elts:
+                if isinstance(elt, ast.Tuple) and len(elt.elts) == 2:
+                    src = _eval_spec_path(elt.elts[0], env)
+                    dst_node = elt.elts[1]
+                    if src is not None and isinstance(dst_node, ast.Constant) and isinstance(dst_node.value, str):
+                        resolved = src.resolve()
+                        if resolved == backend_app or backend_app in resolved.parents:
+                            mappings.append((resolved, dst_node.value.replace("\\", "/").strip("/")))
+    return mappings
+
+
+def test_spec_covers_all_backend_app_non_py_assets():
+    """backend/app/ 下所有非 .py 静态资源必须由 tsp.spec 落盘到 _internal/app/ 对应路径。"""
+    backend_app = (REPO_ROOT / "backend" / "app").resolve()
+    mappings = _extract_app_data_mappings(SPEC_TEXT, REPO_ROOT)
+    assert mappings, "未能从 packaging/tsp.spec 解析出任何 backend/app datas 条目"
+
+    covered: set[Path] = set()
+    for src, dst in mappings:
+        if src.is_file():
+            expected_dst = f"app/{src.parent.relative_to(backend_app).as_posix()}".rstrip("/")
+            if src.parent == backend_app:
+                expected_dst = "app"
+            assert dst == expected_dst, f"{src.relative_to(REPO_ROOT)} 目标路径不匹配: {dst} != {expected_dst}"
+            covered.add(src)
+        elif src.is_dir():
+            expected_dst = f"app/{src.relative_to(backend_app).as_posix()}"
+            assert dst == expected_dst, f"{src.relative_to(REPO_ROOT)} 目标目录不匹配: {dst} != {expected_dst}"
+            for p in src.rglob("*"):
+                if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".py", ".pyc", ".pyo"):
+                    covered.add(p.resolve())
+
+    all_assets = {
+        p.resolve()
+        for p in backend_app.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".py", ".pyc", ".pyo")
+    }
+    missing = sorted(p.relative_to(backend_app).as_posix() for p in all_assets - covered)
+    assert not missing, f"packaging/tsp.spec 遗漏以下 backend/app 非 .py 资源: {missing}"
 
 
 def test_spec_declares_builtin_plugin_fuyao():
