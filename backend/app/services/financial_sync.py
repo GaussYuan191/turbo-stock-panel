@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -314,22 +316,66 @@ def get_financial_df(data_dir: Path, table: str) -> pl.DataFrame:
         return pl.DataFrame()
 
 
+def incomplete_financial_tables(
+    data_dir: Path,
+    tables: Iterable[str] | None = None,
+) -> list[str]:
+    """返回本地缺失、空文件或严重残缺的财务/分红表名。
+
+    dividends 天然只覆盖分红公司，仅检查缺失/空表；其余五张全市场表
+    在个股维表 >= 500 只时若唯一标的数 < 100，同样视为残缺需自动重拉。
+    """
+    universe_size = len(_get_symbols(data_dir))
+    check_tables = list(dict.fromkeys(tables)) if tables is not None else list(FINANCIAL_TABLES)
+    missing: list[str] = []
+    for table in check_tables:
+        if table not in FINANCIAL_TABLES:
+            continue
+        path = data_dir / "financials" / table / "part.parquet"
+        if not path.is_file():
+            missing.append(table)
+            continue
+        try:
+            if path.stat().st_size <= 0:
+                missing.append(table)
+                continue
+            df = pl.read_parquet(path, glob=False, columns=["symbol"])
+        except Exception:  # noqa: BLE001
+            missing.append(table)
+            continue
+        if df.is_empty():
+            missing.append(table)
+            continue
+        if (
+            table != "dividends"
+            and universe_size >= 500
+            and df["symbol"].n_unique() < 100
+        ):
+            missing.append(table)
+    return missing
+
+
 # ================================================================
 # 调度器
 # ================================================================
 
 class FinancialScheduler:
-    """独立调度器: 每周同步 metrics, 财务表支持手动同步。"""
+    """独立调度器: 每周同步 metrics, 财务表支持手动与缺失自动同步。"""
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._running = False
         self._data_dir: Path | None = None
         self._capset: CapabilitySet | None = None
+        self._app_state: Any = None
         self._lock = threading.Lock()
         self._last_sync: dict[str, str] = {}  # {table: iso_timestamp}
-        # 手动同步(run_now)是否正在进行。前端据此显示"同步中"并防重复点击。
+        self._retry_after: dict[str, float] = {}  # {table: monotonic_deadline}
+        # 手动/自动同步是否正在进行。前端据此显示"同步中"并防重复点击。
         self._is_syncing = False
+
+    def set_app_state(self, app_state: Any) -> None:
+        self._app_state = app_state
 
     def start(self, data_dir: Path, capset: CapabilitySet, *, auto_schedule: bool = False) -> None:
         """初始化调度器，并按需启动周期同步后台任务。
@@ -441,11 +487,24 @@ class FinancialScheduler:
         except asyncio.CancelledError:
             pass
 
-    def _run_body(self, table: str | None) -> dict[str, int]:
+    def _publish_updated(self) -> None:
+        try:
+            from app.api.data import invalidate_data_cache
+            from app.services.screener import ScreenerService
+
+            invalidate_data_cache("financials")
+            ScreenerService.clear_history_cache("stock")
+            qs = getattr(self._app_state, "quote_service", None) if self._app_state is not None else None
+            if qs:
+                qs.notify_data_updated("daily")
+        except Exception:  # noqa: BLE001 — 缓存刷新失败不影响已落盘数据
+            logger.debug("financial sync cache invalidation failed", exc_info=True)
+
+    def _run_body(self, table: str | None = None, *, tables: list[str] | None = None) -> dict[str, int]:
         """同步逻辑本体(不加锁,假设调用方已持有 _is_syncing)。
 
-        table=None 同步全部财务表;否则只同步指定表。
-        每张表完成立即更新 last_sync,让前端轮询 /status 能看到进度递增。
+        table=None 且 tables=None 同步全部财务表; 否则只同步指定表。
+        只有写入行数 > 0 才记录 last_sync 并刷新缓存，避免 0 行失败伪装为已同步。
         """
         if table:
             fn = {
@@ -459,17 +518,28 @@ class FinancialScheduler:
             if not fn:
                 return {}
             rows = fn(self._data_dir, self._capset)
-            self._record_sync(table)
+            if rows > 0:
+                self._record_sync(table)
+                self._publish_updated()
             return {table: rows}
-        # 全部同步
+        # 全部同步或指定子集同步
         symbols = _get_symbols(self._data_dir)
+        target_tables = list(tables) if tables is not None else list(FINANCIAL_TABLES)
         result: dict[str, int] = {}
-        for t in FINANCIAL_TABLES:
-            result[t] = _sync_history_table_for_symbols(
+        updated = False
+        for t in target_tables:
+            if t not in FINANCIAL_TABLES:
+                continue
+            rows = _sync_history_table_for_symbols(
                 t, symbols, self._data_dir, self._capset
             )
-            self._record_sync(t)
-        _refresh_financials_views(self._data_dir)
+            result[t] = rows
+            if rows > 0:
+                self._record_sync(t)
+                updated = True
+        if updated:
+            _refresh_financials_views(self._data_dir)
+            self._publish_updated()
         return result
 
     def run_now(self, table: str | None = None) -> dict[str, int]:
@@ -513,6 +583,11 @@ class FinancialScheduler:
             if self._is_syncing:
                 logger.info("financial sync trigger skipped: already running")
                 return {"started": False, "reason": "already running"}
+            # 手动触发立即重试，清空自动补齐退避冷却
+            if table:
+                self._retry_after.pop(table, None)
+            else:
+                self._retry_after.clear()
             # 持锁置位:保证 trigger 返回前 syncing 已为 True
             self._is_syncing = True
 
@@ -529,6 +604,56 @@ class FinancialScheduler:
         t.start()
         logger.info("financial sync triggered in background: table=%s", table or "all")
         return {"started": True}
+
+    def ensure_missing_tables(
+        self,
+        tables: Iterable[str] | None = None,
+        *,
+        cooldown_s: float = 300.0,
+    ) -> dict[str, Any]:
+        """后台自动补齐缺失或严重残缺的财务/分红表（单飞 + 失败退避冷却）。"""
+        if not self._data_dir or not self._capset:
+            return {"started": False, "tables": [], "reason": "not initialized"}
+        if not self._capset.has(Cap.FINANCIAL) and not _financial_is_custom():
+            return {"started": False, "tables": [], "reason": "no FINANCIAL capability"}
+        now = time.monotonic()
+        with self._lock:
+            if self._is_syncing:
+                return {"started": False, "tables": [], "reason": "already running"}
+            candidates = incomplete_financial_tables(self._data_dir, tables)
+            due = [t for t in candidates if now >= self._retry_after.get(t, 0.0)]
+            if not due:
+                return {
+                    "started": False,
+                    "tables": candidates,
+                    "reason": "cooling down" if candidates else "ready",
+                }
+            self._is_syncing = True
+
+        def _bg() -> None:
+            try:
+                res = self._run_body(tables=due)
+                finished = time.monotonic()
+                with self._lock:
+                    for tbl in due:
+                        if res.get(tbl, 0) <= 0:
+                            self._retry_after[tbl] = finished + cooldown_s
+                        else:
+                            self._retry_after.pop(tbl, None)
+            except Exception as e:
+                logger.exception("auto financial sync failed: %s", e)
+                finished = time.monotonic()
+                with self._lock:
+                    for tbl in due:
+                        self._retry_after[tbl] = finished + cooldown_s
+            finally:
+                with self._lock:
+                    self._is_syncing = False
+
+        t = threading.Thread(target=_bg, name="financial-auto-sync", daemon=True)
+        t.start()
+        logger.info("auto financial sync triggered in background: tables=%s", due)
+        return {"started": True, "tables": due}
 
     @property
     def is_syncing(self) -> bool:

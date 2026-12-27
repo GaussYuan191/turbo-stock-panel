@@ -237,3 +237,24 @@ def test_custom_etf_stock_only_falls_back_to_tickflow(harness):
 
     assert rows == 0
     assert len(harness.tickflow_calls) >= 1
+
+
+def test_index_daily_falls_back_to_core_indices_when_catalog_unavailable(harness):
+    """东财指数维表拉取失败返回空时，仍保底同步固定核心指数并落盘最小维表。"""
+    from app.services.index_const import INDEX_PAGE_NAMES
+
+    provider = _FakeProvider(frames=[_index_df()])
+    _route(harness, provider)
+    repo = _FakeRepo(harness.tmp_path)
+    saved = []
+    repo.get_index_instruments = lambda: pl.DataFrame()
+    repo.save_index_instruments = lambda df: saved.append(df)
+    harness.monkeypatch.setattr(index_sync, "sync_index_instruments", lambda *a, **k: 0)
+
+    rows = index_sync.sync_and_persist_index_daily(repo, _Caps(ok=False))
+
+    assert rows == 2
+    assert len(provider.iter_calls) == 1
+    assert provider.iter_calls[0]["symbols"] == sorted(INDEX_PAGE_NAMES.keys())
+    assert len(saved) == 1
+    assert saved[0].height == len(INDEX_PAGE_NAMES)

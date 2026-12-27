@@ -249,7 +249,10 @@ class PublicChinaProvider:
         self._market: tuple[float, list[dict]] = (0, [])
         self._stock_factor_retry: tuple[date | None, float, dict[str, list[dict]]] = (None, 0, {})
         # 东财连接级失败后的冷却截止时间 (monotonic 秒); 0 = 正常。
+        # 行情/列表 (push2) 与财务 (datacenter-web) 独立熔断，避免单一财务批次抖动拖垮全局。
         self._em_down_until = 0.0
+        self._em_finance_down_until = 0.0
+        self._em_finance_failures = 0
 
     def close(self) -> None:
         self._client.close()
@@ -270,19 +273,30 @@ class PublicChinaProvider:
         return response
 
     def _eastmoney(self, url: str, params: dict, *, finance: bool = False) -> dict:
-        if time.monotonic() < self._em_down_until:
+        if finance:
+            if time.monotonic() < self._em_finance_down_until:
+                raise ProviderRequestError("东方财富财务接口连接失败，冷却中")
+        elif time.monotonic() < self._em_down_until:
             raise ProviderRequestError("东方财富连接失败，冷却中")
         referer = "https://data.eastmoney.com/" if finance else "https://quote.eastmoney.com/"
         try:
             payload = self._get(url, referer, params).json()
         except ProviderRequestError:
-            # 连接级失败 (断连/超时/封禁): 熔断 10 分钟, 期间直接用免费源。
-            self._em_down_until = time.monotonic() + _EM_COOLDOWN_SECONDS
+            if finance:
+                self._em_finance_failures += 1
+                if self._em_finance_failures >= 3:
+                    self._em_finance_down_until = time.monotonic() + 60.0
+            else:
+                # 连接级失败 (断连/超时/封禁): 熔断 10 分钟, 期间直接用免费源。
+                self._em_down_until = time.monotonic() + _EM_COOLDOWN_SECONDS
             raise
         except ValueError as exc:
             raise ProviderRequestError("东方财富返回了无效 JSON") from exc
         if not isinstance(payload, dict) or payload.get("code" if finance else "rc") != 0:
             raise ProviderRequestError("东方财富接口拒绝请求或响应格式已变化")
+        if finance:
+            self._em_finance_failures = 0
+            self._em_finance_down_until = 0.0
         return payload
 
     def _fetch_instruments(self, asset_type: str) -> list[dict]:
@@ -1321,11 +1335,13 @@ class PublicChinaProvider:
         targets = _symbols(symbols)
         limit = 1 if latest_only else 8
         rows = []
+        consecutive_batch_errors = 0
         for index in range(0, len(targets), _FRAME_BATCH):
             batch = targets[index : index + _FRAME_BATCH]
             selected: dict[str, set[date]] = {symbol: set() for symbol in batch}
             symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
             page = 1
+            batch_ok = False
             while True:
                 params = {
                     "reportName": report,
@@ -1342,11 +1358,29 @@ class PublicChinaProvider:
                     time.sleep(0.5)
                     try:
                         result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
-                    except ProviderRequestError:
-                        if table != "metrics":
-                            raise
-                        # 东财 RPT_F10_FINANCE_MAINFINADATA 繁忙时降级到 RPT_LICO_FN_CPD
-                        return self._get_metrics_fallback_cpd(batch, limit=limit)
+                    except ProviderRequestError as exc:
+                        if table == "metrics":
+                            # 东财 RPT_F10_FINANCE_MAINFINADATA 繁忙时降级到 RPT_LICO_FN_CPD，
+                            # 仅替代当前批次并继续拉取后续批次，不得提前 return 丢掉全市场。
+                            try:
+                                fb = self._get_metrics_fallback_cpd(batch, limit=limit)
+                            except ProviderRequestError:
+                                fb = pl.DataFrame()
+                            if not fb.is_empty():
+                                rows.extend(fb.to_dicts())
+                                batch_ok = True
+                                break
+                        consecutive_batch_errors += 1
+                        if len(targets) <= _FRAME_BATCH or consecutive_batch_errors >= 5:
+                            raise exc
+                        logger.warning(
+                            "财务表 %s 批次 %d/%d 失败 (连续 %d), 跳过继续: %s",
+                            table, index // _FRAME_BATCH + 1,
+                            (len(targets) + _FRAME_BATCH - 1) // _FRAME_BATCH,
+                            consecutive_batch_errors, exc,
+                        )
+                        break
+                batch_ok = True
                 if not result:
                     break
                 for item in result["data"]:
@@ -1377,13 +1411,15 @@ class PublicChinaProvider:
                 ):
                     break
                 page += 1
+            if batch_ok:
+                consecutive_batch_errors = 0
         return pl.DataFrame(rows, infer_schema_length=None)
 
     def _get_metrics_fallback_cpd(self, batch: list[str], *, limit: int = 8) -> pl.DataFrame:
         """业绩快报/主要指标降级源 (RPT_LICO_FN_CPD), 仅在主表繁忙报错时触发."""
         symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
         cpd_fields = {
-            "BASIC_EPS": "eps",
+            "BASIC_EPS": "eps_basic",
             "WEIGHTAVG_ROE": "roe",
             "BPS": "bps",
             "TOTAL_OPERATE_INCOME": "revenue",
@@ -1432,11 +1468,13 @@ class PublicChinaProvider:
         limit = 2 if latest_only else 16
         rows = []
         seen: set[tuple[str, str, str]] = set()
+        consecutive_batch_errors = 0
         for index in range(0, len(targets), _FRAME_BATCH):
             batch = targets[index : index + _FRAME_BATCH]
             counts: dict[str, int] = {symbol: 0 for symbol in batch}
             symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
             page = 1
+            batch_ok = False
             while True:
                 params = {
                     "reportName": "RPT_SHAREBONUS_DET",
@@ -1451,7 +1489,20 @@ class PublicChinaProvider:
                     result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
                 except ProviderRequestError:
                     time.sleep(0.5)
-                    result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                    try:
+                        result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+                    except ProviderRequestError as exc:
+                        consecutive_batch_errors += 1
+                        if len(targets) <= _FRAME_BATCH or consecutive_batch_errors >= 5:
+                            raise exc
+                        logger.warning(
+                            "分红批次 %d/%d 失败 (连续 %d), 跳过继续: %s",
+                            index // _FRAME_BATCH + 1,
+                            (len(targets) + _FRAME_BATCH - 1) // _FRAME_BATCH,
+                            consecutive_batch_errors, exc,
+                        )
+                        break
+                batch_ok = True
                 if not result:
                     break
                 for item in result["data"]:
@@ -1484,6 +1535,8 @@ class PublicChinaProvider:
                 if page >= result["pages"] or all(c >= limit for c in counts.values()):
                     break
                 page += 1
+            if batch_ok:
+                consecutive_batch_errors = 0
         return pl.DataFrame(rows, infer_schema_length=None)
 
     def test_dataset(self, dataset: str, symbols: list[str] | None = None) -> dict:

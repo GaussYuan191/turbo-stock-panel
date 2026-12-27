@@ -81,10 +81,45 @@ def prepare_data(body: PrepareRequest, request: Request):
     if end < date(1990, 1, 1):
         raise HTTPException(422, "选股数据日期需在 1990 年之后")
     overrides = strategy_config.list_overrides(state.repo.store.data_dir)
-    bars = engine.required_history_bars(
-        ids, params_map={sid: overrides.get(sid, {}).get("params") or {} for sid in ids}, overrides_map=overrides,
-    )
+    params_map = {sid: overrides.get(sid, {}).get("params") or {} for sid in ids}
+    bars = engine.required_history_bars(ids, params_map=params_map, overrides_map=overrides)
+    if body.asset_type == "stock":
+        _trigger_missing_financials(state, engine, ids, params_map)
     return prepare_screener(state, body.asset_type, end, bars)
+
+
+def _trigger_missing_financials(state, engine, strategy_ids: list[str], params_map: dict[str, dict]) -> None:
+    """策略引用了财务/分红因子但本地缺表或严重残缺时，后台自动触发补齐（不阻塞日K就绪状态）。"""
+    fs = getattr(state, "financial_scheduler", None)
+    ensure = getattr(fs, "ensure_missing_tables", None)
+    if not callable(ensure):
+        return
+    try:
+        from app.backtest.fundamentals import _FACTOR_REQUIRED_TABLES
+        from app.services.financial_sync import incomplete_financial_tables
+
+        required: set[str] = set()
+        for sid in strategy_ids:
+            st = engine.get(sid)
+            required.update(getattr(st, "required_features", ()) or ())
+            ms = getattr(st, "matrix_strategy", None)
+            if ms is not None:
+                rf = getattr(ms, "required_fields", None)
+                if callable(rf):
+                    required.update(rf() or ())
+                rfp = getattr(ms, "required_fields_for_params", None)
+                if callable(rfp):
+                    required.update(rfp(params_map.get(sid) or {}) or ())
+        needed_tables = sorted({
+            tbl for name in required for tbl in _FACTOR_REQUIRED_TABLES.get(str(name), ())
+        })
+        if not needed_tables:
+            return
+        missing = incomplete_financial_tables(state.repo.store.data_dir, needed_tables)
+        if missing:
+            ensure(missing)
+    except Exception:  # noqa: BLE001 — 自动补齐财务数据失败不阻断选股日K准备
+        logger.debug("自动检查/触发选股财务数据补齐失败", exc_info=True)
 
 
 def _safe(result_dict: dict) -> dict:

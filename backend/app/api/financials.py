@@ -59,6 +59,8 @@ def financial_status(request: Request):
             tables[table] = {"rows": 0, "symbols": 0}
 
     fs = getattr(request.app.state, "financial_scheduler", None)
+    if fs is not None and not fs.is_syncing and hasattr(fs, "ensure_missing_tables"):
+        fs.ensure_missing_tables()
     last_sync = fs.last_sync if fs else {}
 
     return {

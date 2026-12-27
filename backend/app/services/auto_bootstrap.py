@@ -1,0 +1,171 @@
+"""新环境 / 缺失数据启动后自动后台补齐，避免用户手动点击同步。"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from datetime import datetime, timedelta
+
+from app.market_time import cn_today
+
+logger = logging.getLogger(__name__)
+
+
+def _daily_source_usable(capset) -> bool:
+    from app.data_providers import custom as custom_sources
+    from app.services import preferences
+    from app.tickflow.capabilities import Cap
+
+    provider = preferences.get_daily_data_provider()
+    if provider != "tickflow" and custom_sources.provider_has_dataset(provider, "daily"):
+        return True
+    return bool(capset is not None and capset.has(Cap.KLINE_DAILY_BATCH))
+
+
+def _financial_source_usable(capset) -> bool:
+    from app.services.financial_sync import _financial_is_custom
+    from app.tickflow.capabilities import Cap
+
+    return bool((capset is not None and capset.has(Cap.FINANCIAL)) or _financial_is_custom())
+
+
+def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> dict[str, bool]:
+    """执行一次启动期缺失数据检测与后台补齐。
+
+    返回各分支是否触发了同步动作，便于单元测试断言。
+    """
+    stop = stop_event or threading.Event()
+    actions = {"instruments": False, "pipeline": False, "index": False, "financials": False}
+
+    repo = getattr(app_state, "repo", None)
+    capset = getattr(app_state, "capabilities", None)
+    if repo is None:
+        return actions
+    data_dir = repo.store.data_dir
+
+    # 1. 等待或补齐个股维表（最多等待 30s，让启动期已派发的维表线程先完成）
+    deadline_steps = 60
+    for _ in range(deadline_steps):
+        if stop.is_set():
+            return actions
+        if not repo.get_instruments().is_empty():
+            break
+        stop.wait(0.5)
+    if stop.is_set():
+        return actions
+    if repo.get_instruments().is_empty():
+        try:
+            from app.services import instrument_sync
+
+            rows = instrument_sync.sync_instruments(data_dir)
+            if rows:
+                repo.reload_instruments()
+                actions["instruments"] = True
+                logger.info("auto_bootstrap: 补齐个股维表 %d 只", rows)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("auto_bootstrap: 补齐个股维表失败: %s", exc)
+
+    if stop.is_set():
+        return actions
+
+    # 2. 日K/指标缺失自动拉取
+    from app.api.data import invalidate_data_cache
+    from app.services import preferences
+    from app.services.screener import enriched_history_days
+
+    if _daily_source_usable(capset):
+        stock_days = enriched_history_days(data_dir, "stock")
+        index_days = enriched_history_days(data_dir, "index")
+        if stock_days < 60 and preferences.get_pipeline_pull_a_share():
+            actions["pipeline"] = _run_tracked_pipeline(app_state, repo, capset)
+        elif index_days < 60 and preferences.get_pipeline_pull_index():
+            try:
+                from app.services import index_sync
+
+                today = cn_today()
+                start_dt = datetime.combine(today - timedelta(days=400), datetime.min.time())
+                end_dt = datetime.combine(today, datetime.min.time())
+                rows = index_sync.sync_and_persist_index_daily(
+                    repo, capset, start_date=start_dt, end_date=end_dt,
+                )
+                repo.refresh_index_views()
+                invalidate_data_cache("index_instruments")
+                invalidate_data_cache("index_daily")
+                invalidate_data_cache("index_enriched")
+                if rows > 0:
+                    actions["index"] = True
+                    logger.info("auto_bootstrap: 补齐核心指数日K %d 行", rows)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("auto_bootstrap: 补齐指数日K失败: %s", exc)
+
+    if stop.is_set():
+        return actions
+
+    # 3. 财务/分红表缺失或严重残缺时自动后台补齐
+    fs = getattr(app_state, "financial_scheduler", None)
+    if fs is not None and _financial_source_usable(capset):
+        try:
+            res = fs.ensure_missing_tables()
+            actions["financials"] = bool(res and res.get("started"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("auto_bootstrap: 触发财务数据补齐失败: %s", exc)
+
+    return actions
+
+
+def _run_tracked_pipeline(app_state, repo, capset) -> bool:
+    """复用单飞 job_store 与重任务槽触发全市场盘后管道，确保看板/侧栏实时展示进度。"""
+    from app.api.data import invalidate_storage_cache
+    from app.jobs import daily_pipeline
+    from app.services import pipeline_jobs
+
+    job_id, is_new = pipeline_jobs.job_store.create()
+    if not is_new:
+        logger.info("auto_bootstrap: 已有管道任务运行中 (%s), 跳过重复触发", job_id)
+        return False
+    if not pipeline_jobs.try_acquire_run_slot(job_id):
+        pipeline_jobs.job_store.fail(job_id, "已有数据任务在运行，请稍后重试")
+        return False
+    qs = getattr(app_state, "quote_service", None)
+    try:
+        def _progress(stage: str, pct: int, msg: str, stage_pct: int | None = None, skip_log: bool = False) -> None:
+            pipeline_jobs.job_store.progress(job_id, stage, pct, msg, stage_pct=stage_pct, skip_log=skip_log)
+
+        logger.info("auto_bootstrap: 检测到本地股票日K不足，自动启动全市场同步 (%s)", job_id)
+        if qs:
+            with qs.paused():
+                result = pipeline_jobs.run_with_capacity(
+                    job_id, lambda: daily_pipeline.run_now(repo, capset, on_progress=_progress),
+                )
+        else:
+            result = pipeline_jobs.run_with_capacity(
+                job_id, lambda: daily_pipeline.run_now(repo, capset, on_progress=_progress),
+            )
+        pipeline_jobs.job_store.succeed(job_id, result)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("auto_bootstrap: 全市场自动同步失败: %s", exc)
+        pipeline_jobs.job_store.fail(job_id, str(exc))
+        return False
+    finally:
+        pipeline_jobs.release_run_slot(job_id)
+        repo.refresh_cache()
+        invalidate_storage_cache()
+
+
+def start_auto_bootstrap(app_state) -> threading.Event:
+    """在后台 daemon 线程启动新环境缺失数据自动补齐；pytest 或显式关闭时跳过。"""
+    stop_event = threading.Event()
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("TSP_AUTO_BOOTSTRAP", "1") == "0":
+        return stop_event
+
+    def _runner() -> None:
+        if stop_event.wait(2.0):
+            return
+        try:
+            run_auto_bootstrap(app_state, stop_event)
+        except Exception:
+            logger.exception("auto_bootstrap 后台执行异常")
+
+    threading.Thread(target=_runner, name="auto-data-bootstrap", daemon=True).start()
+    return stop_event

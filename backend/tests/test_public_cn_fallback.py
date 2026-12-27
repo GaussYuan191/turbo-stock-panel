@@ -433,3 +433,74 @@ def test_instrument_index_still_fails_closed_without_eastmoney(monkeypatch):
 
     with pytest.raises(ProviderRequestError):
         provider._fetch_instruments("index")
+
+
+def test_eastmoney_finance_circuit_breaker_isolated_and_tolerates_transient_failure(monkeypatch):
+    """财务接口独立熔断：单次抖动不立即熔断，且不影响 push2 熔断状态。"""
+    provider = PublicChinaProvider()
+    calls = []
+
+    def _down(*_a, **_k):
+        calls.append(1)
+        raise ProviderRequestError("transient disconnect")
+
+    monkeypatch.setattr(provider, "_get", _down)
+    for _ in range(4):
+        with pytest.raises(ProviderRequestError):
+            provider._eastmoney("https://datacenter-web.eastmoney.com/api/data/v1/get", {}, finance=True)
+
+    # 前 3 次真实发请求，第 4 次才触发财务独立冷却
+    assert len(calls) == 3
+    assert provider._em_down_until == 0.0
+    assert provider._em_finance_down_until > 0.0
+
+
+def test_metrics_fallback_cpd_continues_to_next_batches(monkeypatch):
+    """metrics 某批触发 RPT_LICO_FN_CPD 降级时，仅替代该批并继续拉后续批次，且字段为 eps_basic。"""
+    import polars as pl
+
+    provider = PublicChinaProvider()
+    monkeypatch.setattr("app.plugins.public_cn.provider.time.sleep", lambda _s: None)
+    symbols = [f"{i:06d}.SZ" for i in range(1, 26)]  # 25 只 -> 2 批 (20 + 5)
+
+    calls = []
+
+    def fake_eastmoney(_url, params, finance=False):
+        assert finance is True
+        rn = params["reportName"]
+        calls.append((rn, params["filter"]))
+        if rn == "RPT_F10_FINANCE_MAINFINADATA" and "000001.SZ" in params["filter"]:
+            raise ProviderRequestError("busy")
+        if rn == "RPT_LICO_FN_CPD":
+            return {
+                "result": {
+                    "data": [{
+                        "SECUCODE": "000001.SZ",
+                        "REPORTDATE": "2026-09-30 00:00:00",
+                        "NOTICE_DATE": "2026-10-30 00:00:00",
+                        "BASIC_EPS": 1.23,
+                        "WEIGHTAVG_ROE": 10.5,
+                        "BPS": 15.2,
+                    }]
+                }
+            }
+        return {
+            "result": {
+                "pages": 1,
+                "data": [{
+                    "SECUCODE": "000021.SZ",
+                    "REPORT_DATE": "2026-09-30 00:00:00",
+                    "NOTICE_DATE": "2026-10-30 00:00:00",
+                    "EPSJB": 2.34,
+                    "ROEJQ": 12.0,
+                    "BPS": 18.0,
+                }],
+            }
+        }
+
+    monkeypatch.setattr(provider, "_eastmoney", fake_eastmoney)
+    df = provider.get_financials("metrics", symbols, latest_only=True)
+    assert isinstance(df, pl.DataFrame)
+    assert set(df["symbol"].to_list()) == {"000001.SZ", "000021.SZ"}
+    assert "eps_basic" in df.columns
+    assert "eps" not in df.columns

@@ -296,3 +296,83 @@ def test_public_cn_dividends_unit_and_filter():
     assert row["period_end"] == "2026-09-30"
     assert row["announce_date"] == "2026-12-18"
     assert abs(row["cash_div_per_share"] - 25.6) < 1e-6
+
+
+def test_incomplete_financial_tables_detects_missing_and_sparse(tmp_path):
+    import polars as pl
+
+    from app.services.financial_sync import incomplete_financial_tables
+
+    inst_path = tmp_path / "instruments" / "instruments.parquet"
+    inst_path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": [f"{i:06d}.SZ" for i in range(600)]}).write_parquet(inst_path)
+
+    # metrics 仅有 13 只 (复现早退 bug 留下的残缺文件)
+    metrics_path = tmp_path / "financials" / "metrics" / "part.parquet"
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": [f"{i:06d}.SZ" for i in range(13)]}).write_parquet(metrics_path)
+
+    # income 正常覆盖 200 只
+    income_path = tmp_path / "financials" / "income" / "part.parquet"
+    income_path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": [f"{i:06d}.SZ" for i in range(200)]}).write_parquet(income_path)
+
+    missing = incomplete_financial_tables(tmp_path, ["metrics", "income", "balance_sheet", "dividends"])
+    assert missing == ["metrics", "balance_sheet", "dividends"]
+
+
+def test_financial_scheduler_does_not_record_zero_row_sync(tmp_path, monkeypatch):
+    from app.services import financial_sync
+    from app.tickflow.capabilities import CapabilitySet
+
+    fs = financial_sync.FinancialScheduler()
+    fs._data_dir = tmp_path
+    fs._capset = CapabilitySet()
+    recorded = []
+    monkeypatch.setattr(fs, "_record_sync", lambda tbl: recorded.append(tbl))
+    monkeypatch.setattr(
+        financial_sync,
+        "_sync_history_table_for_symbols",
+        lambda tbl, *_a, **_kw: 100 if tbl == "income" else 0,
+    )
+    monkeypatch.setattr(fs, "_publish_updated", lambda: None)
+
+    result = fs._run_body(tables=["metrics", "income"])
+    assert result == {"metrics": 0, "income": 100}
+    assert recorded == ["income"]
+
+
+def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkeypatch):
+    import polars as pl
+
+    from app.services import auto_bootstrap, index_sync, preferences
+
+    # 模拟股票已就绪 (65 天)，指数仅 2 天
+    for i in range(65):
+        (tmp_path / "kline_daily_enriched" / f"date=2026-09-{i + 1:02d}").mkdir(parents=True, exist_ok=True)
+    for i in range(2):
+        (tmp_path / "kline_index_enriched" / f"date=2026-12-{24 + i:02d}").mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(auto_bootstrap, "_daily_source_usable", lambda _c: True)
+    monkeypatch.setattr(auto_bootstrap, "_financial_source_usable", lambda _c: True)
+    monkeypatch.setattr(preferences, "get_pipeline_pull_index", lambda: True)
+    index_called = []
+    monkeypatch.setattr(
+        index_sync,
+        "sync_and_persist_index_daily",
+        lambda *_a, **_kw: (index_called.append(True) or 250),
+    )
+
+    repo = _empty_repo(tmp_path)
+    repo.get_instruments = lambda: pl.DataFrame({"symbol": ["000001.SZ"]})
+    repo.refresh_index_views = lambda: None
+    fs = MagicMock()
+    fs.ensure_missing_tables.return_value = {"started": True, "tables": ["metrics"]}
+    state = SimpleNamespace(repo=repo, capabilities=SimpleNamespace(), financial_scheduler=fs)
+
+    actions = auto_bootstrap.run_auto_bootstrap(state)
+    assert actions["pipeline"] is False
+    assert actions["index"] is True
+    assert actions["financials"] is True
+    assert index_called == [True]
+    fs.ensure_missing_tables.assert_called_once()

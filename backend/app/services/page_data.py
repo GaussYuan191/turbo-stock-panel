@@ -279,18 +279,21 @@ def _prepare_screener(state, asset: str, days: list[date], report: Callable[...,
         for symbol, day in stored.iter_rows():
             covered.setdefault(symbol, set()).add(day)
             day_counts[day] = day_counts.get(day, 0) + 1
-    # 若本地已拥有 >=200 个全市场交易日且最新日覆盖 >=85%, 视为已就绪，
-    # 避免因窗口前段十余日仅有少量补数样本而误触发 5000+ 只逐股 HTTP 补齐风暴。
+    # 按请求窗口长度自适应全市场就绪阈值：
+    # 策略池仅请求 71 个交易日时，stored 只查 [days[0], days[-1]]，
+    # 固定 200 的阈值会导致 fast-ready 数学上永不可达。
     broad_threshold = max(100, int(len(catalog) * 0.5))
     broad_days = sorted(d for d, cnt in day_counts.items() if cnt >= broad_threshold)
+    required_broad = 200 if len(days) >= 200 else max(1, len(days) - 2)
     if (
-        len(broad_days) >= 200
+        len(broad_days) >= required_broad
         and days[-1] in day_counts
         and day_counts[days[-1]] >= int(len(catalog) * 0.85)
     ):
         _emit(1, 1, "本地行情与指标已就绪", failed=0)
         return True
-    check_days = [d for d in days if d >= broad_days[0]] if len(broad_days) >= 180 and days[-1] in broad_days else days
+    check_threshold = 180 if len(days) >= 200 else max(1, len(days) - 5)
+    check_days = [d for d in days if d >= broad_days[0]] if len(broad_days) >= check_threshold and days[-1] in broad_days else days
     changed = False
 
     def remember_update(_: str) -> None:
@@ -309,6 +312,18 @@ def _prepare_screener(state, asset: str, days: list[date], report: Callable[...,
         _emit(1, 1, "本地行情与指标已就绪", failed=0)
         return True
 
+    # 全市场/ETF 大范围缺失时优先复用批量同步或等待正在运行的管道任务，
+    # 避免退化成数千次逐股 HTTP 请求风暴。
+    if len(broad_days) < required_broad and (
+        (asset == "stock" and len(catalog) >= 100 and len(missing) > 50)
+        or (asset == "etf" and len(catalog) >= 50 and len(missing) > 20)
+    ):
+        batch_ready = _try_batch_prepare_screener(
+            state, asset, catalog, start, end, days, required_broad, broad_threshold, _emit,
+        )
+        if batch_ready is not None:
+            return batch_ready
+
     ready = True
     empty_count = 0
     consecutive_failures = 0
@@ -326,11 +341,9 @@ def _prepare_screener(state, asset: str, days: list[date], report: Callable[...,
                 cancel_event=state.page_data_jobs.stopping,
             )
             if frame.is_empty():
+                # 无异常返回空表通常是退市或长期停牌标的，不计入上游失败熔断。
                 empty_count += 1
-                consecutive_failures += 1
-                failed_count += 1
-            else:
-                consecutive_failures = 0
+            consecutive_failures = 0
         except Exception:  # noqa: BLE001 - a single symbol may fail independently
             logger.debug("选股历史补齐待重试: %s", symbol, exc_info=True)
             ready = False
@@ -346,3 +359,138 @@ def _prepare_screener(state, asset: str, days: list[date], report: Callable[...,
         _emit(total, total, "刷新指标与选股缓存", failed=failed_count)
         _publish_daily(state, asset)
     return ready
+
+
+def _is_broadly_covered(repo, asset: str, catalog, days: list[date], required_broad: int, broad_threshold: int) -> bool:
+    stored = repo.get_persisted_enriched_range(days[0], days[-1], ["symbol", "date"], asset_type=asset)
+    if stored is None or stored.is_empty():
+        return False
+    day_counts: dict[date, int] = {}
+    for _, day in stored.iter_rows():
+        day_counts[day] = day_counts.get(day, 0) + 1
+    broad_days = [d for d, cnt in day_counts.items() if cnt >= broad_threshold]
+    return (
+        len(broad_days) >= required_broad
+        and days[-1] in day_counts
+        and day_counts[days[-1]] >= int(len(catalog) * 0.85)
+    )
+
+
+def _try_batch_prepare_screener(
+    state,
+    asset: str,
+    catalog,
+    start: date,
+    end: date,
+    days: list[date],
+    required_broad: int,
+    broad_threshold: int,
+    emit: Callable[..., None],
+) -> bool | None:
+    """尝试以管道/批量方式补齐大范围缺失的股票或 ETF 日K；无权限或不支持时返回 None 交回旧路径。"""
+    from datetime import datetime as _dt
+    from datetime import time as _time
+
+    from app.data_providers import custom as custom_sources
+    from app.services import index_sync, pipeline_jobs
+    from app.tickflow.capabilities import Cap
+
+    repo = state.repo
+    capset = state.capabilities
+    daily_provider = preferences.get_daily_data_provider()
+    daily_allowed = (
+        daily_provider != "tickflow" and custom_sources.provider_has_dataset(daily_provider, "daily")
+    ) or (capset is not None and capset.has(Cap.KLINE_DAILY_BATCH))
+    if not daily_allowed:
+        return None
+
+    if asset == "stock":
+        snap = pipeline_jobs.job_store.recent_snapshot(1)
+        active_id = snap.get("active_id") if isinstance(snap, dict) else None
+        if active_id:
+            emit(0, 100, "等待全市场数据同步任务完成")
+            while not state.page_data_jobs.stopping.is_set():
+                job = pipeline_jobs.job_store.get(active_id)
+                if not job or job.get("status") not in ("pending", "running"):
+                    break
+                pct = int(job.get("progress") or 0)
+                emit(pct, 100, str(job.get("stage") or "全市场数据同步中"))
+                state.page_data_jobs.stopping.wait(2.0)
+            if state.page_data_jobs.stopping.is_set():
+                return False
+            return _is_broadly_covered(repo, asset, catalog, days, required_broad, broad_threshold)
+
+        # 未有活跃管道任务时，直接通过单飞 job_store 启动全市场补齐，看板与侧栏同步可见进度。
+        from app.jobs import daily_pipeline
+
+        job_id, is_new = pipeline_jobs.job_store.create()
+        if not is_new:
+            return _try_batch_prepare_screener(
+                state, asset, catalog, start, end, days, required_broad, broad_threshold, emit,
+            )
+        if not pipeline_jobs.try_acquire_run_slot(job_id):
+            pipeline_jobs.job_store.fail(job_id, "已有数据任务在运行，请稍后重试")
+            return False
+        qs = getattr(state, "quote_service", None)
+        try:
+            def _progress(stage: str, pct: int, msg: str, stage_pct: int | None = None, skip_log: bool = False) -> None:
+                pipeline_jobs.job_store.progress(job_id, stage, pct, msg, stage_pct=stage_pct, skip_log=skip_log)
+                emit(pct, 100, msg)
+
+            if qs:
+                with qs.paused():
+                    result = pipeline_jobs.run_with_capacity(
+                        job_id, lambda: daily_pipeline.run_now(repo, capset, on_progress=_progress),
+                    )
+            else:
+                result = pipeline_jobs.run_with_capacity(
+                    job_id, lambda: daily_pipeline.run_now(repo, capset, on_progress=_progress),
+                )
+            pipeline_jobs.job_store.succeed(job_id, result)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("选股批量补齐股票日K失败: %s", exc)
+            pipeline_jobs.job_store.fail(job_id, str(exc))
+            return False
+        finally:
+            pipeline_jobs.release_run_slot(job_id)
+            repo.refresh_cache()
+            _publish_daily(state, "stock")
+        return _is_broadly_covered(repo, asset, catalog, days, required_broad, broad_threshold)
+
+    if asset == "etf":
+        etf_symbols = sorted(set(catalog["symbol"].drop_nulls().to_list())) if "symbol" in catalog.columns else []
+        if not etf_symbols:
+            return False
+        emit(0, max(1, len(etf_symbols)), "批量补齐 ETF 日K与指标")
+        try:
+            if capset is not None and (
+                capset.has(Cap.ADJ_FACTOR)
+                or (
+                    preferences.get_adj_factor_provider() != "tickflow"
+                    and custom_sources.provider_has_dataset(preferences.get_adj_factor_provider(), "adj_factor")
+                )
+            ):
+                try:
+                    adj_path = repo.store.data_dir / "adj_factor_etf" / "all.parquet"
+                    history_start = _dt.combine(start, _time.min)
+                    adj_start = index_sync.etf_adj_factor_window_start(adj_path, history_start)
+                    index_sync.sync_etf_adj_factor(
+                        etf_symbols, repo, capset,
+                        start_time=adj_start, end_time=_dt.combine(end, _time.max),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("ETF 除权因子自动补齐失败 (继续拉取日K): %s", exc)
+            index_sync.sync_and_persist_etf_daily(
+                repo, capset,
+                start_date=_dt.combine(start, _time.min),
+                end_date=_dt.combine(end, _time.max),
+                on_chunk_done=lambda cur, tot: emit(cur, max(1, tot), "批量补齐 ETF 日K与指标"),
+            )
+            repo.refresh_index_views()
+            _publish_daily(state, "etf")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("选股批量补齐 ETF 日K失败: %s", exc)
+            return False
+        return _is_broadly_covered(repo, asset, catalog, days, required_broad, broad_threshold)
+
+    return None

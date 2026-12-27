@@ -215,3 +215,50 @@ def test_page_data_jobs_request_with_progress_tracks_completion():
         assert final_progress["percent"] == 100.0
     finally:
         jobs.close()
+
+
+def test_prepare_screener_fast_ready_for_short_window(tmp_path, monkeypatch):
+    """请求窗口 < 200 天 (如策略池 71 天) 且本地全市场覆盖 >=85% 时应直接就绪，不触发逐股补齐。"""
+    days = [date(2026, 9, 1) + timedelta(days=i) for i in range(71)]
+    catalog = pl.DataFrame({"symbol": [f"{i:06d}.SZ" for i in range(200)], "listing_date": ["2020-01-01"] * 200})
+    rows_sym, rows_date = [], []
+    for d in days:
+        for i in range(190):
+            rows_sym.append(f"{i:06d}.SZ")
+            rows_date.append(d)
+    stored = pl.DataFrame({"symbol": rows_sym, "date": rows_date})
+    repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        get_persisted_enriched_range=Mock(return_value=stored),
+        get_instruments_asset=Mock(return_value=catalog),
+    )
+    ensure = Mock(side_effect=AssertionError("should not loop repair"))
+    monkeypatch.setattr(chart_minute.daily_bootstrap, "ensure_history", ensure)
+    state = SimpleNamespace(repo=repo, capabilities=None, page_data_jobs=ImmediateJobs())
+    assert _prepare_screener(state, "stock", days) is True
+
+
+def test_prepare_screener_ignores_delisted_empty_symbols_without_aborting(tmp_path, monkeypatch):
+    """退市/长期停牌股无异常返回空表时，不得触发连续 8 次失败熔断，后续缺失股仍应继续补齐。"""
+    day = date(2026, 11, 26)
+    symbols = [f"{i:06d}.SZ" for i in range(12)]
+    # 000000.SZ 已有数据 (避免触发空市场重试保护), 000001..000010 返回空 (退市), 000011 有新数据
+    stored = pl.DataFrame({"symbol": ["000000.SZ"], "date": [day]})
+    repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        get_persisted_enriched_range=Mock(return_value=stored),
+        get_instruments_asset=Mock(return_value=pl.DataFrame({"symbol": symbols})),
+    )
+    called = []
+
+    def fake_ensure(_repo, _caps, sym, *_a, **_kw):
+        called.append(sym)
+        if sym == "000011.SZ":
+            return pl.DataFrame({"date": [day]})
+        return pl.DataFrame()
+
+    monkeypatch.setattr(chart_minute.daily_bootstrap, "ensure_history", fake_ensure)
+    state = SimpleNamespace(repo=repo, capabilities=None, page_data_jobs=ImmediateJobs())
+    assert _prepare_screener(state, "stock", [day]) is True
+    assert "000011.SZ" in called
+    assert len(called) == 11

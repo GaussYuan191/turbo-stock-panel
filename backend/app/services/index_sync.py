@@ -291,6 +291,8 @@ def sync_and_persist_index_daily(
         if not symbols:
             return 0
     else:
+        from app.services.index_const import INDEX_PAGE_NAMES
+
         instruments = repo.get_index_instruments()
         if instruments.is_empty():
             sync_index_instruments(repo, pull_index=True, pull_etf=False)
@@ -298,10 +300,26 @@ def sync_and_persist_index_daily(
         if not instruments.is_empty() and "asset_type" in instruments.columns:
             instruments = instruments.filter(pl.col("asset_type") != "etf")
         if instruments.is_empty() or "symbol" not in instruments.columns:
-            return 0
-        from app.services.index_const import INDEX_PAGE_NAMES
-
-        symbols = sorted(set(instruments["symbol"].to_list()) | set(INDEX_PAGE_NAMES.keys()))
+            # 东财指数维表接口不可用时，保底使用固定核心指数清单并落盘最小维表，
+            # 避免腾讯/新浪本可正常返回日K却因维表为空直接放弃同步。
+            symbols = sorted(INDEX_PAGE_NAMES.keys())
+            fallback_inst = pl.DataFrame([
+                {
+                    "symbol": sym,
+                    "name": name,
+                    "code": sym.split(".", 1)[0],
+                    "asset_type": "index",
+                }
+                for sym, name in sorted(INDEX_PAGE_NAMES.items())
+            ])
+            save_fn = getattr(repo, "save_index_instruments", None)
+            if callable(save_fn):
+                try:
+                    save_fn(fallback_inst)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("写入保底指数维表失败: %s", exc)
+        else:
+            symbols = sorted(set(instruments["symbol"].to_list()) | set(INDEX_PAGE_NAMES.keys()))
 
     end_time = end_date or datetime.now()
     start_time = start_date or (end_time - timedelta(days=365))

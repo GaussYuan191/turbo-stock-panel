@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -170,19 +170,18 @@ export function Dashboard() {
     }
   }, [fetchSucceeded, qc])
 
-  // 组件重新挂载时(从其他页面切回)恢复正在运行的同步任务进度。
-  // 原因: fetchJobId 是组件内状态, 切走页面时组件卸载、状态丢失, 切回后进度卡片消失。
-  // 修复: 挂载时若无本地数据且未跟踪任何 job, 查一次后端是否有 active job, 有则接管。
-  const resumeTriedRef = useRef(false)
+  // 组件挂载或后端自动启动补齐时，轮询发现活跃的管道任务并自动接管进度展示，
+  // 无需用户手动点击「开始获取」。
+  const activeJobsQuery = useQuery({
+    queryKey: ['pipeline-active-check'],
+    queryFn: () => api.pipelineJobs(1),
+    enabled: hasNoData && !fetchJobId,
+    refetchInterval: 3_000,
+  })
   useEffect(() => {
-    if (resumeTriedRef.current) return
-    if (!hasNoData) return
-    if (fetchJobId) return
-    resumeTriedRef.current = true
-    api.pipelineJobs(1).then(({ active_id }) => {
-      if (active_id) setFetchJobId(active_id)
-    }).catch(() => { /* 查询失败不阻塞, 用户仍可手动点击获取 */ })
-  }, [hasNoData, fetchJobId])
+    const activeId = activeJobsQuery.data?.active_id
+    if (activeId && !fetchJobId) setFetchJobId(activeId)
+  }, [activeJobsQuery.data?.active_id, fetchJobId])
 
   // 手动刷新: 先重建后端 Polars 缓存(解决跨天残留), 再重新拉看板数据
   const handleRefresh = () => {
