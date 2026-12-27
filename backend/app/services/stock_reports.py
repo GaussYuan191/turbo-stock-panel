@@ -39,6 +39,22 @@ def save_report(report: dict) -> dict:
     return _store.save_report(report)
 
 
+def get_report(report_id: str) -> dict | None:
+    """按 id 获取单条报告。"""
+    for rep in list_reports():
+        if rep.get("id") == report_id:
+            return rep
+    return None
+
+
 def delete_report(report_id: str) -> bool:
-    """删除指定报告。返回是否删除成功。"""
-    return _store.delete_report(report_id)
+    """删除指定报告并级联清理其自由追问线程。返回是否删除成功。"""
+    deleted = _store.delete_report(report_id)
+    if deleted:
+        try:
+            from app.services import stock_followup
+
+            stock_followup.delete_thread(report_id)
+        except Exception:  # noqa: BLE001
+            pass
+    return deleted

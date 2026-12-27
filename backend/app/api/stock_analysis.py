@@ -15,6 +15,7 @@ import logging
 import math
 import re
 from datetime import timedelta
+from typing import Literal
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -23,9 +24,15 @@ from pydantic import BaseModel
 
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_today
-from app.services import stock_reports
+from app.services import stock_followup, stock_reports
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
+from app.services.stock_continuity import (
+    build_continuity_context,
+    compact_continuity_meta,
+    extract_report_state,
+    find_previous_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -178,13 +185,40 @@ class AnalyzeRequest(BaseModel):
     """AI 个股分析请求。"""
     symbol: str
     focus: str = ""  # 可选:用户追加的分析关注点
+    mode: Literal["auto", "full", "incremental"] = "auto"
+
+
+@router.get("/continuity")
+def get_continuity(
+    request: Request,
+    symbol: str = Query(..., description="标的代码,如 000001.SZ"),
+    mode: Literal["auto", "full", "incremental"] = Query("auto"),
+):
+    """预览指定标的的跨次分析连续性评估(不调用 LLM)。"""
+    if not symbol:
+        raise HTTPException(400, "symbol 不能为空")
+    repo = request.app.state.repo
+    end = cn_today()
+    start = end - timedelta(days=180)
+    asset_type = repo.resolve_asset_type(symbol)
+    df = repo.get_daily_asset(asset_type, symbol, start, end)
+    prev_report = find_previous_report(symbol)
+    ctx = build_continuity_context(
+        df,
+        prev_report,
+        data_dir=repo.store.data_dir,
+        symbol=symbol,
+        asset_type=asset_type,
+        mode=mode,
+    )
+    return compact_continuity_meta(ctx)
 
 
 @router.post("/analyze")
 async def analyze_stock(request: Request, req: AnalyzeRequest):
     """AI 个股四维分析 — NDJSON 流式返回。
 
-    组合 K 线(技术指标)+ 财务表 + 关键价位 → 客观技术分析提示词 →
+    组合 K 线(技术指标)+ 财务表 + 关键价位 + 跨次连续性核验 →
     流式调用 LLM → 逐 chunk 以 NDJSON 推给前端(每行一个 JSON)。
     """
     if not req.symbol:
@@ -194,7 +228,9 @@ async def analyze_stock(request: Request, req: AnalyzeRequest):
     data_dir = repo.store.data_dir
 
     async def stream_gen():
-        async for chunk in with_heartbeat(analyze_stock_stream(repo, data_dir, req.symbol, req.focus)):
+        async for chunk in with_heartbeat(
+            analyze_stock_stream(repo, data_dir, req.symbol, req.focus, mode=req.mode)
+        ):
             yield chunk + "\n"
 
     return StreamingResponse(
@@ -217,6 +253,16 @@ class SaveReportRequest(BaseModel):
     summary: str = ""
     close: float | None = None
     levels: dict | None = None
+    as_of: str = ""
+    analysis_mode: str = "full"
+    parent_report_id: str | None = None
+    continuity: dict | None = None
+    state_tag: str = ""
+
+
+class FollowupRequest(BaseModel):
+    """报告后自由追问请求。"""
+    question: str
 
 
 @router.get("/reports")
@@ -228,6 +274,7 @@ def list_reports(request: Request):
 @router.post("/reports")
 def save_report(request: Request, req: SaveReportRequest):
     """保存一条报告。"""
+    state_tag = (req.state_tag or "").strip() or extract_report_state(req.content)
     report = stock_reports.save_report({
         "symbol": req.symbol,
         "name": req.name,
@@ -236,12 +283,61 @@ def save_report(request: Request, req: SaveReportRequest):
         "summary": req.summary,
         "close": req.close,
         "levels": req.levels,
+        "as_of": req.as_of,
+        "analysis_mode": req.analysis_mode or "full",
+        "parent_report_id": req.parent_report_id,
+        "continuity": req.continuity,
+        "state_tag": state_tag,
     })
     return {"ok": True, "report": report}
 
 
 @router.delete("/reports/{report_id}")
 def delete_report(request: Request, report_id: str):
-    """删除一条报告。"""
+    """删除一条报告(级联清理追问线程)。"""
     ok = stock_reports.delete_report(report_id)
     return {"ok": ok}
+
+
+# ================================================================
+# 报告后自由追问（Free Chat + Prefix Cache + 幻觉隔离）
+# ================================================================
+
+@router.get("/reports/{report_id}/followups")
+def get_followups(request: Request, report_id: str):
+    """读取指定报告的历史追问线程。"""
+    return stock_followup.get_thread_public(report_id)
+
+
+@router.post("/reports/{report_id}/followups")
+async def post_followup(request: Request, report_id: str, req: FollowupRequest):
+    """对指定报告发起一轮自由追问(NDJSON 流)。"""
+    q = (req.question or "").strip()
+    if not q:
+        raise HTTPException(400, "追问内容不能为空")
+    if len(q) > stock_followup.MAX_QUESTION_LEN:
+        raise HTTPException(400, f"追问内容过长(上限 {stock_followup.MAX_QUESTION_LEN} 字)")
+    if not stock_reports.get_report(report_id):
+        raise HTTPException(404, "未找到对应的分析报告")
+
+    repo = request.app.state.repo
+    data_dir = repo.store.data_dir
+
+    async def stream_gen():
+        async for chunk in with_heartbeat(
+            stock_followup.followup_stock_stream(repo, data_dir, report_id, q)
+        ):
+            yield chunk + "\n"
+
+    return StreamingResponse(
+        stream_gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.delete("/reports/{report_id}/followups")
+def clear_followups(request: Request, report_id: str):
+    """清空指定报告的追问历史。"""
+    stock_followup.clear_thread(report_id)
+    return {"ok": True}

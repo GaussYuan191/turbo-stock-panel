@@ -131,8 +131,8 @@ export function StockAnalysis() {
     }
   }
 
-  const doAnalysis = async () => {
-    const r = await startAnalysis(symbol, name)
+  const doAnalysis = async (mode: 'auto' | 'full' | 'incremental' = 'auto') => {
+    const r = await startAnalysis(symbol, name, '', mode)
     if (r.error) toast(r.error, 'error')
   }
 
@@ -241,7 +241,8 @@ export function StockAnalysis() {
         <ConfirmModal
           report={confirmReport}
           onView={() => { openHistoryReport(confirmReport.id); setConfirmReport(null) }}
-          onRedo={async () => { setConfirmReport(null); await doAnalysis() }}
+          onIncremental={async () => { setConfirmReport(null); await doAnalysis('incremental') }}
+          onRedo={async () => { setConfirmReport(null); await doAnalysis('full') }}
           onClose={() => setConfirmReport(null)}
         />
       )}
@@ -411,6 +412,16 @@ function HistorySidebar() {
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-xs font-medium text-foreground truncate">{r.name || r.symbol}</span>
                       <span className="text-[10px] font-mono text-muted shrink-0">{r.symbol}</span>
+                      {r.analysis_mode === 'incremental' && (
+                        <span className="shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1 py-0 text-[9px] text-sky-700 dark:text-sky-300">
+                          增量
+                        </span>
+                      )}
+                      {r.state_tag && (
+                        <span className="shrink-0 rounded border border-border/60 bg-elevated px-1 py-0 text-[9px] text-secondary">
+                          {r.state_tag}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted">
                       <span>{fmtRelative(r.created_at)}</span>
@@ -439,9 +450,10 @@ function HistorySidebar() {
 }
 
 // ===== 二次确认弹窗 =====
-function ConfirmModal({ report, onView, onRedo, onClose }: {
+function ConfirmModal({ report, onView, onIncremental, onRedo, onClose }: {
   report: { id: string; created_at: string; focus: string }
   onView: () => void
+  onIncremental: () => void
   onRedo: () => void
   onClose: () => void
 }) {
@@ -459,15 +471,19 @@ function ConfirmModal({ report, onView, onRedo, onClose }: {
           最近一次报告生成于 <span className="text-foreground">{fmtRelative(report.created_at)}</span>。
         </p>
         {report.focus && <p className="text-xs text-muted mb-1">关注点: {report.focus}</p>}
-        <p className="text-xs text-muted mb-4">可直接查看历史,或重新生成一份新报告。</p>
-        <div className="flex gap-2">
+        <p className="text-xs text-muted mb-4">可直接查看并追问历史报告，或基于上次结论做增量连续分析。</p>
+        <div className="flex flex-wrap gap-2">
           <button onClick={onView}
-            className="flex-1 h-8 rounded-lg bg-elevated border border-border text-xs text-secondary hover:text-foreground transition-colors">
-            查看历史
+            className="flex-1 min-w-[84px] h-8 rounded-lg bg-elevated border border-border text-xs text-secondary hover:text-foreground transition-colors">
+            查看/追问
+          </button>
+          <button onClick={onIncremental}
+            className="flex-1 min-w-[96px] h-8 rounded-lg bg-gradient-to-r from-sky-500/20 to-blue-500/15 border border-sky-500/35 text-xs text-sky-700 dark:text-sky-300 hover:from-sky-500/30 transition-all">
+            增量分析
           </button>
           <button onClick={onRedo}
-            className="flex-1 h-8 rounded-lg bg-gradient-to-r from-sky-500/20 to-blue-500/15 border border-sky-500/35 text-xs text-sky-700 dark:text-sky-300 hover:from-sky-500/30 transition-all">
-            重新分析
+            className="h-8 px-3 rounded-lg bg-elevated/60 border border-border/70 text-xs text-muted hover:text-foreground transition-colors">
+            全量重跑
           </button>
         </div>
       </div>

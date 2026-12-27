@@ -191,6 +191,13 @@ _SYSTEM_PROMPT = """你是一位拥有 15 年 A 股一线研究经验的技术�
 现在请基于下方数据进行分析。"""
 
 
+_INCREMENTAL_PROMPT_ADDON = """## 跨次分析连续性要求
+用户消息中附带了「跨次分析连续性核验（程序计算）」区块时：
+- 请在完整报告最前面(或「关注重点回应」之后)先输出 `### 0. 🔄 连续性核验与增量变化`（3-5 条要点），明确对照上次报告日期、状态、区间涨跌幅、关键支撑/压力位是否突破/跌破/回踩收回，以及 MA20 相对位置变化。
+- 若为增量连续分析(`incremental`)，重点聚焦新增交易日带来的结构演进与证伪情况，未发生明显变化的常规指标保持精简客观即可。
+- 严格遵循核心红线：依然不输出任何买卖、仓位、止损或操作指令。"""
+
+
 # ================================================================
 # 用户消息构建
 # ================================================================
@@ -234,21 +241,36 @@ def _build_user_prompt(
     asset_type: str = "stock",
     paper_positions: list[dict] | None = None,
     raw_close: float | None = None,
+    *,
+    continuity_block: str = "",
+    bar_facts_block: str = "",
+    analysis_mode: str = "full",
 ) -> str:
-    """构建用户消息:标的 + 价位摘要 + 技术指标 JSON + 财务摘要 + 关注点 (+ 虚拟持仓)。
+    """构建用户消息:标的 + 价位摘要 + 连续性核验 + 确定性K线事实 + 技术指标 JSON + 财务摘要 + 关注点 (+ 虚拟持仓)。
 
     asset_type 用于区分无财务数据时的文案:指数/ETF 无财务是常态,不走 Free 文案。
     """
+    window_label = (
+        f"最近 {len(kline_tail)} 个交易日增量窗口,升序"
+        if analysis_mode == "incremental"
+        else f"最近 {_KLINE_WINDOW} 个交易日,升序"
+    )
     parts: list[str] = [
         f"标的标准代码: {symbol}",
         f"关键价位概览: {summarize_levels(levels, close)}",
+    ]
+    if continuity_block:
+        parts.extend(["", continuity_block])
+    if bar_facts_block:
+        parts.extend(["", bar_facts_block])
+    parts.extend([
         "",
         "以下是该标的最近日 K 数据(JSON,含 OHLCV 与已计算的技术指标。"
-        f"最近 {_KLINE_WINDOW} 个交易日,升序):",
+        f"{window_label}):",
         "```json",
         json.dumps(kline_tail, ensure_ascii=False),
         "```",
-    ]
+    ])
 
     has_fin = any(fins.values())
     if has_fin:
@@ -320,15 +342,29 @@ async def analyze_stock_stream(
     data_dir: Path,
     symbol: str,
     focus: str = "",
+    *,
+    mode: str = "auto",
+    parent_report_id: str | None = None,
 ) -> AsyncIterator[str]:
     """流式个股分析:yield 出每个 NDJSON 事件。
 
     协议(与 financial_analyzer 一致,前端解析无差异):
-      {"type":"meta","symbol","summary","levels"}  数据 + 价位摘要
+      {"type":"meta","symbol","summary","levels","close","as_of","analysis_mode",...}
       {"type":"delta","content":"..."}             逐 chunk 文本
       {"type":"error","message":"..."}
       {"type":"done"}
     """
+    from app.services import stock_reports
+    from app.services.stock_continuity import (
+        _iso_date,
+        build_continuity_context,
+        compact_continuity_meta,
+        find_previous_report,
+        format_continuity_prompt_block,
+        format_recent_bar_facts_block,
+        incremental_kline_window,
+    )
+
     # 1. 加载 K 线
     df = _load_kline(repo, symbol)
     if df.is_empty():
@@ -341,10 +377,33 @@ async def analyze_stock_stream(
     # 2. 价位计算(基于 K 线)
     levels = compute_levels(df)
     close = float(df.tail(1)["close"][0]) if "close" in df.columns else None
+    as_of = _iso_date(df.tail(1)["date"][0]) if "date" in df.columns else ""
 
     # 3. 财务(辅助)。ETF/指数无公司报表, 跳过扫描, 由提示词走对应常态文案。
     asset_type = repo.resolve_asset_type(symbol)
     fins = {} if asset_type in {"etf", "index"} else _load_financials(data_dir, symbol)
+
+    # 3.5 连续性评估与增量窗口决策
+    prev_report = (
+        stock_reports.get_report(parent_report_id)
+        if parent_report_id
+        else find_previous_report(symbol)
+    )
+    continuity_ctx = build_continuity_context(
+        df,
+        prev_report,
+        data_dir=data_dir,
+        symbol=symbol,
+        asset_type=asset_type,
+        mode=mode,
+    )
+    effective_mode = continuity_ctx["effective_mode"]
+    continuity_meta = compact_continuity_meta(continuity_ctx)
+    if effective_mode == "incremental" and continuity_ctx.get("bars_elapsed") is not None:
+        win = incremental_kline_window(int(continuity_ctx["bars_elapsed"]), df.height)
+        df_for_llm = df.tail(win)
+    else:
+        df_for_llm = df
 
     # 4. meta
     yield json.dumps({
@@ -353,6 +412,11 @@ async def analyze_stock_stream(
         "summary": summarize_levels(levels, close),
         "levels": levels,
         "close": close,
+        "as_of": as_of,
+        "analysis_mode": effective_mode,
+        "parent_report_id": continuity_ctx.get("parent_report_id"),
+        "continuity": continuity_meta,
+        "kline_bars_sent": df_for_llm.height,
     }, ensure_ascii=False)
 
     # 5+6. 构建提示词 + 流式调用 LLM(整体 try-except,任何异常都 yield error,避免前端卡死)
@@ -373,14 +437,32 @@ async def analyze_stock_stream(
         # 浮盈口径用 raw: 持仓成本不复权, 与前复权 close 混算会在除权后失真
         raw_close = float(df.tail(1)["raw_close"][0]) if "raw_close" in df.columns else None
 
-        kline_tail = _clean_rows(df, _KLINE_KEEP_COLS)
-        user_prompt = _build_user_prompt(kline_tail, fins, levels, close, symbol, focus,
-                                         asset_type=asset_type, paper_positions=paper_positions,
-                                         raw_close=raw_close)
+        kline_tail = _clean_rows(df_for_llm, _KLINE_KEEP_COLS)
+        continuity_block = format_continuity_prompt_block(continuity_ctx) if continuity_ctx["has_previous"] else ""
+        bar_facts_block = format_recent_bar_facts_block(df, count=5)
+        system_prompt = (
+            f"{_SYSTEM_PROMPT}\n\n{_INCREMENTAL_PROMPT_ADDON}"
+            if continuity_ctx["has_previous"]
+            else _SYSTEM_PROMPT
+        )
+        user_prompt = _build_user_prompt(
+            kline_tail,
+            fins,
+            levels,
+            close,
+            symbol,
+            focus,
+            asset_type=asset_type,
+            paper_positions=paper_positions,
+            raw_close=raw_close,
+            continuity_block=continuity_block,
+            bar_facts_block=bar_facts_block,
+            analysis_mode=effective_mode,
+        )
         got_content = False
         async for delta in stream_ai_text(
             [
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.5,

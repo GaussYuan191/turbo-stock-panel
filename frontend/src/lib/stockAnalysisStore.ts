@@ -1,5 +1,12 @@
 import { useSyncExternalStore } from 'react'
-import { api, friendlyStreamError, type PriceLevel, type LevelType } from './api'
+import {
+  api,
+  friendlyStreamError,
+  type PriceLevel,
+  type LevelType,
+  type StockAnalysisMode,
+  type StockContinuitySummary,
+} from './api'
 
 /**
  * AI 个股分析 —— 全局任务/报告 store(与 aiReportStore 解耦、并行存在)。
@@ -26,6 +33,11 @@ export interface ActiveTask {
     summary?: string
     levels?: Record<LevelType, PriceLevel[]>
     close?: number | null
+    as_of?: string
+    analysis_mode?: 'full' | 'incremental'
+    parent_report_id?: string | null
+    continuity?: StockContinuitySummary | null
+    kline_bars_sent?: number
   } | null
   createdAt: number
   savedReportId?: string
@@ -42,6 +54,11 @@ export interface HistoryReport {
   summary?: string
   close?: number | null
   levels?: Record<LevelType, PriceLevel[]>
+  as_of?: string
+  analysis_mode?: 'full' | 'incremental'
+  parent_report_id?: string | null
+  continuity?: StockContinuitySummary | null
+  state_tag?: string
   created_at: string
 }
 
@@ -158,7 +175,12 @@ export async function findTodayReport(symbol: string): Promise<HistoryReport | n
   return history.find(r => r.symbol === symbol && (r.created_at ?? '').slice(0, 10) === today) ?? null
 }
 
-export async function startAnalysis(symbol: string, name: string, focus = ''): Promise<{ id?: string; error?: string }> {
+export async function startAnalysis(
+  symbol: string,
+  name: string,
+  focus = '',
+  mode: StockAnalysisMode = 'auto',
+): Promise<{ id?: string; error?: string }> {
   const existing = activeTasks.find(t => t.symbol === symbol && (t.phase === 'loading' || t.phase === 'streaming'))
   if (existing) {
     activeDialogTaskId = existing.id
@@ -186,7 +208,7 @@ export async function startAnalysis(symbol: string, name: string, focus = ''): P
 
   const controller = new AbortController()
   controllers.set(id, controller)
-  void runStream(id, symbol, name, focus, controller)
+  void runStream(id, symbol, name, focus, mode, controller)
   return { id }
 }
 
@@ -197,17 +219,35 @@ export function cancelAnalysis(id: string) {
   controllers.get(id)?.abort()
 }
 
-async function runStream(id: string, symbol: string, _name: string, focus: string, controller: AbortController) {
+async function runStream(
+  id: string,
+  symbol: string,
+  _name: string,
+  focus: string,
+  mode: StockAnalysisMode,
+  controller: AbortController,
+) {
   try {
     let firstDelta = true
     let completed = false
-    for await (const chunk of api.stockAnalyzeStream(symbol, focus, controller.signal)) {
+    for await (const chunk of api.stockAnalyzeStream(symbol, focus, controller.signal, mode)) {
       if (controller.signal.aborted) return
       const cur = activeTasks.find(t => t.id === id)
       if (!cur) return
       switch (chunk.type) {
         case 'meta':
-          patchTask(id, { meta: { summary: chunk.summary, levels: chunk.levels, close: chunk.close } })
+          patchTask(id, {
+            meta: {
+              summary: chunk.summary,
+              levels: chunk.levels,
+              close: chunk.close,
+              as_of: chunk.as_of,
+              analysis_mode: chunk.analysis_mode,
+              parent_report_id: chunk.parent_report_id,
+              continuity: chunk.continuity,
+              kline_bars_sent: chunk.kline_bars_sent,
+            },
+          })
           break
         case 'delta':
           if (firstDelta) { patchTask(id, { phase: 'streaming' }); firstDelta = false }
@@ -231,9 +271,17 @@ async function runStream(id: string, symbol: string, _name: string, focus: strin
       patchTask(id, { phase: 'done' })
       try {
         const res = await api.stockAnalysisReportSave({
-          symbol: final.symbol, name: final.name, focus: final.focus,
-          content: final.content, summary: final.meta?.summary ?? '',
-          close: final.meta?.close ?? null, levels: final.meta?.levels,
+          symbol: final.symbol,
+          name: final.name,
+          focus: final.focus,
+          content: final.content,
+          summary: final.meta?.summary ?? '',
+          close: final.meta?.close ?? null,
+          levels: final.meta?.levels,
+          as_of: final.meta?.as_of ?? '',
+          analysis_mode: final.meta?.analysis_mode ?? 'full',
+          parent_report_id: final.meta?.parent_report_id ?? null,
+          continuity: final.meta?.continuity ?? null,
         })
         if (res.report) {
           patchTask(id, { savedReportId: res.report.id })

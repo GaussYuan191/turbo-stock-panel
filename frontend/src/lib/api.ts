@@ -268,6 +268,78 @@ export interface StockLevels {
   series?: LevelSeries
 }
 
+export type StockAnalysisMode = 'auto' | 'full' | 'incremental'
+
+export interface StockContinuityLevelCheck {
+  side: 'resistance' | 'support'
+  label: string
+  value: number
+  status: 'broken_up' | 'broken_down' | 'tested_held' | 'tested_rejected' | 'intact'
+  verdict: string
+}
+
+export interface StockContinuitySummary {
+  has_previous: boolean
+  requested_mode?: StockAnalysisMode
+  effective_mode?: 'full' | 'incremental'
+  eligible_incremental?: boolean
+  mode_reason?: string
+  parent_report_id?: string | null
+  prev_as_of?: string
+  curr_as_of?: string
+  bars_elapsed?: number | null
+  aligned?: boolean
+  prev_close?: number | null
+  curr_close?: number | null
+  price_change_pct?: number | null
+  prev_state?: string
+  level_checks?: StockContinuityLevelCheck[]
+  ma20_shift?: string
+  status?: 'no_previous' | 'unchanged' | 'levels_tested' | 'structure_broken'
+  thesis_count?: number
+  criteria_count?: number
+}
+
+export interface StockFollowupSnapshot {
+  as_of?: string
+  close?: number | null
+  delta_vs_report_pct?: number | null
+  bar_pattern?: string
+  bars_since_report?: number
+  vs_ma20?: string
+}
+
+export interface StockFollowupTurn {
+  id: string
+  question: string
+  answer: string
+  snapshot?: StockFollowupSnapshot
+  prefix_hash?: string
+  prefix_cache_eligible?: boolean
+  approx_tokens?: number
+  created_at: string
+}
+
+export interface StockFollowupThread {
+  report_id: string
+  symbol: string
+  prefix_hash: string
+  anchor_k1?: {
+    date?: string
+    open?: number | null
+    high?: number | null
+    low?: number | null
+    close?: number | null
+    candle_dir?: string
+    bar_pattern?: string
+    body_ratio?: number | null
+    upper_wick_ratio?: number | null
+    lower_wick_ratio?: number | null
+    vs_ma20?: string
+  } | null
+  turns: StockFollowupTurn[]
+}
+
 export interface AiStockReport {
   id: string
   symbol: string
@@ -277,6 +349,11 @@ export interface AiStockReport {
   summary?: string
   close?: number | null
   levels?: Record<LevelType, PriceLevel[]>
+  as_of?: string
+  analysis_mode?: 'full' | 'incremental'
+  parent_report_id?: string | null
+  continuity?: StockContinuitySummary | null
+  state_tag?: string
   created_at: string
 }
 
@@ -6542,6 +6619,9 @@ export const api = {
   stockAnalysisLevels: (symbol: string, days = 120) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
 
+  stockAnalysisContinuity: (symbol: string, mode: StockAnalysisMode = 'auto') =>
+    request<StockContinuitySummary>(`/api/stock-analysis/continuity?symbol=${encodeURIComponent(symbol)}&mode=${mode}`),
+
   stockAnalysisReportsList: () =>
     request<{ reports: AiStockReport[] }>('/api/stock-analysis/reports'),
 
@@ -6549,6 +6629,11 @@ export const api = {
     symbol: string; name?: string; focus?: string; content: string
     summary?: string; close?: number | null
     levels?: Record<LevelType, PriceLevel[]>
+    as_of?: string
+    analysis_mode?: 'full' | 'incremental'
+    parent_report_id?: string | null
+    continuity?: StockContinuitySummary | null
+    state_tag?: string
   }) =>
     request<{ ok: boolean; report: AiStockReport }>('/api/stock-analysis/reports', {
       method: 'POST', body: JSON.stringify(r),
@@ -6557,23 +6642,92 @@ export const api = {
   stockAnalysisReportDelete: (reportId: string) =>
     request<{ ok: boolean }>(`/api/stock-analysis/reports/${encodeURIComponent(reportId)}`, { method: 'DELETE' }),
 
+  stockFollowupsGet: (reportId: string) =>
+    request<StockFollowupThread>(`/api/stock-analysis/reports/${encodeURIComponent(reportId)}/followups`),
+
+  stockFollowupsClear: (reportId: string) =>
+    request<{ ok: boolean }>(`/api/stock-analysis/reports/${encodeURIComponent(reportId)}/followups`, {
+      method: 'DELETE',
+    }),
+
+  /**
+   * 报告后自由追问 — NDJSON 流式调用(Prefix Cache + 幻觉隔离)。
+   */
+  async *stockFollowupStream(reportId: string, question: string, signal?: AbortSignal): AsyncGenerator<{
+    type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
+    report_id?: string
+    symbol?: string
+    turn_index?: number
+    prefix_hash?: string
+    prefix_cache_eligible?: boolean
+    approx_tokens?: number
+    snapshot?: StockFollowupSnapshot
+    content?: string
+    message?: string
+    turn?: StockFollowupTurn
+  }> {
+    const res = await fetch(`/api/stock-analysis/reports/${encodeURIComponent(reportId)}/followups`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+      signal,
+    })
+    if (!res.ok) {
+      let detail = ''
+      try { const j = JSON.parse(await res.text()); detail = j.detail ?? j.message ?? '' } catch { /* ignore */ }
+      const msg = detail || `${res.status} ${res.statusText}`
+      toast(msg, 'error')
+      throw new Error(msg)
+    }
+    if (!res.body) throw new Error('响应无 body')
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (!s) continue
+        try { yield JSON.parse(s) } catch { /* ignore */ }
+      }
+    }
+    if (buf.trim()) {
+      try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
+    }
+  },
+
   /**
    * AI 个股四维分析 — 流式调用(NDJSON,与财务分析同协议)。
-   * meta 里额外带 levels(关键价位)供图表回放。
+   * meta 里额外带 levels(关键价位)、continuity(跨次连续性核验) 与 analysis_mode。
    */
-  async *stockAnalyzeStream(symbol: string, focus?: string, signal?: AbortSignal): AsyncGenerator<{
+  async *stockAnalyzeStream(
+    symbol: string,
+    focus?: string,
+    signal?: AbortSignal,
+    mode: StockAnalysisMode = 'auto',
+  ): AsyncGenerator<{
     type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
     symbol?: string
     summary?: string
     levels?: Record<LevelType, PriceLevel[]>
     close?: number | null
+    as_of?: string
+    analysis_mode?: 'full' | 'incremental'
+    parent_report_id?: string | null
+    continuity?: StockContinuitySummary | null
+    kline_bars_sent?: number
     content?: string
     message?: string
   }> {
     const res = await fetch('/api/stock-analysis/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbol, focus: focus ?? '' }),
+      body: JSON.stringify({ symbol, focus: focus ?? '', mode }),
       signal,
     })
     if (!res.ok) {
