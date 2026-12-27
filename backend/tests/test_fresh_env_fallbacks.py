@@ -376,3 +376,58 @@ def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkey
     assert actions["financials"] is True
     assert index_called == [True]
     fs.ensure_missing_tables.assert_called_once()
+
+
+def test_auto_bootstrap_self_heals_instruments_missing_listing_date(tmp_path, monkeypatch):
+    import polars as pl
+
+    from app.services import auto_bootstrap, instrument_sync, strategy_cache
+
+    monkeypatch.setattr(auto_bootstrap, "_daily_source_usable", lambda _c: False)
+    monkeypatch.setattr(auto_bootstrap, "_financial_source_usable", lambda _c: False)
+    sync_calls = []
+    cache_clears = []
+    monkeypatch.setattr(instrument_sync, "sync_instruments", lambda _d: (sync_calls.append(True) or 500))
+    monkeypatch.setattr(strategy_cache, "clear_cache", lambda _d: cache_clears.append(True))
+
+    bad_inst = pl.DataFrame({
+        "symbol": [f"{i:06d}.SZ" for i in range(500)],
+        "listing_date": pl.Series([None] * 500, dtype=pl.String),
+        "float_shares": [1e8] * 500,
+    })
+    repo = _empty_repo(tmp_path)
+    repo.get_instruments = lambda: bad_inst
+    repo.reload_instruments = lambda: None
+    state = SimpleNamespace(repo=repo, capabilities=SimpleNamespace(), financial_scheduler=None)
+
+    actions = auto_bootstrap.run_auto_bootstrap(state)
+    assert actions["instruments"] is True
+    assert sync_calls == [True]
+    assert cache_clears == [True]
+
+
+def test_daily_data_signature_tracks_instruments_and_financials(tmp_path):
+    import time
+
+    from app.services.strategy_fingerprint import daily_data_signature
+
+    enr = tmp_path / "kline_daily_enriched" / "date=2026-12-25"
+    enr.mkdir(parents=True)
+    (enr / "part.parquet").write_bytes(b"daily-v1")
+    inst = tmp_path / "instruments" / "instruments.parquet"
+    inst.parent.mkdir(parents=True)
+    inst.write_bytes(b"inst-v1")
+    metrics = tmp_path / "financials" / "metrics" / "part.parquet"
+    metrics.parent.mkdir(parents=True)
+    metrics.write_bytes(b"metrics-v1")
+
+    sig1 = daily_data_signature(tmp_path, "stock")
+    time.sleep(0.02)
+    inst.write_bytes(b"inst-v2-with-listing-date")
+    sig2 = daily_data_signature(tmp_path, "stock")
+    assert sig2 != sig1
+
+    time.sleep(0.02)
+    metrics.write_bytes(b"metrics-v2-with-ratios-and-more")
+    sig3 = daily_data_signature(tmp_path, "stock")
+    assert sig3 != sig2

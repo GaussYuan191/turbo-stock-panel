@@ -504,3 +504,90 @@ def test_metrics_fallback_cpd_continues_to_next_batches(monkeypatch):
     assert set(df["symbol"].to_list()) == {"000001.SZ", "000021.SZ"}
     assert "eps_basic" in df.columns
     assert "eps" not in df.columns
+
+
+def test_enrich_stock_listing_dates_backfills_from_orginfo(monkeypatch):
+    """新浪兜底缺少 listing_date 时，通过 RPT_F10_BASIC_ORGINFO 批量补齐。"""
+    provider = PublicChinaProvider()
+
+    def fake_eastmoney(_url, params, finance=False):
+        assert finance is True
+        assert params["reportName"] == "RPT_F10_BASIC_ORGINFO"
+        return {
+            "result": {
+                "data": [
+                    {"SECUCODE": "000001.SZ", "LISTING_DATE": "1991-04-03 00:00:00"},
+                    {"SECUCODE": "600519.SH", "LISTING_DATE": "2001-08-27 00:00:00"},
+                ]
+            }
+        }
+
+    monkeypatch.setattr(provider, "_eastmoney", fake_eastmoney)
+    items = [
+        {"symbol": "000001.SZ", "ext": {"listing_date": None}},
+        {"symbol": "600519.SH", "ext": {"listing_date": None}},
+        {"symbol": "000002.SZ", "ext": {"listing_date": "1991-01-29"}},
+    ]
+    out = provider._enrich_stock_listing_dates(items)
+    assert out[0]["ext"]["listing_date"] == "1991-04-03"
+    assert out[1]["ext"]["listing_date"] == "2001-08-27"
+    assert out[2]["ext"]["listing_date"] == "1991-01-29"
+
+
+def test_metrics_fallback_cpd_fetches_extra_ratios_and_paginates(monkeypatch):
+    """RPT_LICO_FN_CPD 降级源应提取 gross_margin/revenue_yoy/net_income_yoy 并派生 net_margin，且支持翻页。"""
+    provider = PublicChinaProvider()
+    pages_seen = []
+
+    def fake_eastmoney(_url, params, finance=False):
+        assert finance is True
+        assert params["reportName"] == "RPT_LICO_FN_CPD"
+        page = params["pageNumber"]
+        pages_seen.append(page)
+        if page == 1:
+            return {
+                "result": {
+                    "pages": 2,
+                    "data": [{
+                        "SECUCODE": "600519.SH",
+                        "REPORTDATE": "2026-09-30 00:00:00",
+                        "NOTICE_DATE": "2026-10-31 00:00:00",
+                        "BASIC_EPS": 51.53,
+                        "WEIGHTAVG_ROE": 24.47,
+                        "BPS": 216.95,
+                        "XSMLL": 89.58,
+                        "YSTZ": 1.82,
+                        "SJLTZ": -0.25,
+                        "TOTAL_OPERATE_INCOME": 100.0,
+                        "PARENT_NETPROFIT": 40.0,
+                    }],
+                }
+            }
+        return {
+            "result": {
+                "pages": 2,
+                "data": [{
+                    "SECUCODE": "000001.SZ",
+                    "REPORTDATE": "2026-09-30 00:00:00",
+                    "NOTICE_DATE": "2026-10-28 00:00:00",
+                    "BASIC_EPS": 1.2,
+                    "WEIGHTAVG_ROE": 9.0,
+                    "BPS": 15.0,
+                    "XSMLL": None,
+                    "YSTZ": -2.0,
+                    "SJLTZ": 3.5,
+                    "TOTAL_OPERATE_INCOME": 200.0,
+                    "PARENT_NETPROFIT": 50.0,
+                }],
+            }
+        }
+
+    monkeypatch.setattr(provider, "_eastmoney", fake_eastmoney)
+    df = provider._get_metrics_fallback_cpd(["600519.SH", "000001.SZ"], limit=1)
+    assert pages_seen == [1, 2]
+    rows = {r["symbol"]: r for r in df.to_dicts()}
+    assert rows["600519.SH"]["gross_margin"] == pytest.approx(89.58)
+    assert rows["600519.SH"]["revenue_yoy"] == pytest.approx(1.82)
+    assert rows["600519.SH"]["net_income_yoy"] == pytest.approx(-0.25)
+    assert rows["600519.SH"]["net_margin"] == pytest.approx(40.0)
+    assert rows["000001.SZ"]["net_margin"] == pytest.approx(25.0)

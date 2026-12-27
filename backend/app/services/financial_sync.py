@@ -352,6 +352,17 @@ def incomplete_financial_tables(
             and df["symbol"].n_unique() < 100
         ):
             missing.append(table)
+            continue
+        if table == "metrics" and universe_size >= 500:
+            # 早期 CPD 降级仅写入 5 列，缺少核心财务比率列时视为残缺自动重拉。
+            required_cols = {"bps", "roe", "gross_margin", "revenue_yoy", "net_income_yoy"}
+            try:
+                schema_names = set(pl.scan_parquet(path, glob=False).collect_schema().names())
+            except Exception:  # noqa: BLE001
+                missing.append(table)
+                continue
+            if not required_cols.issubset(schema_names):
+                missing.append(table)
     return missing
 
 
@@ -490,10 +501,13 @@ class FinancialScheduler:
     def _publish_updated(self) -> None:
         try:
             from app.api.data import invalidate_data_cache
+            from app.services import strategy_cache
             from app.services.screener import ScreenerService
 
             invalidate_data_cache("financials")
             ScreenerService.clear_history_cache("stock")
+            if self._data_dir is not None:
+                strategy_cache.clear_cache(self._data_dir)
             qs = getattr(self._app_state, "quote_service", None) if self._app_state is not None else None
             if qs:
                 qs.notify_data_updated("daily")

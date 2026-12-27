@@ -39,6 +39,7 @@
 
 接口、UI 操作和安装步骤以上面的使用及开发文档为准。以下材料保留设计取舍和当时的验证条件。
 
+- [新环境与打包 exe 后端数据故障复盘与防复发清单](./fresh-env-data-pitfalls.md)
 - [投研工作台优化开发任务清单（含首轮验收用例）](./research-workbench-backlog.md)
 - [扩展分层设计](./ext-architecture-plan.md) · [开放接口路线图](./open-platform-plan.md)
 - [RT-ResearchFlow 页面迁移计划](./rt-researchflow-migration-plan.md)

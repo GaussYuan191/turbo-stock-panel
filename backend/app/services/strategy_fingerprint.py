@@ -105,8 +105,8 @@ def global_strategy_fingerprint(engine: Any, data_dir: Path) -> str:
 
 
 def daily_data_signature(data_dir: Path, asset_type: str = "stock") -> str:
-    """Latest enriched partition date + parquet stat signature."""
-    subdir = "kline_daily_enriched" if asset_type == "stock" else "etf_daily_enriched"
+    """Latest enriched partition date + parquet stat signature (plus instruments/financials for stock)."""
+    subdir = "kline_daily_enriched" if asset_type == "stock" else "kline_etf_enriched"
     base = data_dir / subdir
     if not base.exists():
         return "missing"
@@ -122,4 +122,15 @@ def daily_data_signature(data_dir: Path, asset_type: str = "stock") -> str:
     if latest_dir is None:
         return "empty"
     st = _stat_sig(latest_dir / "part.parquet")
-    return f"{latest_name}:{st[0]}:{st[1]}"
+    base_sig = f"{latest_name}:{st[0]}:{st[1]}"
+    if asset_type != "stock":
+        return base_sig
+    extra_parts = [
+        f"inst:{_stat_sig(data_dir / 'instruments' / 'instruments.parquet')}",
+        *[
+            f"{tbl}:{_stat_sig(data_dir / 'financials' / tbl / 'part.parquet')}"
+            for tbl in ("metrics", "income", "balance_sheet", "cash_flow", "shares", "dividends")
+        ],
+    ]
+    extra_digest = hashlib.md5("|".join(extra_parts).encode("utf-8")).hexdigest()[:10]
+    return f"{base_sig}:{extra_digest}"

@@ -29,6 +29,21 @@ def _financial_source_usable(capset) -> bool:
     return bool((capset is not None and capset.has(Cap.FINANCIAL)) or _financial_is_custom())
 
 
+def _instruments_need_enrichment(df) -> bool:
+    """判定个股维表是否为空或关键静态字段大面积缺失（如新浪兜底未补齐 listing_date/float_shares）。"""
+    if df is None or df.is_empty():
+        return True
+    if df.height < 100:
+        return False
+    for col in ("listing_date", "float_shares"):
+        if col not in df.columns:
+            return True
+        non_null = df.height - int(df[col].null_count())
+        if non_null < int(df.height * 0.5):
+            return True
+    return False
+
+
 def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> dict[str, bool]:
     """执行一次启动期缺失数据检测与后台补齐。
 
@@ -53,15 +68,20 @@ def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> 
         stop.wait(0.5)
     if stop.is_set():
         return actions
-    if repo.get_instruments().is_empty():
+    if _instruments_need_enrichment(repo.get_instruments()):
         try:
-            from app.services import instrument_sync
+            from app.api.data import invalidate_data_cache
+            from app.services import instrument_sync, strategy_cache
+            from app.services.screener import ScreenerService
 
             rows = instrument_sync.sync_instruments(data_dir)
             if rows:
                 repo.reload_instruments()
+                invalidate_data_cache("instruments")
+                ScreenerService.clear_history_cache("stock")
+                strategy_cache.clear_cache(data_dir)
                 actions["instruments"] = True
-                logger.info("auto_bootstrap: 补齐个股维表 %d 只", rows)
+                logger.info("auto_bootstrap: 补齐/修复个股维表 %d 只", rows)
         except Exception as exc:  # noqa: BLE001
             logger.warning("auto_bootstrap: 补齐个股维表失败: %s", exc)
 

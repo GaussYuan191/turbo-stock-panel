@@ -3879,7 +3879,7 @@ def _build_basic_filter_mask_uncached(market: MarketDataMatrix, config: dict) ->
     min_listing_age = listing_age_days(config)
     if min_listing_age:
         listing = market.fields.get(LISTING_ORDINAL_FIELD)
-        if listing is None:
+        if listing is None or not np.isfinite(listing).any():
             logger.warning("exclude_new_days 未执行：缺少上市日期维表，结果不构成过滤通过证据")
         else:
             signal_ord = np.array(

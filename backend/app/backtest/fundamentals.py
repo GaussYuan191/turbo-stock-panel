@@ -278,17 +278,26 @@ def _build_derived_table(data_dir: Path) -> pl.DataFrame | None:
         return None
 
     inc_map = _read_statement(inc_path, ("revenue", "net_income_attributable"))
-    bs_map = _read_statement(bs_path, ("total_assets",))
+    bs_cols: tuple[str, ...] = ("total_assets",)
+    if bs_path.exists():
+        try:
+            bs_schema = pl.scan_parquet(bs_path, glob=False).collect_schema().names()
+            if "total_liabilities" in bs_schema:
+                bs_cols = ("total_assets", "total_liabilities")
+        except (OSError, pl.exceptions.PolarsError):
+            pass
+    bs_map = _read_statement(bs_path, bs_cols)
     cf_map = _read_statement(cf_path, ("net_operating_cash_flow",))
 
     symbols = sorted(set(inc_map) | set(bs_map) | set(cf_map))
     if not symbols:
         return None
 
+    helper_cols = ("_debt_ratio_bs", "_net_margin_inc")
     out_rows: dict[str, list[Any]] = {
         "symbol": [],
         "announce_date": [],
-        **{col: [] for col in _DERIVED_COLUMNS},
+        **{col: [] for col in (*_DERIVED_COLUMNS, *helper_cols)},
     }
     for sym in symbols:
         s_inc = inc_map.get(sym, {})
@@ -303,6 +312,7 @@ def _build_derived_table(data_dir: Path) -> pl.DataFrame | None:
         latest_cf_p: tuple[int, int] | None = None
         latest_bs_p: tuple[int, int] | None = None
         latest_assets: float | None = None
+        latest_liab: float | None = None
 
         for ann in ann_dates:
             for pk, vals in s_inc.get(ann, ()):
@@ -322,9 +332,11 @@ def _build_derived_table(data_dir: Path) -> pl.DataFrame | None:
                     latest_cf_p = pk
             for pk, vals in s_bs.get(ann, ()):
                 a = vals["total_assets"]
+                liab = vals.get("total_liabilities")
                 if latest_bs_p is None or pk >= latest_bs_p:
                     latest_bs_p = pk
                     latest_assets = a
+                    latest_liab = liab
 
             rev_ttm = _compute_ttm(rev_ytd, latest_inc_p) if latest_inc_p is not None else None
             prof_ttm = _compute_ttm(ni_ytd, latest_inc_p) if latest_inc_p is not None else None
@@ -347,6 +359,23 @@ def _build_derived_table(data_dir: Path) -> pl.DataFrame | None:
                 if ocf_ttm is not None and latest_assets is not None and latest_assets > 0.0
                 else None
             )
+            debt_ratio_bs = (
+                latest_liab / latest_assets * 100.0
+                if (
+                    latest_assets is not None
+                    and latest_assets > 0.0
+                    and latest_liab is not None
+                    and latest_liab >= 0.0
+                )
+                else None
+            )
+            inc_rev = rev_ytd.get(latest_inc_p) if latest_inc_p is not None else None
+            inc_ni = ni_ytd.get(latest_inc_p) if latest_inc_p is not None else None
+            net_margin_inc = (
+                inc_ni / inc_rev * 100.0
+                if (inc_rev is not None and inc_rev > 0.0 and inc_ni is not None)
+                else None
+            )
 
             out_rows["symbol"].append(sym)
             out_rows["announce_date"].append(ann)
@@ -358,11 +387,13 @@ def _build_derived_table(data_dir: Path) -> pl.DataFrame | None:
             out_rows["ocf_assets_ttm"].append(ocf_assets)
             out_rows["q_sales_yoy"].append(q_sales)
             out_rows["q_profit_yoy"].append(q_profit)
+            out_rows["_debt_ratio_bs"].append(debt_ratio_bs)
+            out_rows["_net_margin_inc"].append(net_margin_inc)
 
     if not out_rows["symbol"]:
         return None
     schema: dict[str, Any] = {"symbol": pl.Utf8, "announce_date": pl.Utf8}
-    for col in _DERIVED_COLUMNS:
+    for col in (*_DERIVED_COLUMNS, *helper_cols):
         schema[col] = pl.Float64
     return (
         pl.DataFrame(out_rows, schema=schema)
@@ -545,7 +576,7 @@ def _snapshot_ipc_path(data_dir: Path, sig: tuple) -> Path:
     fp = hashlib.sha256(json.dumps(sig, default=str).encode("utf-8")).hexdigest()[:16]
     cache_dir = data_dir / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir / f"fundamentals_snapshot_v1_{fp}.ipc"
+    return cache_dir / f"fundamentals_snapshot_v2_{fp}.ipc"
 
 
 def _write_snapshot_ipc(data_dir: Path, path: Path, snapshot: pl.DataFrame) -> None:
@@ -555,7 +586,7 @@ def _write_snapshot_ipc(data_dir: Path, path: Path, snapshot: pl.DataFrame) -> N
     try:
         snapshot.write_ipc(tmp, compression="uncompressed")
         os.replace(tmp, path)
-        for old in path.parent.glob("fundamentals_snapshot_v1_*.ipc"):
+        for old in path.parent.glob("fundamentals_snapshot_v*.ipc"):
             if old != path:
                 old.unlink(missing_ok=True)
     except OSError as exc:
@@ -603,11 +634,19 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
     except (OSError, pl.exceptions.PolarsError) as exc:
         logger.warning("读取财务指标快照失败: %s", exc)
         return None
-    needed = {"symbol", "announce_date", *_METRICS_COLUMNS}
-    if not needed.issubset(frame.columns):
-        logger.warning("财务指标快照缺少列: %s", sorted(needed - set(frame.columns)))
+    required_keys = {"symbol", "announce_date"}
+    if not required_keys.issubset(frame.columns):
+        logger.warning("财务指标快照缺少必要列: %s", sorted(required_keys - set(frame.columns)))
         return None
 
+    missing_metrics = [col for col in _METRICS_COLUMNS if col not in frame.columns]
+    if missing_metrics:
+        # 降级源 (如 RPT_LICO_FN_CPD) 可能缺部分指标列：缺失列严格补 null (绝不填 0)，
+        # 避免因缺个别非必需列而整份丢弃全部 6 张财务/分红表。
+        logger.info("财务指标快照缺少部分指标列 (将保持 null 并尝试从三表推导): %s", missing_metrics)
+        frame = frame.with_columns([pl.lit(None, dtype=pl.Float64).alias(col) for col in missing_metrics])
+
+    needed = required_keys | set(_METRICS_COLUMNS)
     has_period = "period_end" in frame.columns
     select_cols = sorted(needed | ({"period_end"} if has_period else set()))
     sort_cols = ["symbol", "_announce", "_period"] if has_period else ["symbol", "_announce"]
@@ -668,6 +707,17 @@ def load_fundamental_snapshot(data_dir: Path | None) -> pl.DataFrame | None:
             .with_columns(pl.col("_announce").cast(pl.Utf8).alias("announce_date"))
             .sort(["symbol", "_announce"])
         )
+        coalesce_exprs = []
+        if "_debt_ratio_bs" in merged.columns:
+            coalesce_exprs.append(
+                pl.coalesce(pl.col("debt_to_asset_ratio"), pl.col("_debt_ratio_bs")).alias("debt_to_asset_ratio")
+            )
+        if "_net_margin_inc" in merged.columns:
+            coalesce_exprs.append(
+                pl.coalesce(pl.col("net_margin"), pl.col("_net_margin_inc")).alias("net_margin")
+            )
+        if coalesce_exprs:
+            merged = merged.with_columns(coalesce_exprs).drop(["_debt_ratio_bs", "_net_margin_inc"], strict=False)
         snapshot = merged
 
     dividends = _build_dividend_table(data_dir)

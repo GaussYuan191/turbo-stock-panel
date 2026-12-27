@@ -2056,8 +2056,12 @@ class StrategyEngine:
             date_col = "date" if "date" in df.columns else "datetime"
             if "listing_date" in df.columns and date_col in df.columns:
                 listed = listing_date_expr(df.schema["listing_date"])
-                as_of = pl.col(date_col).cast(pl.Date, strict=False)
-                exprs.append(((as_of - listed).dt.total_days() >= min_listing_age).fill_null(False))
+                has_any_listed = bool(df.select(listed.is_not_null().any()).item()) if not df.is_empty() else True
+                if has_any_listed:
+                    as_of = pl.col(date_col).cast(pl.Date, strict=False)
+                    exprs.append(((as_of - listed).dt.total_days() >= min_listing_age).fill_null(False))
+                else:
+                    logger.warning("exclude_new_days 未执行：上市日期维表全为空，结果不构成过滤通过证据")
             else:
                 logger.warning("exclude_new_days 未执行：缺少上市日期或信号日期，结果不构成过滤通过证据")
         if bf.get("exclude_st"):

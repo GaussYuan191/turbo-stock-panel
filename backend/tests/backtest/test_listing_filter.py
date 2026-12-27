@@ -169,3 +169,30 @@ def test_daily_snapshot_and_polars_feature_loader_gate(tmp_path):
     )
     actual = prepared.sort(["date", "symbol"])
     assert _polars_mask(actual) == np.asarray(expected).ravel().tolist()
+
+
+def test_all_null_listing_date_degrades_with_warning_instead_of_zeroing_market(caplog):
+    """整表 listing_date 全为空时应记警告并跳过过滤，而非把 100% 全市场过滤成 0 信号；部分为空仍严格拒绝。"""
+    all_null_inst = pl.DataFrame({
+        "symbol": SYMBOLS,
+        "listing_date": pl.Series([None] * len(SYMBOLS), dtype=pl.String),
+    })
+    panel = _join_instruments(_panel([MONDAY]), all_null_inst)
+    caplog.clear()
+    assert _polars_mask(panel) == [True] * len(SYMBOLS)
+    assert "exclude_new_days 未执行" in caplog.text
+
+    caplog.clear()
+    market = attach_matrix_listing_dates(build_market_data_matrix(_panel([MONDAY])), all_null_inst)
+    assert build_basic_filter_mask(market, FILTER).all()
+    assert "exclude_new_days 未执行" in caplog.text
+
+    # 只要维表里至少有 1 条有效上市日期，未知个股仍必须严格拒绝
+    partial_inst = pl.DataFrame({
+        "symbol": SYMBOLS,
+        "listing_date": ["2000-01-01", None, None, None],
+    })
+    partial_panel = _join_instruments(_panel([MONDAY]), partial_inst)
+    assert _polars_mask(partial_panel) == [True, False, False, False]
+    partial_market = attach_matrix_listing_dates(build_market_data_matrix(_panel([MONDAY])), partial_inst)
+    assert build_basic_filter_mask(partial_market, FILTER).tolist() == [[True, False, False, False]]

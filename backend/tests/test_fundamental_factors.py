@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 
 from app.backtest.fundamentals import (
     FUNDAMENTAL_FACTOR_NAMES,
@@ -292,3 +293,47 @@ def test_financial_sync_merge_unknown_announce_date_does_not_win():
     row = fs._merge_report_history(old_missing, revised).to_dicts()[0]
     assert row["announce_date"] == "2026-02-01"
     assert row["roe"] == 9.5
+
+
+def test_load_snapshot_handles_cpd_partial_metrics_and_derives_from_statements(tmp_path: Path):
+    """降级 metrics 缺列时不得返回 None 丢弃全部 6 表，且从三表点时补齐 debt_to_asset_ratio 与 net_margin。"""
+    fin = tmp_path / "financials"
+    for name in ("metrics", "income", "balance_sheet"):
+        (fin / name).mkdir(parents=True, exist_ok=True)
+    # 模拟旧 CPD 降级产出的 5 列 metrics（无 gross_margin/net_margin/debt_to_asset_ratio/yoy）
+    pl.DataFrame({
+        "symbol": ["600519.SH"],
+        "period_end": ["2026-09-30"],
+        "announce_date": ["2026-10-31"],
+        "eps_basic": [51.53],
+        "roe": [24.47],
+        "bps": [216.95],
+        "revenue": [100.0],
+        "net_profit": [40.0],
+    }).write_parquet(fin / "metrics" / "part.parquet")
+    pl.DataFrame({
+        "symbol": ["600519.SH"],
+        "period_end": ["2026-09-30"],
+        "announce_date": ["2026-10-31"],
+        "revenue": [100.0],
+        "net_income_attributable": [40.0],
+    }).write_parquet(fin / "income" / "part.parquet")
+    pl.DataFrame({
+        "symbol": ["600519.SH"],
+        "period_end": ["2026-09-30"],
+        "announce_date": ["2026-10-31"],
+        "total_assets": [200.0],
+        "total_liabilities": [50.0],
+    }).write_parquet(fin / "balance_sheet" / "part.parquet")
+
+    snap = load_fundamental_snapshot(tmp_path)
+    assert snap is not None and snap.height == 1
+    row = snap.to_dicts()[0]
+    assert row["bps"] == pytest.approx(216.95)
+    assert row["roe"] == pytest.approx(24.47)
+    assert row["debt_to_asset_ratio"] == pytest.approx(25.0)
+    assert row["net_margin"] == pytest.approx(40.0)
+    # 无法推导的缺失列必须为 None，绝不能填 0
+    assert row["gross_margin"] is None
+    assert row["revenue_yoy"] is None
+    assert row["net_income_yoy"] is None

@@ -39,6 +39,8 @@ _INSTRUMENT_FILTERS = {
     "index": "m:1+t:1,m:0+t:5",
 }
 _FRAME_BATCH = 20
+_LISTING_BATCH = 100
+_LISTING_WORKERS = 4
 _STOCK_FACTOR_WORKERS = 6
 _STOCK_FACTOR_RETRY_SECONDS = 30 * 60
 _TENCENT_DAILY_LIMIT = 640
@@ -316,7 +318,67 @@ class PublicChinaProvider:
             )
             items = self._sina_instruments(asset_type)
         if asset_type == "stock":
-            return self._enrich_stock_shares(items)
+            items = self._enrich_stock_shares(items)
+            return self._enrich_stock_listing_dates(items)
+        return items
+
+    def _enrich_stock_listing_dates(self, items: list[dict]) -> list[dict]:
+        """从东财 datacenter-web RPT_F10_BASIC_ORGINFO 批量补齐 A 股真实上市日期。
+
+        新浪行情中心名单不含 listing_date; 若全表 listing_date 为空，新股过滤
+        exclude_new_days 会将全部标的误判为未知并过滤掉，导致全市场 0 信号。
+        """
+        missing: dict[str, dict] = {}
+        for item in items:
+            ext = item.setdefault("ext", {})
+            if not ext.get("listing_date"):
+                sym = item.get("symbol")
+                if sym:
+                    missing[str(sym)] = ext
+        if not missing:
+            return items
+        symbols = sorted(missing.keys())
+        batches = [symbols[i : i + _LISTING_BATCH] for i in range(0, len(symbols), _LISTING_BATCH)]
+
+        def _fetch_batch(batch: list[str]) -> list[tuple[str, str]]:
+            sym_filter = ",".join(f'"{s}"' for s in batch)
+            payload = self._eastmoney(
+                _FINANCIAL_URL,
+                {
+                    "reportName": "RPT_F10_BASIC_ORGINFO",
+                    "columns": "SECUCODE,LISTING_DATE",
+                    "filter": f"(SECUCODE in ({sym_filter}))",
+                    "pageNumber": 1,
+                    "pageSize": 200,
+                },
+                finance=True,
+            )
+            found: list[tuple[str, str]] = []
+            for row in (payload.get("result") or {}).get("data") or []:
+                sym = str(row.get("SECUCODE") or "").strip()
+                listed = _iso_date(row.get("LISTING_DATE"))
+                if sym and listed is not None:
+                    found.append((sym, listed.isoformat()))
+            return found
+
+        filled = 0
+        try:
+            if len(batches) <= 1:
+                batch_results = [_fetch_batch(b) for b in batches]
+            else:
+                with ThreadPoolExecutor(max_workers=_LISTING_WORKERS) as pool:
+                    batch_results = list(pool.map(_fetch_batch, batches))
+        except Exception as exc:  # noqa: BLE001 — 上市日期补全失败不阻断维表同步
+            logger.warning("RPT_F10_BASIC_ORGINFO 补齐上市日期失败 (%d/%d): %s", filled, len(missing), exc)
+            return items
+        for found in batch_results:
+            for sym, iso in found:
+                ext = missing.get(sym)
+                if ext is not None and not ext.get("listing_date"):
+                    ext["listing_date"] = iso
+                    filled += 1
+        if filled:
+            logger.info("public_cn 上市日期补齐完成: %d/%d 只", filled, len(missing))
         return items
 
     def _enrich_stock_shares(self, items: list[dict]) -> list[dict]:
@@ -1336,12 +1398,31 @@ class PublicChinaProvider:
         limit = 1 if latest_only else 8
         rows = []
         consecutive_batch_errors = 0
+        mainfinadata_failures = 0
         for index in range(0, len(targets), _FRAME_BATCH):
             batch = targets[index : index + _FRAME_BATCH]
             selected: dict[str, set[date]] = {symbol: set() for symbol in batch}
             symbol_filter = ",".join(f'"{symbol}"' for symbol in batch)
             page = 1
             batch_ok = False
+            if table == "metrics" and mainfinadata_failures >= 3:
+                try:
+                    fb = self._get_metrics_fallback_cpd(batch, limit=limit)
+                except ProviderRequestError as exc:
+                    fb = pl.DataFrame()
+                    consecutive_batch_errors += 1
+                    if len(targets) <= _FRAME_BATCH or consecutive_batch_errors >= 5:
+                        raise exc
+                    logger.warning(
+                        "财务表 metrics 降级批次 %d/%d 失败 (连续 %d), 跳过继续: %s",
+                        index // _FRAME_BATCH + 1,
+                        (len(targets) + _FRAME_BATCH - 1) // _FRAME_BATCH,
+                        consecutive_batch_errors, exc,
+                    )
+                if not fb.is_empty():
+                    rows.extend(fb.to_dicts())
+                    consecutive_batch_errors = 0
+                continue
             while True:
                 params = {
                     "reportName": report,
@@ -1360,6 +1441,7 @@ class PublicChinaProvider:
                         result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
                     except ProviderRequestError as exc:
                         if table == "metrics":
+                            mainfinadata_failures += 1
                             # 东财 RPT_F10_FINANCE_MAINFINADATA 繁忙时降级到 RPT_LICO_FN_CPD，
                             # 仅替代当前批次并继续拉取后续批次，不得提前 return 丢掉全市场。
                             try:
@@ -1380,6 +1462,8 @@ class PublicChinaProvider:
                             consecutive_batch_errors, exc,
                         )
                         break
+                if table == "metrics":
+                    mainfinadata_failures = 0
                 batch_ok = True
                 if not result:
                     break
@@ -1422,39 +1506,59 @@ class PublicChinaProvider:
             "BASIC_EPS": "eps_basic",
             "WEIGHTAVG_ROE": "roe",
             "BPS": "bps",
+            "XSMLL": "gross_margin",
+            "YSTZ": "revenue_yoy",
+            "SJLTZ": "net_income_yoy",
             "TOTAL_OPERATE_INCOME": "revenue",
             "PARENT_NETPROFIT": "net_profit",
         }
         selected: dict[str, set[date]] = {symbol: set() for symbol in batch}
         rows = []
-        params = {
-            "reportName": "RPT_LICO_FN_CPD",
-            "columns": "SECUCODE,REPORTDATE,NOTICE_DATE,UPDATE_DATE," + ",".join(cpd_fields),
-            "filter": f"(SECUCODE in ({symbol_filter}))",
-            "sortColumns": "REPORTDATE,SECUCODE,NOTICE_DATE",
-            "sortTypes": "-1,1,-1",
-            "pageNumber": 1,
-            "pageSize": 250,
-        }
-        result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
-        for item in (result or {}).get("data") or []:
-            symbol = item.get("SECUCODE")
-            period = _iso_date(item.get("REPORTDATE"))
-            notice = _iso_date(item.get("NOTICE_DATE"))
-            if symbol not in selected or notice is None or period is None or notice < period:
-                continue
-            if len(selected[symbol]) == limit or period in selected[symbol]:
-                continue
-            update = _iso_date(item.get("UPDATE_DATE"))
-            rows.append(
-                {
-                    "symbol": symbol,
-                    "period_end": period.isoformat(),
-                    "announce_date": max(notice, update or notice).isoformat(),
-                    **{key: _number(item.get(src)) for src, key in cpd_fields.items()},
-                }
-            )
-            selected[symbol].add(period)
+        page = 1
+        while True:
+            params = {
+                "reportName": "RPT_LICO_FN_CPD",
+                "columns": "SECUCODE,REPORTDATE,NOTICE_DATE,UPDATE_DATE," + ",".join(cpd_fields),
+                "filter": f"(SECUCODE in ({symbol_filter}))",
+                "sortColumns": "REPORTDATE,SECUCODE,NOTICE_DATE",
+                "sortTypes": "-1,1,-1",
+                "pageNumber": page,
+                "pageSize": 250,
+            }
+            result = self._eastmoney(_FINANCIAL_URL, params, finance=True).get("result")
+            if not result:
+                break
+            data = result.get("data") or []
+            for item in data:
+                symbol = item.get("SECUCODE")
+                period = _iso_date(item.get("REPORTDATE"))
+                notice = _iso_date(item.get("NOTICE_DATE"))
+                if symbol not in selected or notice is None or period is None or notice < period:
+                    continue
+                if len(selected[symbol]) == limit or period in selected[symbol]:
+                    continue
+                update = _iso_date(item.get("UPDATE_DATE"))
+                parsed = {key: _number(item.get(src)) for src, key in cpd_fields.items()}
+                rev = parsed.get("revenue")
+                net = parsed.get("net_profit")
+                parsed["net_margin"] = (
+                    (net / rev * 100.0)
+                    if (rev is not None and rev > 0 and net is not None)
+                    else None
+                )
+                rows.append(
+                    {
+                        "symbol": symbol,
+                        "period_end": period.isoformat(),
+                        "announce_date": max(notice, update or notice).isoformat(),
+                        **parsed,
+                    }
+                )
+                selected[symbol].add(period)
+            pages = int(result.get("pages") or 1)
+            if page >= pages or all(len(periods) == limit for periods in selected.values()):
+                break
+            page += 1
         return pl.DataFrame(rows, infer_schema_length=None)
 
     def _get_dividends(self, symbols, latest_only=False):
