@@ -858,6 +858,10 @@ def _save_strategy_code(req: StrategyCodeSaveRequest, request: Request, *, legac
     data_dir = _data_dir(request)
     result = save_strategy_code_core(req, engine, data_dir, legacy_ai_path=legacy_ai_path)
     _invalidate_strategy_runtime(request)
+    if req.mode == "create" and not result.get("research_only"):
+        from app.strategy import paper_watch
+
+        paper_watch.sync_from_state(request.app.state, data_dir)
     return result
 
 
@@ -950,6 +954,14 @@ def save_strategy_code_core(
     # 登记加入时间 (策略库「按加入时间排序」的依据; 幂等, 已登记不动)
     with contextlib.suppress(Exception):
         strategy_pool.register(sid)
+
+    if req.mode == "create" and not prepared["meta"].get("research_only", False):
+        try:
+            from app.strategy import paper_strategy_sync
+
+            paper_strategy_sync.ensure_strategy_account(data_dir, sid, name=prepared["meta"].get("name"))
+        except Exception as e:  # noqa: BLE001 — 辅助建户不阻断策略保存
+            logger.warning("paper strategy auto-create failed for %s (ignored): %s", sid, e)
 
     return {
         "ok": True,
@@ -1053,15 +1065,25 @@ async def apply_strategy_bundle(
 
 def _apply_strategy_bundle(request: Request, data: bytes, allow_overwrite: bool):
     service = _bundle_service()
+    engine = getattr(request.app.state, "strategy_engine", None)
+    before_ids = {s["id"] for s in engine.list_strategies()} if engine is not None else set()
     try:
         result = service.apply_bundle(data, allow_overwrite=allow_overwrite)
     except service.StrategyBundleError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     hints = result.get("reload_hints") or {}
     if hints.get("strategies"):
-        engine = getattr(request.app.state, "strategy_engine", None)
         if engine is not None:
             engine.reload()
+            from app.strategy import paper_strategy_sync
+
+            data_dir = _data_dir(request)
+            for strat in engine.list_strategies():
+                sid = strat.get("id")
+                if sid and sid not in before_ids:
+                    paper_strategy_sync.ensure_strategy_account_from_state(
+                        request.app.state, data_dir, sid, name=strat.get("name")
+                    )
     return result
 
 
@@ -1360,6 +1382,11 @@ def _save_composite_strategy(req: StrategyCompositeSaveRequest, request: Request
     with contextlib.suppress(Exception):
         strategy_pool.register(sid)
 
+    if req.mode == "create":
+        from app.strategy import paper_strategy_sync
+
+        paper_strategy_sync.ensure_strategy_account_from_state(request.app.state, data_dir, sid, name=req.name)
+
     return {
         "ok": True,
         "strategy_id": sid,
@@ -1433,6 +1460,11 @@ def publish_ai_strategy(strategy_id: str, request: Request):
     # 发布即进入公开库, 登记加入时间 (幂等)
     with contextlib.suppress(Exception):
         strategy_pool.register(sid)
+    from app.strategy import paper_strategy_sync
+
+    paper_strategy_sync.ensure_strategy_account_from_state(
+        request.app.state, _data_dir(request), sid, name=loaded.meta.get("name")
+    )
     return {"ok": True, "strategy_id": sid}
 
 

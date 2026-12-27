@@ -1706,7 +1706,7 @@ class QuoteService:
             if stock_ready and self._app_state is not None:
                 try:
                     from app.strategy import paper as paper_trading
-                    from app.strategy import paper_auto
+                    from app.strategy import paper_auto, paper_strategy_runner
                     data_dir = self._app_state.repo.store.data_dir
                     snapshot = dict(zip(
                         enriched_today["symbol"].to_list(),
@@ -1717,9 +1717,30 @@ class QuoteService:
                     for acc_id in paper_trading.list_account_ids(data_dir):
                         paper_events.extend(
                             paper_trading.evaluate_intraday(data_dir, snapshot, account_id=acc_id))
-                        if execution_events:
-                            created = paper_auto.on_rule_events(data_dir, execution_events, account_id=acc_id)
+                    strategy_engine = getattr(self._app_state, "strategy_engine", None)
+                    runner_active = strategy_engine is not None
+                    if runner_active:
+                        paper_events.extend(
+                            paper_strategy_runner.tick_intraday(
+                                data_dir,
+                                self._app_state.repo,
+                                strategy_engine,
+                                enriched_today,
+                                enriched_date,
+                            )
+                        )
+                    rule_only_events = (
+                        [ev for ev in execution_events if ev.get("source") != "strategy"]
+                        if runner_active
+                        else execution_events
+                    )
+                    if rule_only_events:
+                        for acc_id in paper_trading.list_account_ids(data_dir):
+                            created = paper_auto.on_rule_events(data_dir, rule_only_events, account_id=acc_id)
                             paper_events.extend(paper_auto.auto_order_events(created, account_id=acc_id))
+                            if any(o.get("order_type") == "market" for o in created):
+                                paper_events.extend(
+                                    paper_trading.evaluate_intraday(data_dir, snapshot, account_id=acc_id))
                     # 成交/自动跟单下单推送 (V3): 复用监控中心既有管道 —— SSE toast /
                     # 语音 (前端按 source 拼文案) / 系统通知 / alert_store 留痕 /
                     # Webhook。全部静默降级。

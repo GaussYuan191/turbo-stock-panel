@@ -91,6 +91,50 @@ def _last_close(data_dir: Path, symbol: str, asset_type: str) -> float | None:
     return float(df["close"][0])
 
 
+def _settled_price_map(request: Request, data_dir: Path, symbols: set[str]) -> dict[str, float]:
+    """收盘/非交易时段持仓估值用最新定版 raw_close 映射 (内存缓存优先, 缺失回落日线)."""
+    if not symbols:
+        return {}
+    out: dict[str, float] = {}
+    repo = getattr(request.app.state, "repo", None)
+    if repo is not None and hasattr(repo, "get_enriched_latest"):
+        try:
+            import polars as pl
+
+            df = repo.get_enriched_latest()
+            if df is not None and not df.is_empty():
+                price_col = "raw_close" if "raw_close" in df.columns else ("close" if "close" in df.columns else None)
+                if price_col is not None:
+                    sub = df.filter(pl.col("symbol").is_in(list(symbols))).select(["symbol", price_col])
+                    for sym, px in zip(sub["symbol"].to_list(), sub[price_col].to_list(), strict=False):
+                        if sym and px is not None and float(px) > 0:
+                            out[str(sym)] = float(px)
+        except Exception:  # noqa: BLE001 — 软降级逐只回落日线
+            pass
+    for sym in symbols - out.keys():
+        asset_type = _resolve_asset_type(request, sym)
+        px = _last_close(data_dir, sym, asset_type)
+        if px is not None and px > 0:
+            out[sym] = px
+    return out
+
+
+def _compact_sync_state(state: dict | None) -> dict | None:
+    if not state:
+        return None
+    return {
+        "last_run_date": state.get("last_run_date"),
+        "last_run_at": state.get("last_run_at"),
+        "last_run_mode": state.get("last_run_mode"),
+        "last_signal_count": int(state.get("last_signal_count") or 0),
+        "last_buy_count": int(state.get("last_buy_count") or 0),
+        "last_sell_count": int(state.get("last_sell_count") or 0),
+        "last_pending_count": int(state.get("last_pending_count") or 0),
+        "last_picks": list(state.get("last_picks") or []),
+        "last_error": state.get("last_error"),
+    }
+
+
 @router.get("/accounts")
 def list_accounts(request: Request):
     """账户列表 (带最新净值摘要, 供前端切换器)。"""
@@ -138,8 +182,10 @@ def overview(request: Request, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
     """总览: 现金 + 持仓估值 + 账户状态。
 
     盘中(交易时段且实时快照就绪)用当日实时 raw_close 估算 (estimating=true),
-    其余时刻用最近日线收盘价 (与收盘定版口径一致)。
+    其余时刻用最近定版日线 raw_close (与收盘定版口径一致, estimating=false)。
     """
+    from app.strategy import paper_strategy_runner
+
     data_dir = _data_dir(request)
     acc_id = _acc(request, account)
     acc = paper.get_account(data_dir, acc_id)
@@ -147,6 +193,7 @@ def overview(request: Request, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
         return {"initialized": False, "account_id": acc_id}
     ov = paper.overview(data_dir, account_id=acc_id)
     ov["fees"] = {k: acc[k] for k in ("commission_pct", "stamp_tax_pct", "slippage_bps")}
+    sync_state = _compact_sync_state(paper_strategy_runner.load_sync_state(data_dir, acc_id))
 
     # 盘中实时估算: 从行情服务的当日 enriched 快照取 raw_close (软失败, 降级日线)
     qs = getattr(request.app.state, "quote_service", None)
@@ -158,9 +205,20 @@ def overview(request: Request, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
                 snapshot = dict(zip(enriched["symbol"].to_list(), enriched["raw_close"].to_list(), strict=False))
                 live = paper.overview(data_dir, snapshot, account_id=acc_id)
                 live["fees"] = ov["fees"]
+                live["sync_state"] = sync_state
                 return live
         except Exception as e:
             logger.warning("paper overview 实时估算失败, 降级日线口径: %s", e)
+    if ov.get("holdings"):
+        syms = {str(h["symbol"]) for h in ov["holdings"] if h.get("symbol")}
+        settled = _settled_price_map(request, data_dir, syms)
+        if settled:
+            mtm = paper.overview(data_dir, settled, account_id=acc_id)
+            mtm["fees"] = ov["fees"]
+            mtm["estimating"] = False
+            mtm["sync_state"] = sync_state
+            return mtm
+    ov["sync_state"] = sync_state
     return ov
 
 
@@ -235,15 +293,23 @@ def compare_accounts(request: Request):
     """横向对比全部账户: 概览 + 回合统计 + 定版净值 (供对比表与净值叠加图)。
 
     净值给全量定版序列, 前端做归一化 (起点=1) 后多账户叠加。
-    对比增量字段 (holdings_count/created_at/last_nav_date/day_change_pct/auto_rules)
-    为加法扩展, 旧前端忽略不影响。
+    对比增量字段 (holdings_count/created_at/last_nav_date/day_change_pct/auto_rules/strategy_id)
+    及 missing_strategies 为加法扩展, 旧前端忽略不影响。
     """
-    from app.strategy import paper_auto
+    from app.strategy import paper_auto, paper_strategy_runner, paper_strategy_sync
 
     data_dir = _data_dir(request)
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
+    missing_strategies: list[dict[str, str]] = []
+    if strategy_engine is not None:
+        try:
+            missing_strategies = paper_strategy_sync.missing_strategy_accounts(data_dir, strategy_engine)
+        except Exception as e:  # noqa: BLE001 — 软失败不影响对比榜单
+            logger.warning("paper compare missing_strategies failed (ignored): %s", e)
+
     account_ids = paper.list_account_ids(data_dir)
     if not account_ids:
-        return {"accounts": []}
+        return {"accounts": [], "missing_strategies": missing_strategies}
 
     # 盘中实时估算: 当日 enriched 快照就绪时取一次 raw_close 映射, 之后每账户
     # 纯内存 overview (与 /overview 实时口径一致); 失败降级定版口径
@@ -260,14 +326,26 @@ def compare_accounts(request: Request):
         except Exception as e:  # noqa: BLE001 — 快照来源不定 (行情服务/数据缺失), 软失败降级定版口径
             logger.warning("paper compare 实时快照不可用, 用定版口径: %s", e)
 
+    # 非盘中时统一查一次最新定版 raw_close, 确保收市后持仓盈亏与市值准确反映最新收盘
+    settled_prices: dict[str, float] | None = None
+    if live_snapshot is None:
+        all_held: set[str] = set()
+        for aid in account_ids:
+            for sym, pos in paper.load_positions(data_dir, aid).items():
+                if pos.get("qty", 0) > 0:
+                    all_held.add(str(sym))
+        if all_held:
+            settled_prices = _settled_price_map(request, data_dir, all_held)
+
     rows = []
     for acc_id in account_ids:
         acc = paper.get_account(data_dir, acc_id)
         if acc is None:
             continue
-        ov = paper.overview(data_dir, account_id=acc_id)
+        ov = paper.overview(data_dir, settled_prices, account_id=acc_id)
         if not ov.get("initialized"):
             continue  # 空壳目录 (懒创建) 不进对比
+        ov["estimating"] = False
         st = paper.stats(data_dir, acc_id)
         initial = float(acc.get("initial_cash") or 0)
         nav_rows = paper.load_nav(data_dir, acc_id)
@@ -275,6 +353,8 @@ def compare_accounts(request: Request):
         if len(nav_rows) >= 2 and float(nav_rows[-2]["nav"] or 0) > 0:
             day_change_pct = round((float(nav_rows[-1]["nav"]) / float(nav_rows[-2]["nav"]) - 1) * 100, 2)
         rules = paper_auto.load_auto_rules(data_dir, acc_id)
+        strat_rule = next((r for r in rules if r.get("match_kind") == "strategy"), None)
+        sync_state = _compact_sync_state(paper_strategy_runner.load_sync_state(data_dir, acc_id))
         # 盘中估算字段 (加法扩展): live_* 为快照价口径, 旧前端忽略不影响
         live_total = live_pnl_pct = None
         if live_snapshot is not None and acc.get("status") == "active":
@@ -320,8 +400,21 @@ def compare_accounts(request: Request):
                 for r in rules
             ],
             "auto_enabled": sum(1 for r in rules if r.get("enabled")),
+            "strategy_id": (
+                str(acc.get("strategy_id") or "").strip()
+                or next(
+                    (
+                        str(r.get("match_id") or "").strip()
+                        for r in rules
+                        if r.get("match_kind") == "strategy" and str(r.get("match_id") or "").strip()
+                    ),
+                    None,
+                )
+            ),
+            "order_type": strat_rule.get("order_type") if strat_rule else None,
+            "sync_state": sync_state,
         })
-    return {"accounts": rows}
+    return {"accounts": rows, "missing_strategies": missing_strategies}
 
 
 @router.post("/rebuild")
@@ -389,6 +482,41 @@ def create_auto_rule(request: Request, body: AutoRuleModel, account: str = Query
 def set_auto_rule_enabled(request: Request, rule_id: str, enabled: bool, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
     from app.strategy import paper_auto, paper_watch
     rule = paper_auto.set_enabled(_data_dir(request), rule_id, enabled, _acc(request, account))
+    if rule is None:
+        raise HTTPException(status_code=404, detail=f"规则不存在: {rule_id}")
+    paper_watch.sync_from_state(request.app.state, _data_dir(request))
+    return {"rule": rule}
+
+
+class AutoRulePatchModel(BaseModel):
+    name: str | None = None
+    side: str | None = None
+    size_mode: str | None = None
+    size_value: float | None = None
+    order_type: str | None = None
+    cooldown_days: int | None = None
+    max_positions: int | None = None
+    enabled: bool | None = None
+
+
+@router.patch("/auto_rules/{rule_id}")
+def update_auto_rule(
+    request: Request,
+    rule_id: str,
+    body: AutoRulePatchModel,
+    account: str = Query(paper.DEFAULT_ACCOUNT_ID),
+):
+    from app.strategy import paper_auto, paper_watch
+
+    try:
+        rule = paper_auto.update_auto_rule(
+            _data_dir(request),
+            rule_id,
+            body.model_dump(exclude_none=True),
+            _acc(request, account),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     if rule is None:
         raise HTTPException(status_code=404, detail=f"规则不存在: {rule_id}")
     paper_watch.sync_from_state(request.app.state, _data_dir(request))
@@ -484,3 +612,108 @@ def arena_batch_create(request: Request, body: ArenaBatchModel):
 
     paper_watch.sync_from_state(request.app.state, data_dir)  # 绑定即评估
     return {"created": created}
+
+
+class SyncStrategiesModel(BaseModel):
+    initial_cash: float = 1_000_000.0
+    commission_pct: float = paper.DEFAULT_COMMISSION_PCT
+    stamp_tax_pct: float = paper.DEFAULT_STAMP_TAX_PCT
+    slippage_bps: float = paper.DEFAULT_SLIPPAGE_BPS
+    queue_limit_orders: bool = False
+    include_archived: bool = False
+
+
+@router.post("/sync_strategies")
+def sync_strategy_accounts(request: Request, body: SyncStrategiesModel | None = None):
+    """为尚未建立模拟盘追踪账户的启用中公开策略批量补建账户 (幂等)。"""
+    from app.strategy import paper_strategy_sync, paper_watch
+
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
+    if strategy_engine is None:
+        raise HTTPException(status_code=503, detail="策略引擎未就绪")
+    req = body or SyncStrategiesModel()
+    data_dir = _data_dir(request)
+    try:
+        created = paper_strategy_sync.sync_missing_strategy_accounts(
+            data_dir,
+            strategy_engine,
+            initial_cash=req.initial_cash,
+            commission_pct=req.commission_pct,
+            stamp_tax_pct=req.stamp_tax_pct,
+            slippage_bps=req.slippage_bps,
+            queue_limit_orders=req.queue_limit_orders,
+            include_archived=req.include_archived,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    paper_watch.sync_from_state(request.app.state, data_dir)
+    return {
+        "created": created,
+        "missing_strategies": paper_strategy_sync.missing_strategy_accounts(data_dir, strategy_engine),
+    }
+
+
+class RunStrategiesModel(BaseModel):
+    trade_date: str | None = None
+    account: str | None = None
+    force: bool = False
+    switch_next_open_to_market: bool = False
+
+
+@router.post("/run_strategies")
+def run_strategy_accounts(request: Request, body: RunStrategiesModel | None = None):
+    """立即执行自动策略跟踪 (当日实时/尾盘优先, 否则最近定版交易日)。"""
+    from datetime import date, time
+
+    from app.market_time import cn_now, cn_today
+    from app.strategy import paper_strategy_runner
+
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
+    if strategy_engine is None:
+        raise HTTPException(status_code=503, detail="策略引擎未就绪")
+    repo = getattr(request.app.state, "repo", None)
+    if repo is None:
+        raise HTTPException(status_code=503, detail="数据仓库未就绪")
+
+    req = body or RunStrategiesModel()
+    data_dir = _data_dir(request)
+    account_ids = [_acc(request, req.account)] if req.account else None
+    live_df = None
+    mode = "close"
+    if req.trade_date:
+        try:
+            target_date = date.fromisoformat(req.trade_date)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail="trade_date 须为 YYYY-MM-DD 格式") from e
+    else:
+        qs = getattr(request.app.state, "quote_service", None)
+        today = cn_today()
+        used_live = False
+        if qs is not None:
+            try:
+                enriched, enriched_date = qs.get_enriched_today()
+                if not enriched.is_empty() and enriched_date == today:
+                    target_date = today
+                    live_df = enriched
+                    mode = "tail" if cn_now().time() >= time(14, 30) else "intraday"
+                    used_live = True
+            except Exception as e:  # noqa: BLE001
+                logger.warning("paper run_strategies live check failed: %s", e)
+        if not used_live:
+            latest = repo.latest_enriched_date("stock") if hasattr(repo, "latest_enriched_date") else None
+            if latest is None:
+                raise HTTPException(status_code=400, detail="本地暂无可用日线数据，请先同步行情")
+            target_date = latest
+            mode = "close"
+
+    return paper_strategy_runner.run_for_date(
+        data_dir,
+        repo,
+        strategy_engine,
+        target_date,
+        mode=mode,
+        live_df=live_df,
+        account_ids=account_ids,
+        force=req.force,
+        switch_next_open_to_market=req.switch_next_open_to_market,
+    )

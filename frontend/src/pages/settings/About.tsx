@@ -50,7 +50,7 @@ export function SettingsAboutPanel() {
         {/* 版权署名 — 界面常驻, 避免仅存在于 LICENSE 文件时被整包删除 */}
         <div className="flex items-center justify-between gap-4 py-2">
           <div className="min-w-0">
-            <div className="text-sm text-foreground">© 2026 tick-stock-panel contributors</div>
+            <div className="text-sm text-foreground">© 2027 turbo-stock-panel contributors</div>
             <div className="text-[11px] text-muted">遵照 MIT 许可分发时须保留版权与许可声明</div>
           </div>
           <a

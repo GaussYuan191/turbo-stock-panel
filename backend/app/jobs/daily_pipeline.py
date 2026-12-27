@@ -776,8 +776,37 @@ def run_now(
     try:
         emit("paper_settle", 94, "模拟盘结算…")
         from app.strategy import paper as paper_trading
+        from app.strategy import paper_strategy_runner
+
+        # 先执行策略自动跟单 (当日收盘确认 → 当日持仓立即可见), 再跑常规结算
+        strategy_run_summary: dict | None = None
+        app_state = _get_app_state()
+        strategy_engine = getattr(app_state, "strategy_engine", None) if app_state is not None else None
+        if strategy_engine is not None:
+            try:
+                if repo.latest_enriched_date("stock") != today:
+                    repo.refresh_cache()
+                if repo.latest_enriched_date("stock") == today:
+                    strategy_run_summary = paper_strategy_runner.run_for_date(
+                        repo.store.data_dir,
+                        repo,
+                        strategy_engine,
+                        today,
+                        mode="close",
+                    )
+                    if strategy_run_summary.get("buys") or strategy_run_summary.get("sells"):
+                        logger.info("paper_strategy_run: %s", {
+                            k: strategy_run_summary.get(k) for k in ("trade_date", "evaluated", "buys", "sells", "pending")
+                        })
+            except Exception as exc:  # noqa: BLE001 — 软失败不阻断结算
+                logger.warning("paper_strategy_run failed (soft): %s", exc)
+
         # 逐账户结算 (账户间订单/台账隔离), 汇总合并供日志与结果展示
         totals = {"filled": 0, "expired": 0, "corp_actions": 0, "nav": None, "accounts": []}
+        if strategy_run_summary is not None:
+            totals["strategy_run"] = {
+                k: strategy_run_summary.get(k) for k in ("trade_date", "evaluated", "buys", "sells", "pending")
+            }
         for acc_id in paper_trading.list_account_ids(repo.store.data_dir):
             s = paper_trading.settle_day(repo.store.data_dir, today.isoformat(), account_id=acc_id)
             totals["filled"] += s.get("filled", 0)

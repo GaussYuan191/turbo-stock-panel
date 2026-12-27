@@ -188,6 +188,18 @@ class MiningCandidateService:
                     published_id,
                 )
             self._record_guardian_baseline(published_id, run_id, signature, summary, row)
+            if created:
+                try:
+                    from app.strategy import paper_strategy_sync
+
+                    strat_name = published_id
+                    try:
+                        strat_name = str(self.strategy_engine.get(published_id).meta.get("name") or published_id)
+                    except ValueError:
+                        pass
+                    paper_strategy_sync.ensure_strategy_account(self.data_dir, published_id, name=strat_name)
+                except Exception as exc:  # noqa: BLE001 — 辅助建户不阻断发布
+                    logger.warning("paper strategy auto-create failed for %s (ignored): %s", published_id, exc)
             return {"ok": True, "strategy_id": published_id}
 
     def _enforce_mined_slot_limit(self) -> None:

@@ -201,6 +201,18 @@ async def _application_lifespan(app: FastAPI):
         app.state.indicators_ready = True
         repo.read_store.ensure_fresh_async(repo)
 
+        def _paper_catchup() -> None:
+            try:
+                from app.strategy import paper_strategy_runner
+
+                paper_strategy_runner.run_catchup_if_needed(
+                    store.data_dir, repo, getattr(app.state, "strategy_engine", None)
+                )
+            except Exception as exc:  # noqa: BLE001 — 启动补跑软失败不阻断主流程
+                logger.warning("paper strategy catchup failed (ignored): %s", exc)
+
+        threading.Thread(target=_paper_catchup, name="paper-strategy-catchup", daemon=True).start()
+
     repo._on_warmup_done = _on_warmup_done  # noqa: SLF001
 
     # Polars 缓存预热 — enriched 的重计算 (107万行 compute_indicators) 推后台,
@@ -520,6 +532,15 @@ async def _application_lifespan(app: FastAPI):
         logger.info("monitor engine loaded: %d rules", monitor_engine.rule_count)
     except Exception as e:  # noqa: BLE001
         logger.warning("monitor engine load failed: %s", e)
+    # 首次安装: 无引导标记且无模拟账户时, 自动为启用中的公开策略建模拟盘追踪账户
+    try:
+        from app.strategy import paper_strategy_sync
+
+        bootstrapped = paper_strategy_sync.bootstrap_first_install(store.data_dir, strategy_engine)
+        if bootstrapped:
+            logger.info("paper strategy sync bootstrapped at startup: %d accounts", len(bootstrapped))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("paper strategy bootstrap failed (ignored): %s", e)
     # 模拟盘「绑定即评估」: 把账户绑定但无监控规则的策略注入评估循环
     # (set_rules 全量覆盖, 必须在其后注入; 失败不阻断启动)。
     try:

@@ -2381,6 +2381,30 @@ export interface PaperAccountSummary {
   created_at?: string
 }
 
+export interface PaperMissingStrategy {
+  id: string
+  name: string
+}
+
+export interface PaperCompareResponse {
+  accounts: PaperCompareRow[]
+  missing_strategies?: PaperMissingStrategy[]
+}
+
+export interface PaperSyncStrategiesRequest {
+  initial_cash?: number
+  commission_pct?: number
+  stamp_tax_pct?: number
+  slippage_bps?: number
+  queue_limit_orders?: boolean
+  include_archived?: boolean
+}
+
+export interface PaperSyncStrategiesResponse {
+  created: Array<{ account: string; strategy_id: string; name: string; rule_id: string }>
+  missing_strategies: PaperMissingStrategy[]
+}
+
 /** 多账户横向对比行 (GET /api/paper/compare): 概览 + 回合统计 + 定版净值
  *  holdings_count 起的对比字段为后端加法扩展, 旧响应可能缺失 → 可选 */
 export interface PaperCompareRow {
@@ -2407,8 +2431,11 @@ export interface PaperCompareRow {
   last_nav_date?: string | null
   /** 最近两个定版净值的涨跌 (百分数值, 1.5 = +1.5%) */
   day_change_pct?: number | null
-  auto_rules?: Array<{ name: string; match_kind: string; match_id: string; side: 'buy' | 'sell'; enabled: boolean }>
+  auto_rules?: Array<{ name: string; match_kind: string; match_id: string; side: 'buy' | 'sell' | 'auto'; enabled: boolean }>
   auto_enabled?: number
+  strategy_id?: string | null
+  order_type?: 'market' | 'next_open' | 'close' | null
+  sync_state?: PaperStrategySyncState | null
   /** 盘中实时估算 (后端增量, 当日快照就绪才有): live_* 为快照价口径 */
   live_total?: number | null
   live_pnl_pct?: number | null
@@ -2424,6 +2451,43 @@ export interface PaperRound {
   pnl: number
   pnl_pct: number
   holding_days: number
+}
+
+export interface PaperStrategySyncState {
+  last_run_date?: string | null
+  last_run_at?: string | null
+  last_run_mode?: 'intraday' | 'tail' | 'close' | string | null
+  last_signal_count: number
+  last_buy_count: number
+  last_sell_count: number
+  last_pending_count?: number
+  last_picks?: string[]
+  last_error?: string | null
+}
+
+export interface PaperRunStrategiesRequest {
+  trade_date?: string
+  account?: string
+  force?: boolean
+  switch_next_open_to_market?: boolean
+}
+
+export interface PaperRunStrategiesResponse {
+  trade_date: string
+  mode: string
+  evaluated: number
+  buys: number
+  sells: number
+  pending: number
+  accounts: Array<{
+    account: string
+    strategy_id: string
+    signals: number
+    buys: number
+    sells: number
+    pending: number
+    error: string | null
+  }>
 }
 
 /** 对比批量创建的单个来源 (POST /api/paper/arena/batch_create) */
@@ -2474,6 +2538,7 @@ export interface PaperOverview {
   estimating?: boolean
   holdings?: PaperHolding[]
   fees?: { commission_pct: number; stamp_tax_pct: number; slippage_bps: number }
+  sync_state?: PaperStrategySyncState | null
 }
 
 export interface PaperOrder {
@@ -7271,7 +7336,13 @@ export const api = {
     request<{ rounds: PaperRound[] }>(accUrl('/api/paper/rounds', account)),
 
   paperCompare: () =>
-    request<{ accounts: PaperCompareRow[] }>('/api/paper/compare'),
+    request<PaperCompareResponse>('/api/paper/compare'),
+
+  paperSyncStrategies: (body?: PaperSyncStrategiesRequest) =>
+    request<PaperSyncStrategiesResponse>('/api/paper/sync_strategies', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
 
   paperFreeze: (frozen: boolean, account?: string) =>
     request<{ account: PaperAccount }>(accUrl('/api/paper/freeze?frozen=' + frozen, account), { method: 'POST' }),
@@ -7291,6 +7362,18 @@ export const api = {
 
   paperAutoRuleSetEnabled: (id: string, enabled: boolean, account?: string) =>
     request<{ rule: PaperAutoRule }>(accUrl(`/api/paper/auto_rules/${encodeURIComponent(id)}/enabled?enabled=${enabled}`, account), { method: 'POST' }),
+
+  paperAutoRuleUpdate: (id: string, patch: Partial<Omit<PaperAutoRule, 'id' | 'created_at' | 'match_kind' | 'match_id'>>, account?: string) =>
+    request<{ rule: PaperAutoRule }>(accUrl(`/api/paper/auto_rules/${encodeURIComponent(id)}`, account), {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  paperRunStrategies: (body?: PaperRunStrategiesRequest) =>
+    request<PaperRunStrategiesResponse>('/api/paper/run_strategies', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
 
   paperAutoRuleDelete: (id: string, account?: string) =>
     request<{ ok: boolean }>(accUrl(`/api/paper/auto_rules/${encodeURIComponent(id)}`, account), { method: 'DELETE' }),

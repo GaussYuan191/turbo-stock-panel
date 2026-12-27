@@ -119,14 +119,26 @@ async def inspect_resources(files: list[UploadFile] = _RESOURCE_FILES) -> dict:
 @router.post("/resources/apply")
 async def apply_resources(request: Request, files: list[UploadFile] = _RESOURCE_FILES,
                           selected: str = Form(...), overwrite: str = Form("[]"), revision: str = Form(...)) -> dict:
+    engine = getattr(request.app.state, "strategy_engine", None)
+    before_ids = {s["id"] for s in engine.list_strategies()} if engine is not None else set()
     try:
         selected_keys, overwrite_keys = json.loads(selected), json.loads(overwrite)
         if not all(isinstance(keys, list) and all(isinstance(k, str) for k in keys) for keys in (selected_keys, overwrite_keys)):
             raise ValueError("选择清单必须是资源 ID 数组")
         result = await run_in_threadpool(resource_bundle.apply_resources, await _uploads(files), selected=selected_keys, overwrite=overwrite_keys,
-                                        revision=revision, engine=getattr(request.app.state, "strategy_engine", None), refresh=lambda: _refresh_resources(request))
+                                        revision=revision, engine=engine, refresh=lambda: _refresh_resources(request))
     except (resource_bundle.ResourceBundleError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if engine is not None:
+        from app.strategy import paper_strategy_sync
+
+        data_dir = _data_dir(request)
+        for strat in engine.list_strategies():
+            sid = strat.get("id")
+            if sid and sid not in before_ids:
+                paper_strategy_sync.ensure_strategy_account_from_state(
+                    request.app.state, data_dir, sid, name=strat.get("name")
+                )
     return result
 
 

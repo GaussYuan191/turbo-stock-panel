@@ -439,6 +439,10 @@ def create_combination(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if result.get("created"):
+        from app.strategy import paper_watch
+
+        paper_watch.sync_from_state(request.app.state, request.app.state.repo.store.data_dir)
     return result
 
 

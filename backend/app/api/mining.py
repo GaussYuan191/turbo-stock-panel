@@ -599,7 +599,7 @@ def promote_candidate(run_id: str, signature: str, request: Request) -> dict[str
 def publish_candidate(run_id: str, signature: str, request: Request) -> dict[str, Any]:
     service = _candidate_service(request)
     try:
-        return service.publish(run_id, signature)
+        result = service.publish(run_id, signature)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="mining run or candidate not found") from exc
     except FileExistsError as exc:
@@ -608,6 +608,10 @@ def publish_candidate(run_id: str, signature: str, request: Request) -> dict[str
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    from app.strategy import paper_watch
+
+    paper_watch.sync_from_state(request.app.state, request.app.state.repo.store.data_dir)
+    return result
 
 
 @router.get("/config")

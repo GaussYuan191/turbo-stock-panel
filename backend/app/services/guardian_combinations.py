@@ -136,6 +136,12 @@ def create_guardian_composite(
 
     _ensure_guardian_profile(data_dir, strategy_id, latest_enriched)
     _invalidate_caches(data_dir)
+    try:
+        from app.strategy import paper_strategy_sync
+
+        paper_strategy_sync.ensure_strategy_account(data_dir, strategy_id, name=name)
+    except Exception as exc:  # noqa: BLE001 — 辅助建户不阻断组合创建
+        logger.warning("paper strategy auto-create failed for %s (ignored): %s", strategy_id, exc)
     return {"ok": True, "strategy_id": strategy_id, "created": True}
 
 

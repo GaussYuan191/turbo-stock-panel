@@ -132,18 +132,57 @@ def set_enabled(data_dir: Path, rule_id: str, enabled: bool, account_id: str = p
     return save_auto_rule(data_dir, rule, account_id)
 
 
+_UPDATABLE_RULE_FIELDS = (
+    "name",
+    "side",
+    "size_mode",
+    "size_value",
+    "order_type",
+    "cooldown_days",
+    "max_positions",
+    "enabled",
+)
+
+
+def update_auto_rule(
+    data_dir: Path,
+    rule_id: str,
+    updates: dict,
+    account_id: str = paper.DEFAULT_ACCOUNT_ID,
+) -> dict | None:
+    """更新已有自动跟单规则的可编辑字段 (原子写盘 + 校验)。不存在返回 None。"""
+    p = _dir(data_dir, account_id) / f"{rule_id}.json"
+    if not p.exists():
+        return None
+    rule = json.loads(p.read_text(encoding="utf-8"))
+    for key in _UPDATABLE_RULE_FIELDS:
+        if key in updates and updates[key] is not None:
+            rule[key] = updates[key]
+    normalized = normalize_rule(rule)
+    validate_rule(normalized)
+    return save_auto_rule(data_dir, normalized, account_id)
+
+
 def _matches(rule: dict, ev: dict) -> bool:
     if rule["match_kind"] == "strategy":
         return ev.get("source") == "strategy" and ev.get("strategy_id") == rule["match_id"]
     return ev.get("rule_id") == rule["match_id"]
 
 
-def _in_cooldown(data_dir: Path, rule: dict, symbol: str, cooldown_days: int, account_id: str) -> bool:
+def _in_cooldown(
+    data_dir: Path,
+    rule: dict,
+    symbol: str,
+    cooldown_days: int,
+    account_id: str,
+    *,
+    as_of: _date | None = None,
+) -> bool:
     """同规则同 symbol 最近一次自动下单是否仍在冷却期 (按日历日, 含当日)。"""
     if cooldown_days <= 0:
         return False
     prefix = f"auto:{rule['id']}"
-    today = cn_now().date()
+    ref_date = as_of or cn_now().date()
     for order in paper.load_orders(data_dir, account_id):
         if order.get("source") != prefix or order.get("symbol") != symbol:
             continue
@@ -151,7 +190,8 @@ def _in_cooldown(data_dir: Path, rule: dict, symbol: str, cooldown_days: int, ac
             created = _date.fromisoformat(order["created_at"][:10])
         except (KeyError, ValueError):
             continue
-        if (today - created).days < cooldown_days:
+        diff = (ref_date - created).days
+        if 0 <= diff < cooldown_days:
             return True
     return False
 

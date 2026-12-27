@@ -16,7 +16,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as echarts from 'echarts'
-import { Banknote, ChevronDown, ChevronUp, CircleDollarSign, GitCompare, History, ListChecks, PieChart, Plus, RefreshCw, Settings, ShieldAlert, SlidersHorizontal, Snowflake, Trash2, TrendingUp, Wallet, X, Zap } from 'lucide-react'
+import { Banknote, ChevronDown, ChevronUp, CircleDollarSign, GitCompare, History, ListChecks, PieChart, Plus, RefreshCw, Search, Settings, ShieldAlert, SlidersHorizontal, Snowflake, Trash2, TrendingUp, Wallet, X, Zap } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { api, type PaperCompareRow, type PaperFill, type PaperHolding, type PaperOrder, type PaperRound } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
@@ -34,9 +34,15 @@ import { executionApi, executionListKey } from './executionClient'
 import { SortableTable } from '@/components/SortableTable'
 
 const ORDER_TYPE_LABEL: Record<string, string> = {
-  market: '即时',
+  market: '当日即时/尾盘',
   next_open: '次日开盘',
   close: '当日收盘',
+}
+
+const ORDER_TYPE_SHORT: Record<string, string> = {
+  market: '当日',
+  next_open: '次开',
+  close: '收盘',
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -139,13 +145,13 @@ function StatCard({ label, value, sub, valueClass, icon: Icon, iconCls }: {
   icon?: React.ComponentType<{ className?: string }>; iconCls?: string
 }) {
   return (
-    <div className="rounded-card border border-border bg-surface px-4 py-3 transition-colors duration-150 hover:border-accent/25 hover:bg-elevated/30">
+    <div className="rounded-card border border-border bg-surface px-3.5 py-2.5 transition-colors duration-150 hover:border-accent/25 hover:bg-elevated/30">
       <div className="flex items-center gap-1.5 text-[11px] text-muted">
-        {Icon && <Icon className={cn('h-3.5 w-3.5', iconCls)} />}
+        {Icon && <Icon className={cn('h-3.5 w-3.5 shrink-0', iconCls)} />}
         {label}
       </div>
-      <div className={cn('mt-1 font-mono text-xl font-semibold tabular', valueClass)}>{value}</div>
-      {sub && <div className="mt-0.5 text-[10px] text-muted">{sub}</div>}
+      <div className={cn('mt-1 truncate font-mono text-lg font-semibold tabular leading-tight', valueClass)}>{value}</div>
+      {sub && <div className="mt-0.5 truncate text-[10px] text-muted">{sub}</div>}
     </div>
   )
 }
@@ -1256,7 +1262,7 @@ function AutoRuleForm({ acc, onDone, onCancel }: { acc: string; onDone: () => vo
   const [side, setSide] = useState<'buy' | 'sell' | 'auto'>('auto')
   const [sizeMode, setSizeMode] = useState<'fixed_amount' | 'pct_equity'>('fixed_amount')
   const [sizeValue, setSizeValue] = useState('10000')
-  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('next_open')
+  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('market')
   const [cooldown, setCooldown] = useState('5')
   const [maxPositions, setMaxPositions] = useState('10')
   const [msg, setMsg] = useState<string | null>(null)
@@ -1490,7 +1496,7 @@ function SortTh({ label, sortKey, sort, onSort, align = 'left', title }: {
 }) {
   const active = sort.key === sortKey
   return (
-    <th className={cn('group/th py-1.5 font-medium', align === 'right' && 'text-right')}>
+    <th className={cn('group/th whitespace-nowrap px-2.5 py-2 font-medium', align === 'right' && 'text-right')}>
       <button
         type="button"
         title={title}
@@ -1510,11 +1516,23 @@ function SortTh({ label, sortKey, sort, onSort, align = 'left', title }: {
   )
 }
 
+type CmpFilter = 'all' | 'strategy' | 'holdings' | 'traded' | 'frozen'
+
+function primaryStrategyId(r: PaperCompareRow): string | null {
+  if (r.strategy_id) return r.strategy_id
+  const firstStrat = (r.auto_rules ?? []).find(ar => ar.match_kind === 'strategy' && ar.match_id)
+  return firstStrat?.match_id ?? null
+}
+
 function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [baseOpen, setBaseOpen] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<PaperCompareRow | null>(null)
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState<CmpFilter>('all')
+  const [chartOpen, setChartOpen] = useState(true)
+  const [runNotice, setRunNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const qc = useQueryClient()
   // 表头排序: 默认累计收益降序; 同列再点翻转方向, 换列时数值列默认降序、账户名默认升序
   const [sort, setSort] = useState<{ key: CmpSortKey; desc: boolean }>({ key: 'pnl_pct', desc: true })
@@ -1523,6 +1541,32 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
   // 行内冻结/解冻 (与展开面板同一入口, 免展开直接切)
   const freezeM = useMutation({
     mutationFn: (args: { acc: string; frozen: boolean }) => api.paperFreeze(args.frozen, args.acc),
+    onSuccess: () => qc.invalidateQueries({ queryKey: QK.paperAll }),
+  })
+  const runStrategiesM = useMutation({
+    mutationFn: (body?: { switch_next_open_to_market?: boolean; force?: boolean }) =>
+      api.paperRunStrategies(body ?? {}),
+    onSuccess: res => {
+      setRunNotice({
+        kind: 'ok',
+        text: `已完成 ${res.trade_date} 策略跟踪：评估 ${res.evaluated} 户，买入 ${res.buys} 笔，卖出 ${res.sells} 笔${res.pending > 0 ? `，挂单 ${res.pending} 笔` : ''}`,
+      })
+      void qc.invalidateQueries({ queryKey: QK.paperAll })
+    },
+    onError: err => {
+      setRunNotice({ kind: 'error', text: `执行策略跟单失败：${String((err as Error).message)}` })
+    },
+  })
+  const syncM = useMutation({
+    mutationFn: () => {
+      const defaults = loadNewAccountDefaults()
+      return api.paperSyncStrategies({
+        initial_cash: Number(defaults.cash) > 0 ? Number(defaults.cash) : 1_000_000,
+        commission_pct: Number(defaults.commissionWan) / 10000,
+        stamp_tax_pct: Number(defaults.stampQian) / 1000,
+        slippage_bps: Number(defaults.slippageBps),
+      })
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.paperAll }),
   })
   // 60s 轻轮询: 盘中自动跟单下单 / 盘后结算后榜单自然刷新 (保留旧数据防闪烁)。
@@ -1536,6 +1580,7 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
   })
 
   const rows = cmpQ.data?.accounts ?? []
+  const missingStrategies = cmpQ.data?.missing_strategies ?? []
   const guardianQ = useQuery({ queryKey: QK.guardianOverview, queryFn: api.guardianOverview, staleTime: 60_000, retry: false })
   const guardianWarnMap = useMemo(() => {
     const m = new Map<string, string>()
@@ -1550,10 +1595,24 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
   const executionByAccount = new Map(executionQ.data?.bindings.map(b => [b.account, b]))
   // 收益口径固定排序: 统计卡「收益最高」与净值叠加「收益前 8 名」不受表头排序影响
   const byPnl = useMemo(() => [...rows].sort((a, b) => (b.pnl_pct ?? -1e9) - (a.pnl_pct ?? -1e9)), [rows])
+  const hasFrozen = useMemo(() => rows.some(r => r.status === 'frozen'), [rows])
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return rows.filter(r => {
+      if (filter === 'strategy' && !primaryStrategyId(r) && !executionByAccount.has(r.account)) return false
+      if (filter === 'holdings' && (r.holdings_count ?? 0) <= 0) return false
+      if (filter === 'traded' && (r.rounds ?? 0) <= 0) return false
+      if (filter === 'frozen' && r.status !== 'frozen') return false
+      if (!q) return true
+      const sid = (primaryStrategyId(r) ?? '').toLowerCase()
+      const ruleHit = (r.auto_rules ?? []).some(ar => ar.name.toLowerCase().includes(q) || ar.match_id.toLowerCase().includes(q))
+      return r.name.toLowerCase().includes(q) || r.account.toLowerCase().includes(q) || sid.includes(q) || ruleHit
+    })
+  }, [rows, filter, search, executionQ.data])
   const sorted = useMemo(() => {
     const dir = sort.desc ? -1 : 1
     const isNull = CMP_NULLABLE[sort.key]
-    return [...rows].sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       if (isNull) {
         const na = isNull(a), nb = isNull(b)
         if (na || nb) return na === nb ? 0 : na ? 1 : -1 // 无值行恒垫底, 不随方向翻到顶部
@@ -1565,20 +1624,67 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
         : va - vb
       return c * dir
     })
-  }, [rows, sort])
+  }, [filtered, sort])
   const chartRows = byPnl.filter(r => r.nav.length > 0).slice(0, 8)
   const avgPct = rows.length > 0
     ? rows.reduce((s, r) => s + (r.pnl_pct ?? 0), 0) / rows.length
     : null
   const totalAssets = rows.reduce((s, r) => s + (r.total ?? 0), 0)
+  const totalPnl = rows.reduce((s, r) => s + (r.total_pnl ?? 0), 0)
+  const strategyTrackedCount = rows.filter(r => (r.auto_enabled ?? 0) > 0 || executionByAccount.get(r.account)?.enabled).length
+  const nextOpenStrategyCount = rows.filter(r =>
+    r.status === 'active'
+    && (r.auto_enabled ?? 0) > 0
+    && r.order_type === 'next_open'
+    && !executionByAccount.get(r.account)?.enabled,
+  ).length
+  const holdingAccountsCount = rows.filter(r => (r.holdings_count ?? 0) > 0).length
+  const tradedRows = rows.filter(r => (r.rounds ?? 0) > 0)
+  const avgWinRate = tradedRows.length > 0
+    ? tradedRows.reduce((s, r) => s + (r.win_rate ?? 0), 0) / tradedRows.length
+    : null
+  const positiveCount = rows.filter(r => (r.pnl_pct ?? 0) > 0).length
+  const topRow = byPnl[0]
+  const topPnl = topRow?.pnl_pct ?? 0
+  const secondPnl = byPnl[1]?.pnl_pct ?? 0
+  const allFlat = tradedRows.length === 0 && rows.every(r => Math.abs(r.pnl_pct ?? 0) < 1e-6)
+  const filterOptions: Array<{ key: CmpFilter; label: string }> = [
+    { key: 'all', label: '全部' },
+    { key: 'strategy', label: '策略跟单' },
+    { key: 'holdings', label: '有持仓' },
+    { key: 'traded', label: '已成交' },
+    ...(hasFrozen ? [{ key: 'frozen' as const, label: '冻结' }] : []),
+  ]
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-base">
       <PageHeader
         title="模拟盘"
-        subtitle="多账户并行对比 — 同本金 · 同费率 · 点表头排序, 点行展开完整账户操作"
+        subtitle="多账户并行对比 — 同本金 · 同费率 · 自动追踪策略收益与胜率"
         right={
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {missingStrategies.length > 0 && (
+              <button
+                onClick={() => syncM.mutate()}
+                disabled={syncM.isPending}
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-btn border border-accent/50 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
+                title={`为尚未建户的策略自动补建模拟盘追踪账户: ${missingStrategies.slice(0, 6).map(s => s.name).join('、')}${missingStrategies.length > 6 ? ' 等' : ''}`}
+              >
+                <RefreshCw className={cn('h-3 w-3 shrink-0', syncM.isPending && 'animate-spin')} />
+                {syncM.isPending ? '同步中…' : `同步策略账户 (+${missingStrategies.length})`}
+              </button>
+            )}
+            {rows.length > 0 && (
+              <button
+                onClick={() => runStrategiesM.mutate({ force: true })}
+                disabled={runStrategiesM.isPending}
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-btn border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
+                title="立即按当前策略选股与风控执行模拟盘自动建仓/平仓（盘中/尾盘用实时价，盘后用最新定版收盘价）"
+              >
+                <Zap className={cn('h-3 w-3 shrink-0', runStrategiesM.isPending && 'animate-spin')} />
+                {runStrategiesM.isPending ? '执行中…' : '执行策略跟单'}
+              </button>
+            )}
             <button
               onClick={() => setCreateOpen(true)}
               className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-btn bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:bg-accent/90"
@@ -1613,11 +1719,39 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
           </div>
         }
       />
-      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3 lg:px-5 lg:py-4">
+        {runNotice && (
+          <div className={cn(
+            'flex shrink-0 items-center justify-between gap-2 rounded-card border px-3 py-2 text-xs',
+            runNotice.kind === 'ok'
+              ? 'border-accent/30 bg-accent/10 text-foreground'
+              : 'border-danger/30 bg-danger/10 text-danger',
+          )}>
+            <span>{runNotice.text}</span>
+            <button type="button" onClick={() => setRunNotice(null)} className="shrink-0 rounded p-0.5 text-muted hover:text-foreground" aria-label="关闭提示">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+        {nextOpenStrategyCount > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-card border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-secondary">
+            <span>
+              有 <strong className="font-mono text-warning">{nextOpenStrategyCount}</strong> 个策略账户当前为「次日开盘」成交，当日尾盘选股不会计入今日持仓
+            </span>
+            <button
+              type="button"
+              onClick={() => runStrategiesM.mutate({ switch_next_open_to_market: true, force: true })}
+              disabled={runStrategiesM.isPending}
+              className="shrink-0 rounded-btn border border-warning/40 bg-warning/10 px-2.5 py-1 text-[11px] font-medium text-warning transition-colors hover:bg-warning/20 disabled:opacity-50"
+            >
+              {runStrategiesM.isPending ? '切换同步中…' : '切换为当日成交并立即同步'}
+            </button>
+          </div>
+        )}
         {quoteStatus?.mode === 'none' && (
           <DataRecoveryHint
             compact
-            className="mb-4 rounded-card border border-warning/30 bg-warning/5 px-3 py-2"
+            className="shrink-0 rounded-card border border-warning/30 bg-warning/5 px-3 py-2"
             message="实时行情当前不可用 — 模拟盘盘中实时估算与自动跟单无法获取最新价。"
             actions={[{ label: '前往数据源配置', to: '/settings?tab=data-sources', primary: true }]}
           />
@@ -1637,10 +1771,25 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
               同本金、同费率批量创建一批账户, 各绑一个策略或监控规则,
               信号自动跟单 — 同口径的并行对比才有参考意义。
             </div>
-            <div className="mt-4 flex justify-center gap-2">
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {missingStrategies.length > 0 && (
+                <button
+                  onClick={() => syncM.mutate()}
+                  disabled={syncM.isPending}
+                  className="flex items-center gap-1 rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:bg-accent/90 disabled:opacity-50"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5', syncM.isPending && 'animate-spin')} />
+                  同步策略账户 (+{missingStrategies.length})
+                </button>
+              )}
               <button
                 onClick={() => setCreateOpen(true)}
-                className="flex items-center gap-1 rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:bg-accent/90"
+                className={cn(
+                  'flex items-center gap-1 rounded-btn px-3 py-1.5 text-xs font-medium transition-opacity',
+                  missingStrategies.length > 0
+                    ? 'border border-border text-secondary hover:bg-elevated hover:text-foreground'
+                    : 'bg-accent text-white hover:bg-accent/90',
+                )}
               >
                 <Plus className="h-3.5 w-3.5" />
                 批量创建账户
@@ -1654,21 +1803,38 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <StatCard label="对比账户" value={String(rows.length)} icon={Wallet} iconCls="text-accent" />
-              <StatCard label="合计虚拟资产" value={fmtMoney(totalAssets, 0)} icon={Banknote} iconCls="text-muted" />
+          <>
+            <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+              <StatCard
+                label="对比账户"
+                value={String(rows.length)}
+                sub={`${strategyTrackedCount} 策略自动跟单${holdingAccountsCount > 0 ? ` · ${holdingAccountsCount} 户持仓` : ''}`}
+                icon={Wallet}
+                iconCls="text-accent"
+              />
+              <StatCard
+                label="合计虚拟资产"
+                value={fmtMoney(totalAssets, 0)}
+                sub={`累计 ${totalPnl >= 0 ? '+' : ''}${fmtMoney(totalPnl, 0)}`}
+                icon={Banknote}
+                iconCls="text-muted"
+              />
               <StatCard
                 label="平均累计收益"
                 value={avgPct == null ? '—' : fmtPct(avgPct / 100)}
+                sub={avgWinRate != null ? `正收益 ${positiveCount}/${rows.length} · 均胜率 ${avgWinRate.toFixed(1)}%` : `正收益 ${positiveCount}/${rows.length} · 暂无已平仓回合`}
                 valueClass={priceColorClass((avgPct ?? 0) / 100)}
                 icon={TrendingUp}
                 iconCls={priceColorClass((avgPct ?? 0) / 100)}
               />
               <StatCard
                 label="收益最高"
-                value={byPnl[0].name}
-                sub={byPnl.length > 1 ? `+${(byPnl[0].pnl_pct ?? 0).toFixed(2)}% 高于第2名 ${((byPnl[0].pnl_pct ?? 0) - (byPnl[1].pnl_pct ?? 0)).toFixed(2)}pct` : undefined}
+                value={topRow.name}
+                sub={allFlat
+                  ? '暂无收益分化 · 待信号成交结算'
+                  : byPnl.length > 1
+                    ? `${fmtPct(topPnl / 100)} · 高于第2名 ${(topPnl - secondPnl).toFixed(2)}pct`
+                    : fmtPct(topPnl / 100)}
                 valueClass="text-accent"
                 icon={TrendingUp}
                 iconCls="text-accent"
@@ -1676,25 +1842,79 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
             </div>
 
             {chartRows.length > 1 && (
-              <div className="rounded-card border border-border bg-surface p-4">
-                <div className="text-sm font-medium">归一化净值叠加 <span className="ml-1 text-[10px] text-muted">起点 = 1, 收益前 8 名 · 不同本金公平对比</span></div>
-                <CompareChart rows={chartRows} />
+              <div className="shrink-0 rounded-card border border-border bg-surface px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <div className="text-sm font-medium">
+                    归一化净值叠加
+                    <span className="ml-1.5 text-[10px] font-normal text-muted">起点 = 1, 收益前 8 名 · 不同本金公平对比</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChartOpen(v => !v)}
+                    className="ml-auto inline-flex items-center gap-1 rounded-btn border border-border px-2 py-0.5 text-[10px] text-muted transition-colors hover:border-accent/40 hover:text-accent"
+                  >
+                    {chartOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                    {chartOpen ? '收起曲线' : '展开曲线'}
+                  </button>
+                </div>
+                {chartOpen && <div className="mt-2"><CompareChart rows={chartRows} /></div>}
               </div>
             )}
 
-            <div className="rounded-card border border-border bg-surface p-4">
-              <div className="flex items-center gap-2">
-                <div className="text-sm font-medium">收益对比</div>
-                <span className="text-[10px] text-muted">点表头排序 · 点行展开完整账户操作</span>
+            <div className="flex min-h-[26rem] flex-1 flex-col overflow-hidden rounded-card border border-border bg-surface">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 px-4 py-2.5">
+                <div className="flex items-center gap-1.5">
+                  <div className="text-sm font-medium">收益对比</div>
+                  <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] leading-none text-secondary">
+                    {filtered.length === rows.length ? rows.length : `${filtered.length} / ${rows.length}`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {filterOptions.map(opt => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setFilter(opt.key)}
+                      className={cn(
+                        'rounded-btn px-2 py-0.5 text-[11px] transition-colors',
+                        filter === opt.key
+                          ? 'bg-accent/15 font-medium text-accent'
+                          : 'text-muted hover:bg-elevated hover:text-secondary',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative min-w-[160px] max-w-[220px] flex-1">
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                    placeholder="搜索账户或策略…"
+                    className="h-7 w-full rounded-btn border border-border bg-base pl-6 pr-6 text-[11px] text-foreground placeholder:text-muted focus:border-accent/50 focus:outline-none"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch('')}
+                      aria-label="清空搜索"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted hover:text-foreground"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
                 <span className="ml-auto text-[10px] text-muted" title="定版字段结算后更新; 盘中快照就绪时总资产/收益显示实时估算 (估 徽标)">
                   {rows.some(r => r.estimating) ? '总资产 / 收益为盘中实时估算 · 其余截至最近结算日' : '数据截至最近结算日'}
                 </span>
               </div>
-              <div className="mt-2 table-scroll">
-                <SortableTable className="w-full min-w-[1100px] text-xs">
+              <div className="table-scroll min-h-0 flex-1 !max-h-none">
+                <table className="w-full min-w-[980px] border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-border text-left text-[10px] text-muted">
-                      <th className="py-1.5 pr-1 font-medium">#</th>
+                      <th className="w-10 whitespace-nowrap px-2.5 py-2 text-center font-medium">#</th>
                       <SortTh label="账户" sortKey="name" sort={sort} onSort={onSortCmp} />
                       <SortTh label="总资产" sortKey="total" sort={sort} onSort={onSortCmp} align="right" title="定版口径; 盘中快照就绪时显示实时估算" />
                       <SortTh label="累计收益" sortKey="pnl_pct" sort={sort} onSort={onSortCmp} align="right" />
@@ -1705,94 +1925,174 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                       <SortTh label="盈亏比" sortKey="profit_loss_ratio" sort={sort} onSort={onSortCmp} align="right" title="平均盈利回合 / 平均亏损回合, 无亏损回合时为空" />
                       <SortTh label="回合" sortKey="rounds" sort={sort} onSort={onSortCmp} align="right" title="FIFO 配对的完整买卖回合" />
                       <SortTh label="持仓" sortKey="holdings_count" sort={sort} onSort={onSortCmp} align="right" />
-                      <th className="py-1.5 text-center font-medium">净值趋势</th>
+                      <th className="w-24 whitespace-nowrap px-2 py-2 text-center font-medium">净值趋势</th>
                       <SortTh label="最近结算" sortKey="last_nav_date" sort={sort} onSort={onSortCmp} align="right" />
-                      {/* 操作列 sticky 贴右: 14 列宽表在窄视口横向滚动时, 冻结/删除入口始终可见。
-                          box-shadow 在 border-collapse 表格上不渲染, 分界用 1px 左边框。 */}
-                      <th className="sticky right-0 z-10 w-16 border-l border-border/60 bg-surface/95 py-1.5 text-center font-medium backdrop-blur-sm" title="冻结切换 / 删除账户">操作</th>
+                      <th className="sticky right-0 z-20 w-[84px] whitespace-nowrap border-l border-border/60 bg-elevated px-2 py-2 text-center font-medium" title="冻结切换 / 删除账户">操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sorted.map((r, i) => {
+                    {sorted.length === 0 ? (
+                      <tr>
+                        <td colSpan={14} className="px-4 py-12 text-center text-xs text-muted">
+                          没有匹配的模拟账户
+                          {(filter !== 'all' || search) && (
+                            <button
+                              type="button"
+                              onClick={() => { setFilter('all'); setSearch('') }}
+                              className="ml-2 text-accent hover:underline"
+                            >
+                              清空筛选
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ) : sorted.map((r, i) => {
                       const open = expanded === r.account
+                      const sid = primaryStrategyId(r)
+                      const execBinding = executionByAccount.get(r.account)
+                      const autoRules = r.auto_rules ?? []
+                      const strategyRules = autoRules.filter(ar => ar.match_kind === 'strategy')
+                      const gStat = strategyRules
+                        .map(ar => guardianWarnMap.get(ar.match_id))
+                        .find(s => s === 'retired')
+                        ?? strategyRules.map(ar => guardianWarnMap.get(ar.match_id)).find(s => s === 'watch')
+                      const ruleSummary = autoRules
+                        .map(ar => `${ar.name} (${ar.match_kind === 'strategy' ? '跟策略' : '跟规则'} ${ar.match_id}${ar.enabled ? '' : ' · 已停用'})`)
+                        .join('\n')
+                      const extraNonStrategyRule = autoRules.find(ar => ar.match_kind !== 'strategy' && ar.name !== r.name)
+                      const hasRounds = (r.rounds ?? 0) > 0
+                      const realized = r.realized_pnl ?? 0
                       return (
                         <Fragment key={r.account}>
                           <tr
                             className={cn(
-                              'cursor-pointer border-t border-border/50 transition-colors hover:bg-elevated/40',
+                              'group/row cursor-pointer border-t border-border/50 transition-colors hover:bg-elevated/40',
                               open && 'bg-elevated/30',
                               r.status === 'frozen' && !open && 'opacity-60',
                             )}
                             onClick={() => setExpanded(open ? null : r.account)}
                           >
-                            <td className="py-2 pr-1" title="当前排序列位 (仅按累计收益降序时高亮为收益名次)"><RankBadge rank={i + 1} accent={sort.key === 'pnl_pct' && sort.desc} /></td>
-                            <td className="py-2">
-                              <div className="flex items-center gap-1.5">
-                                <span className="max-w-44 truncate text-xs font-medium">{r.name}</span>
-                                {executionByAccount.has(r.account) && <span className="max-w-36 truncate rounded-full bg-accent/10 px-1.5 py-px text-[9px] leading-4 text-accent" title={executionByAccount.get(r.account)!.message}>
-                                  {executionByAccount.get(r.account)!.name} · {executionByAccount.get(r.account)!.enabled ? '参数跟单' : '已暂停'}
-                                </span>}
-                                {r.status === 'frozen' && <span className="rounded-full bg-warning/15 px-1.5 py-px text-[9px] leading-4 text-warning">冻结</span>}
-                                {(r.auto_rules ?? []).slice(0, 2).map((ar, j) => {
-                                  const gStat = ar.match_kind === 'strategy' ? guardianWarnMap.get(ar.match_id) : undefined
-                                  return (
-                                    <span
-                                      key={`${ar.match_id}-${j}`}
-                                      className={cn(
-                                        'max-w-36 truncate rounded-full px-1.5 py-px text-[9px] leading-4',
-                                        gStat === 'retired'
-                                          ? 'bg-danger/15 text-danger'
-                                          : gStat === 'watch'
-                                            ? 'bg-warning/15 text-warning'
-                                            : ar.enabled
-                                              ? 'bg-accent/10 text-accent'
-                                              : 'bg-elevated text-muted',
-                                      )}
-                                      title={`${ar.name} · ${ar.match_kind === 'strategy' ? '跟策略' : '跟规则'} ${ar.match_id}${ar.side === 'sell' ? ' · 卖出方向' : ''}${gStat ? ` · 守护${gStat === 'retired' ? '退役·建议停用' : '观察·建议降权'}` : ''}`}
-                                    >
-                                      {ar.name}{ar.side === 'sell' ? '·卖' : ''}{gStat ? (gStat === 'retired' ? '·退' : '·察') : ''}
-                                    </span>
-                                  )
-                                })}
-                                {(r.auto_rules?.length ?? 0) > 2 && (
-                                  <span className="shrink-0 text-[9px] text-muted" title={r.auto_rules!.slice(2).map(a => a.name).join(' / ')}>+{r.auto_rules!.length - 2}</span>
+                            <td className="px-2.5 py-2.5 text-center" title="当前排序列位 (仅按累计收益降序时高亮为收益名次)">
+                              <RankBadge rank={i + 1} accent={sort.key === 'pnl_pct' && sort.desc} />
+                            </td>
+                            <td className="max-w-[260px] px-2.5 py-2.5">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="min-w-0 truncate text-xs font-medium text-foreground">{r.name}</span>
+                                {execBinding && (
+                                  <span
+                                    className={cn(
+                                      'shrink-0 rounded-full px-1.5 py-px text-[9px] leading-4',
+                                      execBinding.enabled ? 'bg-accent/10 text-accent' : 'bg-elevated text-muted',
+                                    )}
+                                    title={`${execBinding.name} · ${execBinding.message}`}
+                                  >
+                                    {execBinding.enabled ? '参数跟单' : '已暂停'}
+                                  </span>
+                                )}
+                                {r.status === 'frozen' && (
+                                  <span className="shrink-0 rounded-full bg-warning/15 px-1.5 py-px text-[9px] leading-4 text-warning">冻结</span>
+                                )}
+                                {autoRules.length > 0 && !execBinding && (
+                                  <span
+                                    className={cn(
+                                      'shrink-0 rounded-full px-1.5 py-px text-[9px] leading-4',
+                                      gStat === 'retired'
+                                        ? 'bg-danger/15 text-danger'
+                                        : gStat === 'watch'
+                                          ? 'bg-warning/15 text-warning'
+                                          : (r.auto_enabled ?? 0) > 0
+                                            ? 'bg-accent/10 text-accent'
+                                            : 'bg-elevated text-muted',
+                                    )}
+                                    title={`${ruleSummary}${gStat ? `\n守护状态: ${gStat === 'retired' ? '退役·建议停用' : '观察·建议降权'}` : ''}`}
+                                  >
+                                    {(r.auto_enabled ?? 0) > 0
+                                      ? `跟单·${ORDER_TYPE_SHORT[r.order_type ?? 'market'] ?? '当日'}`
+                                      : '已停用'}
+                                    {gStat ? (gStat === 'retired' ? '·退' : '·察') : ''}
+                                  </span>
+                                )}
+                                {extraNonStrategyRule && (
+                                  <span
+                                    className="max-w-28 shrink-0 truncate rounded-full bg-elevated px-1.5 py-px text-[9px] leading-4 text-secondary"
+                                    title={ruleSummary}
+                                  >
+                                    {extraNonStrategyRule.name}
+                                  </span>
                                 )}
                               </div>
-                              <div className="font-mono text-[10px] text-muted">{r.account}</div>
+                              <div
+                                className="truncate font-mono text-[10px] text-muted"
+                                title={`账户 ID: ${r.account}${ruleSummary ? `\n${ruleSummary}` : ''}${r.sync_state?.last_picks?.length ? `\n最近候选: ${r.sync_state.last_picks.join(', ')}` : ''}`}
+                              >
+                                {sid ?? r.account}
+                                {r.sync_state?.last_run_date && (
+                                  <span className="ml-1.5 text-muted/80">
+                                    · {r.sync_state.last_run_date.slice(5)}{' '}
+                                    {r.sync_state.last_buy_count > 0
+                                      ? `买${r.sync_state.last_buy_count}`
+                                      : r.sync_state.last_signal_count > 0
+                                        ? `选${r.sync_state.last_signal_count}`
+                                        : '无信号'}
+                                  </span>
+                                )}
+                              </div>
                             </td>
-                            <td className="py-2 text-right font-mono tabular">
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular">
                               <span className="inline-flex items-baseline justify-end gap-1">
                                 {fmtMoney(r.estimating ? (r.live_total ?? r.total) : r.total, 0)}
-                                {r.estimating && <span className="text-[9px] font-sans text-accent" title="盘中快照价实时估算, 收盘后定版">估</span>}
+                                {r.estimating && <span className="font-sans text-[9px] text-accent" title="盘中快照价实时估算, 收盘后定版">估</span>}
                               </span>
                             </td>
-                            <td className="py-2 text-right font-mono font-semibold tabular">
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono font-semibold tabular">
                               <span className={priceColorClass((r.estimating ? (r.live_pnl_pct ?? r.pnl_pct ?? 0) : (r.pnl_pct ?? 0)) / 100)}>
                                 {fmtPct(((r.estimating ? (r.live_pnl_pct ?? r.pnl_pct ?? 0) : (r.pnl_pct ?? 0))) / 100)}
                               </span>
                             </td>
-                            <td className="py-2 text-right font-mono tabular">
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular">
                               {r.day_change_pct != null
                                 ? <span className={priceColorClass(r.day_change_pct / 100)}>{fmtPct(r.day_change_pct / 100)}</span>
                                 : <span className="text-muted">—</span>}
                             </td>
-                            <td className={cn('py-2 text-right font-mono tabular', priceColorClass(r.realized_pnl ?? 0))}>
-                              {(r.realized_pnl ?? 0) >= 0 ? '+' : ''}{fmtMoney(r.realized_pnl ?? 0, 0)}
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular">
+                              {!hasRounds && realized === 0 ? (
+                                <span className="text-muted">—</span>
+                              ) : (
+                                <span className={priceColorClass(realized)}>
+                                  {realized >= 0 ? '+' : ''}{fmtMoney(realized, 0)}
+                                </span>
+                              )}
                             </td>
-                            <td className="py-2 text-right font-mono tabular text-secondary">
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular text-secondary">
                               {r.max_drawdown != null
                                 ? r.max_drawdown > 0 ? `-${r.max_drawdown.toFixed(1)}%` : '0.0%'
                                 : <span className="text-muted">—</span>}
                             </td>
-                            <td className="py-2 text-right font-mono tabular text-secondary">{r.win_rate.toFixed(1)}%</td>
-                            <td className="py-2 text-right font-mono tabular text-secondary">
+                            <td
+                              className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular"
+                              title={hasRounds ? `共 ${r.rounds} 回合 · 均持 ${r.avg_holding_days ?? 0} 天` : '暂无完整买卖回合'}
+                            >
+                              {hasRounds ? (
+                                <span className={r.win_rate >= 50 ? 'text-bull' : 'text-secondary'}>
+                                  {r.win_rate.toFixed(1)}%
+                                </span>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular text-secondary">
                               {r.profit_loss_ratio != null ? r.profit_loss_ratio : <span className="text-muted">—</span>}
                             </td>
-                            <td className="py-2 text-right font-mono tabular text-muted">{r.rounds}</td>
-                            <td className="py-2 text-right font-mono tabular text-secondary">{r.holdings_count ?? 0}</td>
-                            <td className="py-1.5"><NavSpark nav={r.nav} /></td>
-                            <td className="py-2 text-right font-mono text-[11px] text-muted">{r.last_nav_date ?? '—'}</td>
-                            <td className="sticky right-0 z-10 border-l border-border/60 bg-surface/95 py-2 text-right backdrop-blur-sm" onClick={e => e.stopPropagation()}>
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular text-muted">{r.rounds}</td>
+                            <td className={cn(
+                              'whitespace-nowrap px-2.5 py-2.5 text-right font-mono tabular',
+                              (r.holdings_count ?? 0) > 0 ? 'font-semibold text-foreground' : 'text-muted',
+                            )}>
+                              {r.holdings_count ?? 0}
+                            </td>
+                            <td className="px-2 py-2"><NavSpark nav={r.nav} /></td>
+                            <td className="whitespace-nowrap px-2.5 py-2.5 text-right font-mono text-[11px] text-muted">{r.last_nav_date ?? '—'}</td>
+                            <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border/60 bg-surface px-2 py-2 text-right group-hover/row:bg-elevated/95" onClick={e => e.stopPropagation()}>
                               <div className="flex items-center justify-end gap-0.5">
                                 <button
                                   onClick={() => freezeM.mutate({ acc: r.account, frozen: r.status !== 'frozen' })}
@@ -1817,8 +2117,8 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                             </td>
                           </tr>
                           {open && (
-                            <tr className="border-t border-border/50 bg-base/40">
-                              <td colSpan={14} className="px-4 py-4">
+                            <tr className="border-t border-border/60 bg-base/50">
+                              <td colSpan={14} className="border-l-2 border-l-accent px-4 py-4">
                                 <AccountPanel acc={r.account} name={r.name} onDeleted={() => setExpanded(null)} />
                               </td>
                             </tr>
@@ -1827,10 +2127,10 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                       )
                     })}
                   </tbody>
-                </SortableTable>
+                </table>
               </div>
             </div>
-          </div>
+          </>
         )}
       </div>
       {createOpen && <BatchCreateModal onClose={() => setCreateOpen(false)} onCreated={() => setCreateOpen(false)} />}
@@ -1873,7 +2173,7 @@ function BatchCreateModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const [side, setSide] = useState<'buy' | 'sell' | 'auto'>('auto')
   const [sizeMode, setSizeMode] = useState<'fixed_amount' | 'pct_equity'>('pct_equity')
   const [sizeValue, setSizeValue] = useState('10')
-  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('next_open')
+  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('market')
   const [cooldown, setCooldown] = useState('5')
   const [maxPositions, setMaxPositions] = useState('10')
 
@@ -2169,7 +2469,10 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
   const navQ = useQuery({ queryKey: QK.paperNav(acc), queryFn: () => api.paperNav(acc) })
   const statsQ = useQuery({ queryKey: QK.paperStats(acc), queryFn: () => api.paperStats(acc) })
   const roundsQ = useQuery({ queryKey: QK.paperRounds(acc), queryFn: () => api.paperRounds(acc) })
+  const rulesQ = useQuery({ queryKey: QK.paperAutoRules(acc), queryFn: () => api.paperAutoRules(acc) })
   const rounds: PaperRound[] = [...(roundsQ.data?.rounds ?? [])].reverse() // 最新回合在前
+  const autoRules = rulesQ.data?.rules ?? []
+  const primaryStratRule = autoRules.find(r => r.match_kind === 'strategy') ?? null
 
   // 持仓+回合+订单+成交 代码→名称 (#454): 就地显示名称, 不用切页查询。股票/ETF/指数都覆盖。
   // 回合/台账标的可能已清仓 (不在持仓), 合并去重一起查
@@ -2196,6 +2499,19 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
   })
   const queueM = useMutation({
     mutationFn: (on: boolean) => api.paperSettings({ queue_limit_orders: on }, acc),
+    onSuccess: invalidateAll,
+  })
+  const ruleToggleM = useMutation({
+    mutationFn: (args: { id: string; enabled: boolean }) => api.paperAutoRuleSetEnabled(args.id, args.enabled, acc),
+    onSuccess: invalidateAll,
+  })
+  const ruleTimingM = useMutation({
+    mutationFn: (args: { id: string; order_type: 'market' | 'close' | 'next_open' }) =>
+      api.paperAutoRuleUpdate(args.id, { order_type: args.order_type }, acc),
+    onSuccess: invalidateAll,
+  })
+  const runAccM = useMutation({
+    mutationFn: () => api.paperRunStrategies({ account: acc, force: true }),
     onSuccess: invalidateAll,
   })
 
@@ -2326,7 +2642,11 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
             <div className="rounded-card border border-border bg-surface p-4">
               <div className="text-sm font-medium">当前持仓</div>
               {holdings.length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted">暂无持仓 — 右侧下单或等自动跟单触发</div>
+                <div className="py-8 text-center text-xs text-muted">
+                  {primaryStratRule
+                    ? `暂无持仓 — 策略自动跟踪${ov.sync_state?.last_run_date ? ` (最近评估 ${ov.sync_state.last_run_date}${ov.sync_state.last_signal_count > 0 ? ` · 命中 ${ov.sync_state.last_signal_count} 只` : ' · 当日无信号'})` : ''}，触发买点后将自动建仓记录`
+                    : '暂无持仓 — 右侧下单或等自动跟单触发'}
+                </div>
               ) : (
                 <div className="table-scroll mt-2">
                   <SortableTable className="w-full text-xs">
@@ -2524,15 +2844,109 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
             </div>
           </div>
 
-          {/* 右列: 下单 + 自动跟单 + 策略对比 */}
+          {/* 右列: 自动策略跟踪 + 下单 + 策略快照 */}
           <div className="space-y-4">
-            <StrategyExecutionPanel key={acc} account={acc} />
-            <OrderForm acc={acc} holdings={holdings} onDone={invalidateAll} />
-            <details className="rounded-card border border-border bg-surface p-3">
-              <summary className="cursor-pointer text-xs text-muted">旧事件跟单（兼容保留）</summary>
-              <p className="my-2 text-[11px] leading-relaxed text-muted">旧规则按监控通知与池进出事件执行，不使用回测参数快照。策略买卖点跟单请使用上方入口，同一账户请只启用一种方式。</p>
-              <AutoRulesPanel acc={acc} />
-            </details>
+            {primaryStratRule ? (
+              <>
+                <section className="space-y-3 rounded-card border border-accent/30 bg-surface p-4" aria-label="自动策略跟踪">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-sm font-medium">
+                      <Zap className="h-4 w-4 text-accent" />
+                      自动策略跟踪
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => ruleToggleM.mutate({ id: primaryStratRule.id, enabled: !primaryStratRule.enabled })}
+                      disabled={ruleToggleM.isPending}
+                      className={cn(
+                        'rounded-btn px-2 py-0.5 text-[10px] font-medium transition-colors',
+                        primaryStratRule.enabled
+                          ? 'bg-accent/15 text-accent hover:bg-accent/25'
+                          : 'bg-elevated text-muted hover:text-secondary',
+                      )}
+                    >
+                      {primaryStratRule.enabled ? '运行中 · 点击暂停' : '已暂停 · 点击恢复'}
+                    </button>
+                  </div>
+                  <div className="space-y-1 text-[11px] leading-relaxed text-secondary">
+                    <div>
+                      绑定策略：<span className="font-mono text-foreground">{primaryStratRule.match_id}</span>
+                    </div>
+                    <div className="text-muted">
+                      {primaryStratRule.size_mode === 'fixed_amount' ? `每笔 ${fmtMoney(primaryStratRule.size_value, 0)}` : `单票 ${primaryStratRule.size_value}% 权益`}
+                      {primaryStratRule.max_positions ? ` · 最多 ${primaryStratRule.max_positions} 仓` : ''}
+                      {` · 冷却 ${primaryStratRule.cooldown_days} 天`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[10px] text-muted">成交时机</div>
+                    <div className="flex gap-1">
+                      {(['market', 'close', 'next_open'] as const).map(t => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => ruleTimingM.mutate({ id: primaryStratRule.id, order_type: t })}
+                          disabled={ruleTimingM.isPending}
+                          className={cn(
+                            'flex-1 rounded-btn border px-1.5 py-1 text-[10px] transition-colors',
+                            primaryStratRule.order_type === t
+                              ? 'border-accent/50 bg-accent/10 font-medium text-accent'
+                              : 'border-border text-muted hover:text-secondary',
+                          )}
+                        >
+                          {ORDER_TYPE_SHORT[t]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-btn bg-base/60 px-2.5 py-2 text-[10px] leading-relaxed text-muted">
+                    {ov.sync_state?.last_run_date ? (
+                      <>
+                        <div>
+                          最近评估：<span className="font-mono text-secondary">{ov.sync_state.last_run_date}</span>
+                          {ov.sync_state.last_run_mode && <span className="ml-1">({ov.sync_state.last_run_mode === 'tail' ? '尾盘' : ov.sync_state.last_run_mode === 'intraday' ? '盘中' : '收盘'})</span>}
+                        </div>
+                        <div>
+                          候选 {ov.sync_state.last_signal_count} 只 · 买入 {ov.sync_state.last_buy_count} 笔 · 卖出 {ov.sync_state.last_sell_count} 笔
+                        </div>
+                      </>
+                    ) : (
+                      <div>尚未执行策略评估 — 点击下方按钮或等待盘中/尾盘/盘后自动运行</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => runAccM.mutate()}
+                    disabled={runAccM.isPending || !primaryStratRule.enabled}
+                    className="flex w-full items-center justify-center gap-1 rounded-btn bg-accent py-1.5 text-xs font-medium text-white transition-opacity hover:bg-accent/90 disabled:opacity-40"
+                  >
+                    <Zap className={cn('h-3.5 w-3.5', runAccM.isPending && 'animate-spin')} />
+                    {runAccM.isPending ? '正在执行策略选股…' : '立即执行本账户'}
+                  </button>
+                </section>
+                <details className="rounded-card border border-border bg-surface p-3">
+                  <summary className="cursor-pointer text-xs text-muted">手动下单（策略账户默认自动记录，通常无需手动操作）</summary>
+                  <div className="mt-3"><OrderForm acc={acc} holdings={holdings} onDone={invalidateAll} /></div>
+                </details>
+                <details className="rounded-card border border-border bg-surface p-3">
+                  <summary className="cursor-pointer text-xs text-muted">高级：参数快照跟单 / 规则明细</summary>
+                  <div className="mt-3 space-y-3">
+                    <StrategyExecutionPanel key={acc} account={acc} />
+                    <AutoRulesPanel acc={acc} />
+                  </div>
+                </details>
+              </>
+            ) : (
+              <>
+                <StrategyExecutionPanel key={acc} account={acc} />
+                <OrderForm acc={acc} holdings={holdings} onDone={invalidateAll} />
+                <details className="rounded-card border border-border bg-surface p-3">
+                  <summary className="cursor-pointer text-xs text-muted">旧事件跟单（兼容保留）</summary>
+                  <p className="my-2 text-[11px] leading-relaxed text-muted">旧规则按监控通知与池进出事件执行，不使用回测参数快照。策略买卖点跟单请使用上方入口，同一账户请只启用一种方式。</p>
+                  <AutoRulesPanel acc={acc} />
+                </details>
+              </>
+            )}
             <CandidateCompareCard paper={{
               total_return_pct: nav.length >= 2 && nav[0].nav > 0 ? (nav[nav.length - 1].nav / nav[0].nav - 1) * 100 : null,
               annual_pct: nav.length >= 2 && nav[0].nav > 0

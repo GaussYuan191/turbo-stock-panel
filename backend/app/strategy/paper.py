@@ -166,6 +166,8 @@ def create_account(
     stamp_tax_pct: float = DEFAULT_STAMP_TAX_PCT,
     slippage_bps: float = DEFAULT_SLIPPAGE_BPS,
     queue_limit_orders: bool = False,
+    strategy_id: str | None = None,
+    auto_created: bool = False,
 ) -> dict:
     """创建账户 (同 id 已存在则原样返回, 不覆盖 — 幂等)。"""
     validate_account_id(account_id)
@@ -187,6 +189,11 @@ def create_account(
             "status": "active",  # active / frozen
             "created_at": _now_iso(),
         }
+        sid = (strategy_id or "").strip()
+        if sid:
+            acc["strategy_id"] = sid
+        if auto_created:
+            acc["auto_created"] = True
         atomic_write_text(_root(data_dir, account_id) / "account.json", json.dumps(acc, ensure_ascii=False, indent=2))
         return acc
 
@@ -834,6 +841,110 @@ def evaluate_intraday(data_dir: Path, snapshot: dict[str, float], account_id: st
             if fill is not None:
                 events.append(_fill_event(fill, account_id))
     return events
+
+
+def execute_order_on_day(
+    data_dir: Path,
+    symbol: str,
+    side: str,
+    *,
+    day: str,
+    raw_price: float,
+    account_id: str = DEFAULT_ACCOUNT_ID,
+    qty: int | None = None,
+    amount: float | None = None,
+    order_type: str = "close",
+    asset_type: str | None = None,
+    source: str = "auto",
+    created_at: str | None = None,
+) -> tuple[dict | None, dict | None, str | None]:
+    """按指定交易日 raw_price 立即撮合一笔订单 (严格遵守该日 T+1 与涨跌停/费用/滑点).
+
+    用于自动策略跟踪在当日尾盘或收盘确认后即时建仓/平仓, 确保当日持仓立即可见。
+    不改变 create_order / _placed_after_price_time / settle_day 的既有语义。
+    返回 (order, fill, err): 成交时 fill 非空且 err 为 None; 拒单时 fill 为 None。
+    """
+    with PAPER_LOCK:
+        acc = get_account(data_dir, account_id)
+        if acc is None:
+            return None, None, "尚未创建模拟账户"
+        if acc.get("status") != "active":
+            return None, None, "账户已冻结, 拒绝新订单"
+        if side not in ("buy", "sell"):
+            return None, None, f"side 非法: {side!r}"
+        if order_type not in ("market", "close", "next_open"):
+            return None, None, f"order_type 非法: {order_type!r}"
+        symbol = (symbol or "").strip()
+        if not symbol:
+            return None, None, "symbol 不能为空"
+        if raw_price is None or float(raw_price) <= 0:
+            return None, None, "raw_price 必须为正数"
+        price = float(raw_price)
+        if asset_type is None:
+            asset_type = (
+                "etf"
+                if symbol.endswith((".SH", ".SZ")) and symbol.split(".")[0].startswith(("51", "56", "58", "15"))
+                else "stock"
+            )
+        if qty is None and amount is None:
+            return None, None, "qty 与 amount 必须提供一个"
+        if qty is None:
+            qty = qty_from_amount(float(amount), price)
+            if qty <= 0:
+                return None, None, f"金额不足以买一手 (参考价 {price})"
+        qty = int(qty)
+        if qty <= 0 or qty % LOT_SIZE != 0:
+            return None, None, f"数量必须是 {LOT_SIZE} 的整数倍"
+
+        acc_cash = float(acc["cash"])
+        positions = load_positions(data_dir, account_id)
+        if side == "buy":
+            est_total = qty * price * (1 + float(acc["slippage_bps"]) / 10000.0) + buy_fee(
+                qty, price, float(acc["commission_pct"])
+            )
+            if est_total > acc_cash + 1e-6:
+                return None, None, f"可用资金不足 (需约 {est_total:.0f}, 可用 {acc_cash:.0f})"
+            if (
+                symbol not in positions
+                and len([p for p in positions.values() if p["qty"] > 0]) >= MAX_POSITION_SYMBOLS
+            ):
+                return None, None, f"持仓标的数已达上限 {MAX_POSITION_SYMBOLS}, 不能再开新仓"
+        else:
+            pos = positions.get(symbol)
+            if pos is None or pos["qty"] <= 0:
+                return None, None, f"无 {symbol} 持仓, 不能卖出"
+            available = _available_of(pos, day)
+            pending_sell = sum(
+                int(o["qty"])
+                for o in load_orders(data_dir, account_id)
+                if o["status"] == "pending" and o["side"] == "sell" and o["symbol"] == symbol
+            )
+            if qty > available or pending_sell + qty > available:
+                return None, None, f"可卖数量不足 (T+1): 可卖 {available}, 待卖 {pending_sell}, 请求 {qty}"
+
+        order = {
+            "id": _new_id("order"),
+            "symbol": symbol,
+            "asset_type": asset_type,
+            "side": side,
+            "qty": qty,
+            "order_type": order_type,
+            "status": "pending",
+            "ref_price": price,
+            "postponed": 0,
+            "source": source,
+            "created_at": created_at or _now_iso(),
+            "filled_at": None,
+            "fill_price": None,
+            "fees": None,
+            "reason": None,
+        }
+        save_order(data_dir, order, account_id)
+        fill = _fill_order(data_dir, order, price, day, account_id)
+        if fill is not None:
+            return order, fill, None
+        latest = get_order(data_dir, order["id"], account_id) or order
+        return latest, None, latest.get("reason") or "成交失败"
 
 
 # ── 行情读取 (结算用, 与账户无关) ───────────────────────

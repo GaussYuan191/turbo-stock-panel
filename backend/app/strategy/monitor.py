@@ -1525,11 +1525,13 @@ class MonitorRuleEngine:
             for symbol in symbol_list:
                 row = row_map.get(symbol, {})
                 name = row.get("name") or self._name_map.get(symbol, symbol)
+                raw_price = row.get("raw_close")
+                event_price = raw_price if raw_price is not None else row.get("close")
                 results.append((
                     event_type,
                     symbol,
                     name,
-                    row.get("close"),
+                    event_price,
                     row.get("change_pct"),
                     signal_map.get(event_type, {}).get(symbol, []),
                 ))
