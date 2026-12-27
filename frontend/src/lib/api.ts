@@ -1246,12 +1246,106 @@ export interface LotsImportCsvResult {
 
 export type CockpitSession = 'pre_open' | 'auction' | 'intraday' | 'tail' | 'post_close'
 
+export interface CockpitCoreIndex {
+  symbol: string
+  name: string
+  price: number | null
+  /** 百分点口径 (例如 1.25 表示 +1.25%) */
+  change_pct: number | null
+  data_date: string | null
+  is_live: boolean
+}
+
+export interface CockpitActionItem {
+  id: string
+  severity: 'danger' | 'warn' | 'info'
+  title: string
+  detail: string
+  cta_label: string
+  action_kind: 'edit_stop' | 'close_lot' | 'open_stock' | 'open_cash' | 'scroll_events' | 'scroll_plans' | 'navigate'
+  target_lot_id?: string | null
+  target_symbol?: string | null
+  target_route?: string | null
+}
+
+export interface CockpitHoldingItem {
+  id: string
+  symbol: string
+  name: string
+  account: string
+  asset_type?: 'stock' | 'etf' | 'index' | string
+  buy_date?: string | null
+  t1_locked?: boolean | null
+  qty: number
+  cost_price: number
+  last_price: number | null
+  /** 百分点口径 (例如 1.25 表示 +1.25%) */
+  change_pct: number | null
+  is_live?: boolean
+  quote_date?: string | null
+  pnl_pct: number | null
+  unrealized_pnl_yuan?: number | null
+  today_pnl_yuan?: number | null
+  stop_pct: number
+  target_pct?: number
+  trailing_stop_pct?: number
+  breakeven_trigger_pct?: number
+  peak_price?: number | null
+  remind_date?: string | null
+  lead_days?: number
+  stop_price: number | null
+  stop_type?: 'static' | 'breakeven' | 'trailing' | null
+  stop_type_label?: string | null
+  dist_to_stop_pct: number | null
+  risk_to_stop_yuan?: number | null
+  target_price?: number | null
+  dist_to_target_pct?: number | null
+  market_value: number
+  weight_pct?: number
+}
+
+export interface CockpitPlanItem extends JournalTomorrowPlan {
+  name?: string
+  last_price?: number | null
+  /** 百分点口径 */
+  change_pct?: number | null
+  triggered_now?: boolean
+  distance_pct?: number | null
+  plan_date?: string | null
+}
+
+export interface CockpitEventItem {
+  date: string
+  symbol: string
+  name: string
+  kind: string
+  title: string
+  scope?: 'holding' | 'plan' | 'macro'
+}
+
+export interface CockpitQuickPlanRequest {
+  symbol?: string
+  target?: string
+  condition_type?: 'text' | 'price_above' | 'price_below' | 'pct_above' | 'pct_below'
+  trigger_value?: number | null
+  condition?: string
+  action?: string
+  stop_price?: number | null
+  target_price?: number | null
+  trade_date?: string | null
+  create_monitor?: boolean
+}
+
 export interface CockpitSnapshot {
   session: CockpitSession
   auto_session: CockpitSession
   session_label: string
   beijing_time: string
   trade_date: string
+  is_trading_day?: boolean | null
+  today_journal_written?: boolean
+  core_indices?: CockpitCoreIndex[]
+  action_items?: CockpitActionItem[]
   market_regime: {
     ready: boolean
     state: string | null
@@ -1259,27 +1353,38 @@ export interface CockpitSnapshot {
     as_of: string | null
     suggested_cap_pct: number | null
     breadth_up_pct: number | null
+    score?: number | null
+    phase?: string | null
+    phase_label?: string | null
+    up_count?: number | null
+    down_count?: number | null
+    limit_up?: number | null
+    limit_down?: number | null
+    max_consecutive?: number | null
+    seal_rate_pct?: number | null
+    above_ma20_pct?: number | null
   }
   holdings: {
     count: number
     symbol_count: number
     total_market_value: number
+    total_cash?: number
+    cash_configured?: boolean
+    account_cash?: Record<string, number>
+    total_equity?: number | null
+    position_pct?: number | null
+    weight_basis?: 'total_equity' | 'holdings_only'
+    over_regime_cap?: boolean
+    available_budget_yuan?: number | null
     est_pnl_pct: number | null
-    items: Array<{
-      id: string
-      symbol: string
-      name: string
-      account: string
-      qty: number
-      cost_price: number
-      last_price: number | null
-      change_pct: number | null
-      pnl_pct: number | null
-      stop_pct: number
-      stop_price: number | null
-      dist_to_stop_pct: number | null
-      market_value: number
-    }>
+    total_unrealized_pnl_yuan?: number | null
+    today_pnl_yuan?: number | null
+    total_risk_to_stop_yuan?: number | null
+    unprotected_count?: number
+    breached_stop_count?: number
+    near_stop_count?: number
+    sellable_count?: number
+    items: CockpitHoldingItem[]
     concentration_warnings: Array<{
       symbol: string
       name: string
@@ -1290,11 +1395,13 @@ export interface CockpitSnapshot {
   active_plans: {
     plan_date: string | null
     count: number
-    items: Array<JournalTomorrowPlan & { name?: string; last_price?: number | null; change_pct?: number | null; plan_date?: string | null }>
+    items: CockpitPlanItem[]
   }
   upcoming_events: {
     cache_ready: boolean
-    items: Array<{ date: string; symbol: string; name: string; kind: string; title: string }>
+    holding_event_count?: number
+    macro_event_count?: number
+    items: CockpitEventItem[]
   }
   recent_alerts: AlertEvent[]
   closed_today: {
@@ -7108,6 +7215,12 @@ export const api = {
 
   cockpitSnapshot: (session?: CockpitSession) =>
     request<CockpitSnapshot>(`/api/cockpit/snapshot${session ? `?session=${encodeURIComponent(session)}` : ''}`),
+
+  cockpitQuickPlan: (body: CockpitQuickPlanRequest) =>
+    request<{ ok: boolean; trade_date: string; plan: JournalTomorrowPlan; rule: MonitorRule | null; entry: JournalEntry }>(
+      '/api/cockpit/quick-plan',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   // ===== Paper (虚拟账户/模拟盘: 虚拟资金 + 真实行情价格模拟撮合, 多账户) =====
   paperAccounts: () =>

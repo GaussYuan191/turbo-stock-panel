@@ -15,7 +15,9 @@ import json
 import logging
 import math
 import os
+import secrets
 import threading
+import time
 from collections.abc import AsyncIterator
 from datetime import date, timedelta
 from pathlib import Path
@@ -1412,3 +1414,39 @@ def verify_prev_plans(trade_date: str, repo: Any) -> dict[str, Any]:
         "verdicts": verdicts,
         "verified_count": verified_count,
     }
+
+
+def append_tomorrow_plan(
+    trade_date: str,
+    plan_payload: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """原子追加一条 If-Then 预案到指定日期的复盘记录 (不覆写已有正文/核验/操作记录)."""
+    day = _validate_date_str(trade_date)
+    raw = dict(plan_payload or {})
+    if not raw.get("id"):
+        raw["id"] = f"plan_{int(time.time() * 1000):x}_{secrets.token_hex(2)}"
+    normalized_list = _normalize_plans([raw], default_prefix=f"cp_{day.replace('-', '')}")
+    if not normalized_list:
+        raise ValueError("请填写有效的预案标的、条件或执行动作")
+    new_plan = normalized_list[0]
+    now_iso = cn_now().isoformat(timespec="seconds")
+
+    with _STORE_LOCK:
+        store = _read_store_unlocked()
+        entries = store.setdefault("entries", {})
+        existing = entries.get(day)
+        if isinstance(existing, dict):
+            entry = dict(existing)
+            plans = list(entry.get("tomorrow_plans") or [])
+            plans.append(new_plan)
+            entry["tomorrow_plans"] = plans
+            entry["updated_at"] = now_iso
+        else:
+            entry = {
+                "tomorrow_plans": [new_plan],
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+        entries[day] = entry
+        _write_store_unlocked(store)
+        return new_plan, _normalize_entry(day, entry)

@@ -38,6 +38,8 @@ export interface Props {
   symbol: string | null
   name?: string
   onClose: () => void
+  /** 可选初始视图 (如从作战室直达 'extension:pre-trade-risk') */
+  initialView?: PreviewView
   /** 触发信息 (来自监控触发记录, 有值时在顶栏下方显示) */
   triggerInfo?: {
     price?: number | null
@@ -59,7 +61,7 @@ const DEFAULT_DAILY_VISIBLE_BARS = 60
 const CHART_TABS = [
   ...KLINE_PERIODS.map(([key, label]) => ({ key, label, icon: key === 'daily' ? LineChart : null })),
 ] as const
-type PreviewView = KlinePeriod | 'messages' | `extension:${string}`
+export type PreviewView = KlinePeriod | 'messages' | `extension:${string}`
 interface PriceAlertDraft {
   id: number
   targetPrice: number
@@ -88,8 +90,10 @@ function fmtAbnormalCalcTime(asofSec: number): string {
 }
 
 
-export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, navList: navListSource, onNavigate }: Props) {
-  const [view, setView] = useState<PreviewView>('daily')
+export function StockPreviewDialogContent({ symbol, name, onClose, initialView, triggerInfo, navList: navListSource, onNavigate }: Props) {
+  const [view, setView] = useState<PreviewView>(initialView ?? 'daily')
+  const initialViewRef = useRef<PreviewView>(initialView ?? 'daily')
+  initialViewRef.current = initialView ?? 'daily'
   const analysisDialog = useStockAnalysisDialogState()
   const panelId = useId()
   const extensionTabs = getFrontendSlotRegistrations('stock-preview.tabs')
@@ -242,7 +246,7 @@ export function StockPreviewDialogContent({ symbol, name, onClose, triggerInfo, 
   useEffect(() => {
     if (!symbol) {
       setSettingsDialog(null)
-    } else if (prevSymbolRef.current == null) setView('daily')
+    } else if (prevSymbolRef.current == null) setView(initialViewRef.current)
     prevSymbolRef.current = symbol
     setPriceAlertDraft(null)
   }, [symbol])

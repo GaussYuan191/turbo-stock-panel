@@ -1,32 +1,51 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
-  AlertTriangle,
   ArrowUpRight,
-  Bell,
   BookOpenCheck,
-  CalendarClock,
-  CheckCircle2,
-  ClipboardCheck,
   Flame,
   Gauge,
   RefreshCw,
-  ShieldAlert,
-  Sparkles,
   Sunrise,
-  TrendingUp,
+  Wallet,
 } from 'lucide-react'
-import { api, type CockpitSession, type CockpitSnapshot } from '@/lib/api'
+import {
+  api,
+  type CockpitActionItem,
+  type CockpitHoldingItem,
+  type CockpitSession,
+} from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
-import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
-import { regimeBadgeCls, regimeShortLabel } from '@/lib/strategyRegime'
+import { fmtPct, priceColorClass } from '@/lib/format'
+import type { NavItem } from '@/lib/listNav'
 import { PageHeader } from '@/components/PageHeader'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
+import type { PreviewView } from '@/components/StockPreviewDialogContent'
 import { toast } from '@/components/Toast'
 import { AuctionScanCard } from '@/custom/auction-scan/AuctionScanCard'
+import { quantWatchApi } from '@/custom/quant-watch/api'
+import {
+  ActionQueueStrip,
+  AlertsCard,
+  ClosedTodayCard,
+  EventsAndGuardianCard,
+  HoldingsRiskCard,
+  MarketPulseStrip,
+  PlansCard,
+  QuantWatchCard,
+  SessionChecklistBar,
+  TailResonanceCard,
+  type ResonanceCandidate,
+  type ScreenerHighlightStrategy,
+} from './components/CockpitCards'
+import {
+  AccountCashModal,
+  QuickCloseModal,
+  QuickStopModal,
+} from './components/CockpitModals'
 
 const SESSIONS: Array<{ id: CockpitSession; label: string; hint: string }> = [
   { id: 'pre_open', label: '盘前定调', hint: '08:30–09:15' },
@@ -36,322 +55,83 @@ const SESSIONS: Array<{ id: CockpitSession; label: string; hint: string }> = [
   { id: 'post_close', label: '盘后复盘', hint: '15:05+' },
 ]
 
-function HoldingsRiskCard({
-  snap,
-  onOpenStock,
-  title = '持仓风控（含名称 / 距止损线）',
-}: {
-  snap?: CockpitSnapshot
-  onOpenStock: (symbol: string) => void
-  title?: string
-}) {
-  return (
-    <section className="rounded-card border border-border bg-surface p-4">
-      <div className="flex items-center justify-between gap-2 pb-2 border-b border-border/60">
-        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <TrendingUp className="h-4 w-4 text-accent" />
-          {title}
-        </div>
-        <div className="flex items-center gap-3 text-[11px]">
-          <Link to="/research/portfolio" className="text-secondary hover:text-accent">持仓总览</Link>
-          <Link to="/lots" className="text-accent hover:underline inline-flex items-center gap-0.5">
-            管理批次 / 交割单 <ArrowUpRight className="h-3 w-3" />
-          </Link>
-        </div>
-      </div>
-      {(snap?.holdings.concentration_warnings.length ?? 0) > 0 && (
-        <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          集中度预警：{snap!.holdings.concentration_warnings.map(w => `${w.name || w.symbol} ${w.weight_pct}%`).join('、')}（超 {snap!.holdings.concentration_warnings[0].threshold_pct}%）
-        </div>
-      )}
-      {!snap || snap.holdings.items.length === 0 ? (
-        <div className="py-8 text-center text-xs text-muted">
-          暂无登记的实盘持仓。可在「持仓提醒」导入同花顺交割单或从个股「仓位体检」一键记入。
-        </div>
-      ) : (
-        <div className="mt-2 divide-y divide-border/50 max-h-[360px] overflow-y-auto">
-          {snap.holdings.items.slice(0, 12).map(h => {
-            const dangerStop = h.dist_to_stop_pct != null && h.dist_to_stop_pct <= 2.0
-            const displayName = h.name && h.name !== h.symbol ? h.name : h.symbol
-            return (
-              <div key={h.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => onOpenStock(h.symbol)}
-                  title={`${displayName} (${h.symbol})`}
-                  className="flex items-center gap-2 min-w-0 text-left hover:text-accent cursor-pointer"
-                >
-                  <span className="font-medium text-foreground truncate max-w-44">{displayName}</span>
-                  <span className="font-mono text-[10px] text-muted shrink-0">{h.symbol}</span>
-                  <span className="text-[10px] text-muted shrink-0">{h.qty}股</span>
-                </button>
-                <div className="flex items-center gap-3 font-mono tabular-nums shrink-0">
-                  {h.last_price != null && (
-                    <span className="text-[11px] text-secondary hidden sm:inline">{fmtPrice(h.last_price)}</span>
-                  )}
-                  <span className={priceColorClass((h.pnl_pct ?? 0) / 100)}>
-                    {h.pnl_pct != null ? `${h.pnl_pct >= 0 ? '+' : ''}${h.pnl_pct.toFixed(2)}%` : '—'}
-                  </span>
-                  <span className={cn('text-[11px] min-w-[78px] text-right', dangerStop ? 'text-danger font-semibold' : 'text-muted')}>
-                    {h.dist_to_stop_pct != null ? `距止损 ${h.dist_to_stop_pct.toFixed(1)}%` : '未设止损'}
-                  </span>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function PlansCard({
-  snap,
-  onOpenStock,
-  onToMonitor,
-  pending,
-}: {
-  snap?: CockpitSnapshot
-  onOpenStock: (symbol: string) => void
-  onToMonitor: (planDate: string, planId: string) => void
-  pending: boolean
-}) {
-  return (
-    <section className="rounded-card border border-border bg-surface p-4">
-      <div className="flex items-center justify-between pb-2 border-b border-border/60">
-        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <ClipboardCheck className="h-4 w-4 text-accent" />
-          If-Then 作战预案
-        </div>
-        <Link to="/journal" className="text-[11px] text-accent hover:underline inline-flex items-center gap-0.5">
-          去复盘编辑 <ArrowUpRight className="h-3 w-3" />
-        </Link>
-      </div>
-      {!snap || snap.active_plans.items.length === 0 ? (
-        <div className="py-8 text-center text-xs text-muted">
-          暂无生效中的明日预案。在「复盘总结」中填写股票代码与触发条件后可一键转盘中预警。
-        </div>
-      ) : (
-        <div className="mt-2 divide-y divide-border/50">
-          {snap.active_plans.items.map(p => (
-            <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  {p.symbol ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenStock(p.symbol!)}
-                      className="font-medium text-accent hover:underline cursor-pointer"
-                    >
-                      {p.name && p.name !== p.symbol ? `${p.name} ` : ''}
-                      <span className="font-mono text-[11px]">{p.symbol}</span>
-                    </button>
-                  ) : (
-                    <span className="font-medium text-foreground">{p.target || '大盘/板块'}</span>
-                  )}
-                  {p.last_price != null && (
-                    <span className="font-mono text-[11px] text-secondary">
-                      {fmtPrice(p.last_price)}
-                      {p.change_pct != null && (
-                        <span className={cn('ml-1', priceColorClass(p.change_pct / 100))}>
-                          {p.change_pct >= 0 ? '+' : ''}{p.change_pct.toFixed(2)}%
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-0.5 text-[11px] text-secondary">
-                  {p.condition || `${p.condition_type ?? ''} ${p.trigger_value ?? ''}`} → {p.action || '执行预案'}
-                </div>
-              </div>
-              {p.linked_rule_id ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="h-3 w-3" />已建监控
-                </span>
-              ) : p.symbol && p.condition_type && p.condition_type !== 'text' && p.trigger_value != null && p.plan_date ? (
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => onToMonitor(p.plan_date!, p.id)}
-                  className="rounded-btn border border-accent/35 bg-accent/10 px-2 py-1 text-[10px] font-medium text-accent hover:bg-accent/15 cursor-pointer"
-                >
-                  转盘中预警
-                </button>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function EventsAndGuardianCard({ snap }: { snap?: CockpitSnapshot }) {
-  return (
-    <section className="rounded-card border border-border bg-surface p-4">
-      <div className="flex items-center justify-between pb-2 border-b border-border/60">
-        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <CalendarClock className="h-4 w-4 text-accent" />
-          7日事件排雷 & 策略守护警示
-        </div>
-        <Link to="/event-calendar" className="text-[11px] text-accent hover:underline inline-flex items-center gap-0.5">
-          事件日历 <ArrowUpRight className="h-3 w-3" />
-        </Link>
-      </div>
-      {(snap?.guardian_warnings.length ?? 0) > 0 && (
-        <div className="mt-2 space-y-1">
-          {snap!.guardian_warnings.map(g => (
-            <div key={g.strategy_id} className="flex items-center justify-between gap-2 rounded border border-warning/30 bg-warning/5 px-2.5 py-1 text-[11px]">
-              <span className="flex min-w-0 items-center gap-1.5 text-warning">
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  策略「{g.name}」{g.status === 'retired' ? '已退役·建议停用' : '观察期·建议降权'}
-                  {typeof g.degradation_pct === 'number' ? ` (退化 ${(g.degradation_pct * 100).toFixed(1)}%)` : ''}
-                </span>
-              </span>
-              <Link to="/backtest?tab=robustness" className="shrink-0 text-accent hover:underline">查看</Link>
-            </div>
-          ))}
-        </div>
-      )}
-      {(snap?.upcoming_events.items.length ?? 0) === 0 ? (
-        <div className="py-6 text-center text-xs text-muted">
-          {snap?.upcoming_events.cache_ready ? '持仓与预案标的未来 7 日无已缓存重大事件。' : '尚未缓存事件日历，前往「事件日历」刷新一次即可同步。'}
-        </div>
-      ) : (
-        <div className="mt-2 divide-y divide-border/50">
-          {snap!.upcoming_events.items.slice(0, 6).map((ev, i) => (
-            <div key={`${ev.symbol}-${ev.date}-${i}`} className="flex items-center justify-between gap-2 py-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-mono text-[11px] text-warning">{ev.date}</span>
-                <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-secondary">{ev.kind}</span>
-                <span className="truncate text-foreground">{ev.name} · {ev.title}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function AlertsCard({ snap }: { snap?: CockpitSnapshot }) {
-  return (
-    <section className="rounded-card border border-border bg-surface p-4">
-      <div className="flex items-center justify-between pb-2 border-b border-border/60">
-        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <Bell className="h-4 w-4 text-accent" />
-          近 24 小时监控告警
-        </div>
-        <Link to="/monitor" className="text-[11px] text-accent hover:underline inline-flex items-center gap-0.5">
-          监控中心 <ArrowUpRight className="h-3 w-3" />
-        </Link>
-      </div>
-      {(snap?.recent_alerts.length ?? 0) === 0 ? (
-        <div className="py-6 text-center text-xs text-muted">近 24 小时无触发告警。</div>
-      ) : (
-        <div className="mt-2 divide-y divide-border/50 max-h-[260px] overflow-y-auto">
-          {snap!.recent_alerts.slice(0, 8).map((a, idx) => (
-            <div key={`${a.ts}-${idx}`} className="py-2 text-xs">
-              <div className="text-foreground truncate" title={a.message}>{a.message}</div>
-              <div className="mt-0.5 text-[10px] text-muted">{new Date(a.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })}</div>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function ClosedTodayCard({ snap }: { snap?: CockpitSnapshot }) {
-  return (
-    <section className="rounded-card border border-border bg-surface p-4">
-      <div className="flex items-center justify-between pb-2 border-b border-border/60">
-        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-          <Activity className="h-4 w-4 text-accent" />
-          今日已平仓台账 & 交割对账
-        </div>
-        <Link to="/lots" className="text-[11px] text-accent hover:underline inline-flex items-center gap-0.5">
-          导入同花顺交割单 <ArrowUpRight className="h-3 w-3" />
-        </Link>
-      </div>
-      {(snap?.closed_today.items.length ?? 0) === 0 ? (
-        <div className="py-6 text-center text-xs text-muted">今日暂无平仓记录。可前往「持仓提醒」导入同花顺交割单。</div>
-      ) : (
-        <div className="mt-2 divide-y divide-border/50">
-          {snap!.closed_today.items.map(t => (
-            <div key={t.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-              <div className="min-w-0 truncate">
-                <span className="font-medium text-foreground">{t.name && t.name !== t.symbol ? t.name : t.symbol}</span>
-                <span className="ml-1.5 font-mono text-[10px] text-muted">{t.symbol}</span>
-                <span className="ml-2 text-secondary">{t.qty}股 @ {fmtPrice(t.sell_price)}</span>
-              </div>
-              <span className={cn('font-mono tabular-nums shrink-0', priceColorClass(t.realized_pnl ?? 0))}>
-                {t.realized_pnl != null ? `¥${t.realized_pnl.toLocaleString()}` : '未配对'}
-                {t.realized_pnl_pct != null && ` (${fmtPct(t.realized_pnl_pct / 100)})`}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
 export function CockpitPage() {
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const [manualSession, setManualSession] = useState<CockpitSession | undefined>(undefined)
-  const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
+  const [previewState, setPreviewState] = useState<{
+    symbol: string
+    name?: string
+    initialView?: PreviewView
+    navList?: NavItem[]
+  } | null>(null)
+  const [stopModalLot, setStopModalLot] = useState<CockpitHoldingItem | null>(null)
+  const [closeModalLot, setCloseModalLot] = useState<CockpitHoldingItem | null>(null)
+  const [cashModalOpen, setCashModalOpen] = useState(false)
+
+  const openStock = (symbol: string, name?: string, navList?: NavItem[]) => {
+    setPreviewState({ symbol, name, initialView: 'daily', navList })
+  }
+  const openRiskCheck = (symbol: string, name?: string) => {
+    setPreviewState({ symbol, name, initialView: 'extension:pre-trade-risk' })
+  }
 
   const query = useQuery({
     queryKey: QK.cockpitSnapshot(manualSession),
     queryFn: () => api.cockpitSnapshot(manualSession),
     staleTime: 15_000,
+    placeholderData: keepPreviousData,
   })
   const snap = query.data
   const activeSession = manualSession ?? snap?.auto_session ?? 'pre_open'
 
-  // 按时段按需加载对应最核心界面的数据 (避免无关请求)
+  // 按时段按需加载对应最核心工作台数据，全部复用全局 QK 查询键避免重复请求
   const regimePhasesQuery = useQuery({
-    queryKey: ['cockpit-regime-phases'],
+    queryKey: QK.regimePhases(),
     queryFn: () => api.regimePhases(),
     enabled: activeSession === 'pre_open',
     staleTime: 60_000,
   })
   const ladderQuery = useQuery({
-    queryKey: ['cockpit-limit-ladder'],
+    queryKey: [...QK.limitLadder(undefined), undefined, 'up'],
     queryFn: () => api.limitLadder(undefined, undefined, 'up'),
     enabled: activeSession === 'auction',
     staleTime: 60_000,
   })
   const abnormalQuery = useQuery({
-    queryKey: ['cockpit-abnormal-intraday'],
+    queryKey: QK.abnormalIntraday(60),
     queryFn: () => api.abnormalIntraday(60),
     enabled: activeSession === 'intraday',
     staleTime: 30_000,
   })
+  const quantWatchQuery = useQuery({
+    queryKey: QK.quantWatchSnapshot('personal', ''),
+    queryFn: () => quantWatchApi.snapshot('personal', [], false),
+    enabled: activeSession === 'intraday' || activeSession === 'tail',
+    staleTime: 30_000,
+    retry: false,
+  })
   const screenerQuery = useQuery({
-    queryKey: ['cockpit-screener-cached'],
+    queryKey: QK.screenerCached(),
     queryFn: () => api.screenerCached(),
     enabled: activeSession === 'tail',
     staleTime: 60_000,
   })
   const strategiesQuery = useQuery({
-    queryKey: ['cockpit-strategies-meta'],
+    queryKey: QK.screenerStrategies(undefined, 'all'),
     queryFn: () => api.screenerStrategies(undefined, 'all'),
     enabled: activeSession === 'tail',
     staleTime: 5 * 60_000,
   })
   const closingQuery = useQuery({
-    queryKey: ['cockpit-closing-session'],
+    queryKey: QK.researchClosingSession(),
     queryFn: () => api.researchClosingSession(),
     enabled: activeSession === 'tail',
     staleTime: 60_000,
     retry: false,
   })
   const recapQuery = useQuery({
-    queryKey: ['cockpit-review-reports'],
+    queryKey: QK.reviewReports,
     queryFn: () => api.reviewReportsList(),
     enabled: activeSession === 'post_close',
     staleTime: 60_000,
@@ -361,12 +141,42 @@ export function CockpitPage() {
     mutationFn: ({ planDate, planId }: { planDate: string; planId: string }) =>
       api.journalPlanToMonitor(planDate, planId),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QK.cockpitSnapshot(manualSession) })
+      qc.invalidateQueries({ queryKey: ['cockpit-snapshot'] })
       qc.invalidateQueries({ queryKey: QK.monitorRules })
       toast('已生成盘中监控规则', 'success')
     },
     onError: err => toast(String((err as Error)?.message ?? err), 'error'),
   })
+
+  const handleAction = (item: CockpitActionItem) => {
+    if (item.action_kind === 'edit_stop' && item.target_lot_id) {
+      const lot = snap?.holdings.items.find(h => h.id === item.target_lot_id)
+      if (lot) { setStopModalLot(lot); return }
+    }
+    if (item.action_kind === 'close_lot' && item.target_lot_id) {
+      const lot = snap?.holdings.items.find(h => h.id === item.target_lot_id)
+      if (lot) { setCloseModalLot(lot); return }
+    }
+    if (item.action_kind === 'open_cash') {
+      setCashModalOpen(true)
+      return
+    }
+    if (item.action_kind === 'open_stock' && item.target_symbol) {
+      openStock(item.target_symbol)
+      return
+    }
+    if (item.action_kind === 'scroll_events') {
+      document.getElementById('cockpit-events-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+    if (item.action_kind === 'scroll_plans') {
+      document.getElementById('cockpit-plans-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+    if (item.action_kind === 'navigate' && item.target_route) {
+      navigate(item.target_route)
+    }
+  }
 
   const quickLinks =
     activeSession === 'auction'
@@ -377,7 +187,7 @@ export function CockpitPage() {
         ]
       : activeSession === 'intraday'
         ? [
-            { label: '持仓提醒', to: '/lots' },
+            { label: '量化盯盘', to: '/quant-watch' },
             { label: '异动监控', to: '/abnormal' },
             { label: '监控中心', to: '/monitor' },
           ]
@@ -389,7 +199,7 @@ export function CockpitPage() {
             ]
           : activeSession === 'post_close'
             ? [
-                { label: '导入同花顺交割单', to: '/lots' },
+                { label: '导入交割单', to: '/lots' },
                 { label: '写今日复盘', to: '/journal' },
                 { label: 'AI 大盘复盘', to: '/review' },
               ]
@@ -399,15 +209,12 @@ export function CockpitPage() {
                 { label: '事件日历', to: '/event-calendar' },
               ]
 
-  const strategyMetaMap = new Map(
-    (strategiesQuery.data?.presets ?? []).map(p => [p.id, p]),
-  )
-
-  const screenerHighlights = (() => {
+  const { screenerHighlights, resonanceCandidates } = useMemo(() => {
+    const metaMap = new Map((strategiesQuery.data?.presets ?? []).map(p => [p.id, p]))
     const raw = screenerQuery.data?.results ?? {}
-    const mapped = Object.entries(raw)
+    const mapped: ScreenerHighlightStrategy[] = Object.entries(raw)
       .map(([id, item]) => {
-        const meta = strategyMetaMap.get(id)
+        const meta = metaMap.get(id)
         return {
           id,
           name: meta?.name || id,
@@ -418,16 +225,60 @@ export function CockpitPage() {
         }
       })
       .filter(s => s.count > 0)
+
     const activeOnly = mapped.filter(s => !s.archived)
     const chosen = activeOnly.length > 0 ? activeOnly : mapped
-    return chosen.sort((a, b) => b.count - a.count).slice(0, 8)
-  })()
+    const bySymbol = new Map<string, ResonanceCandidate>()
+    for (const s of chosen) {
+      const fullRows = raw[s.id]?.rows ?? []
+      for (const r of fullRows as Array<{ symbol?: string; name?: string }>) {
+        if (!r?.symbol) continue
+        let entry = bySymbol.get(r.symbol)
+        if (!entry) {
+          entry = { symbol: r.symbol, name: r.name || r.symbol, strategies: [] }
+          bySymbol.set(r.symbol, entry)
+        }
+        if (!entry.strategies.some(x => x.id === s.id)) {
+          entry.strategies.push({ id: s.id, name: s.name, regimeLabel: s.regimeLabel })
+        }
+      }
+    }
+    const res = Array.from(bySymbol.values())
+      .filter(c => c.strategies.length >= 2)
+      .sort((a, b) => b.strategies.length - a.strategies.length)
+
+    return {
+      screenerHighlights: chosen.sort((a, b) => b.count - a.count).slice(0, 8),
+      resonanceCandidates: res,
+    }
+  }, [screenerQuery.data, strategiesQuery.data])
+
+  const accountNames = useMemo(() => {
+    return Array.from(new Set((snap?.holdings.items ?? []).map(h => h.account || '默认账户')))
+  }, [snap?.holdings.items])
+
+  const linkedPlanCount = useMemo(
+    () => (snap?.active_plans.items ?? []).filter(p => Boolean(p.linked_rule_id)).length,
+    [snap?.active_plans.items],
+  )
+  const triggeredPlanCount = useMemo(
+    () => (snap?.active_plans.items ?? []).filter(p => Boolean(p.triggered_now)).length,
+    [snap?.active_plans.items],
+  )
+
+  const capPct = snap?.market_regime.suggested_cap_pct ?? null
+  const posPct = snap?.holdings.position_pct ?? null
+  const posRatio = capPct && posPct != null ? Math.min(100, Math.round((posPct / Math.max(capPct, 1)) * 100)) : 0
 
   return (
     <div className="flex h-full flex-col">
       <PageHeader
         title="今日作战室"
-        subtitle={snap ? `北京时间 ${snap.beijing_time} · 当前自动时段「${SESSIONS.find(s => s.id === snap.auto_session)?.label ?? ''}」` : '按交易时间线直接展示各时段核心工作台'}
+        subtitle={
+          snap
+            ? `北京时间 ${snap.beijing_time}${snap.is_trading_day === false ? ' · 非交易日' : ''} · 当前自动时段「${SESSIONS.find(s => s.id === snap.auto_session)?.label ?? ''}」`
+            : '按交易时间线直接执行各时段核心决策'
+        }
         right={
           <div className="flex items-center gap-2">
             {quickLinks.map(lk => (
@@ -442,6 +293,14 @@ export function CockpitPage() {
             ))}
             <button
               type="button"
+              onClick={() => setCashModalOpen(true)}
+              className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-base px-2.5 text-[11px] text-secondary hover:border-accent/40 hover:text-accent cursor-pointer"
+            >
+              <Wallet className="h-3 w-3" />
+              现金
+            </button>
+            <button
+              type="button"
               onClick={() => void query.refetch()}
               className="inline-flex h-7 items-center gap-1 rounded-btn border border-border bg-surface px-2.5 text-[11px] text-secondary hover:text-foreground cursor-pointer"
             >
@@ -452,8 +311,11 @@ export function CockpitPage() {
         }
       />
 
-      <div className="flex-1 overflow-auto px-5 py-4 space-y-4">
-        {/* 5 时段切换条 */}
+      <div className="flex-1 overflow-auto px-5 py-4 space-y-3.5">
+        {/* 顶部大盘脉冲条 */}
+        <MarketPulseStrip snap={snap} onOpenStock={openStock} />
+
+        {/* 5 时段切换条 + 执行清单 */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-border bg-base/70 p-0.5">
             {SESSIONS.map(s => {
@@ -486,50 +348,118 @@ export function CockpitPage() {
           )}
         </div>
 
-        {/* 顶部 KPI 条 */}
+        <SessionChecklistBar session={activeSession} tradeDate={snap?.trade_date} snap={snap} />
+
+        {/* 优先级待办动作条 */}
+        <ActionQueueStrip items={snap?.action_items ?? []} onAction={handleAction} />
+
+        {/* 顶部 5 个交易员核心 KPI 卡 */}
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          {/* 1. 仓位纪律 */}
           <div className="rounded-card border border-border bg-surface p-3">
-            <div className="text-[11px] text-muted">市场环境 / 建议仓位</div>
-            <div className="mt-1 text-base font-semibold text-foreground">
-              {snap?.market_regime.ready ? snap.market_regime.label : '暂无数据'}
+            <div className="flex items-center justify-between text-[11px] text-muted">
+              <span>仓位纪律</span>
+              <button
+                type="button"
+                onClick={() => setCashModalOpen(true)}
+                className="text-[10px] text-accent hover:underline cursor-pointer"
+              >
+                {snap?.holdings.cash_configured ? '调整现金' : '录入现金'}
+              </button>
             </div>
-            <div className="mt-0.5 text-[10px] text-muted">
-              {snap?.market_regime.suggested_cap_pct != null ? `建议总仓 ≤ ${snap.market_regime.suggested_cap_pct}%` : '可在数据页补算环境'}
-              {snap?.market_regime.as_of ? ` · ${snap.market_regime.as_of}` : ''}
+            <div className="mt-1 flex items-baseline gap-1 font-mono text-base font-semibold text-foreground">
+              {posPct != null ? (
+                <span className={snap?.holdings.over_regime_cap ? 'text-danger' : 'text-foreground'}>
+                  {posPct.toFixed(1)}%
+                </span>
+              ) : (
+                <span className="text-sm text-muted">未录现金</span>
+              )}
+              {capPct != null && <span className="text-xs font-normal text-muted">/ ≤{capPct}%</span>}
+            </div>
+            {posPct != null && capPct != null && (
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+                <div
+                  className={cn('h-full transition-all', snap?.holdings.over_regime_cap ? 'bg-danger' : 'bg-accent')}
+                  style={{ width: `${posRatio}%` }}
+                />
+              </div>
+            )}
+            <div className="mt-1 text-[10px] text-muted truncate">
+              {snap?.holdings.over_regime_cap
+                ? '超环境建议上限，注意降仓'
+                : snap?.holdings.available_budget_yuan != null
+                  ? `合规可加仓 ¥${Math.round(snap.holdings.available_budget_yuan).toLocaleString()}`
+                  : snap?.market_regime.ready
+                    ? `环境「${snap.market_regime.label}」· ${snap.market_regime.as_of ?? ''}`
+                    : '暂无环境数据'}
             </div>
           </div>
+
+          {/* 2. 持仓市值 & 今日盈亏 */}
           <div className="rounded-card border border-border bg-surface p-3">
-            <div className="text-[11px] text-muted">当前持仓批次</div>
+            <div className="text-[11px] text-muted">持仓市值 / 今日盈亏</div>
             <div className="mt-1 font-mono text-base font-semibold text-foreground">
-              {snap?.holdings.count ?? 0} 批 / {snap?.holdings.symbol_count ?? 0} 只
+              ¥{Math.round(snap?.holdings.total_market_value ?? 0).toLocaleString()}
             </div>
-            <div className={cn('mt-0.5 font-mono text-[10px]', priceColorClass((snap?.holdings.est_pnl_pct ?? 0) / 100))}>
-              {snap?.holdings.est_pnl_pct != null ? `浮盈估算 ${snap.holdings.est_pnl_pct >= 0 ? '+' : ''}${snap.holdings.est_pnl_pct.toFixed(2)}%` : '暂无估值'}
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[10px]">
+              <span className={priceColorClass(snap?.holdings.today_pnl_yuan ?? 0)}>
+                今日 {snap?.holdings.today_pnl_yuan != null
+                  ? `${snap.holdings.today_pnl_yuan >= 0 ? '+' : ''}¥${Math.round(snap.holdings.today_pnl_yuan).toLocaleString()}`
+                  : '—'}
+              </span>
+              <span className={priceColorClass((snap?.holdings.est_pnl_pct ?? 0) / 100)}>
+                总 {snap?.holdings.est_pnl_pct != null ? `${snap.holdings.est_pnl_pct >= 0 ? '+' : ''}${snap.holdings.est_pnl_pct.toFixed(1)}%` : '—'}
+              </span>
             </div>
           </div>
+
+          {/* 3. 止损防线 & 风险敞口 */}
           <div className="rounded-card border border-border bg-surface p-3">
-            <div className="text-[11px] text-muted">生效 If-Then 预案</div>
-            <div className="mt-1 font-mono text-base font-semibold text-foreground">{snap?.active_plans.count ?? 0} 条</div>
-            <div className="mt-0.5 text-[10px] text-muted">
-              {snap?.active_plans.plan_date ? `来自 ${snap.active_plans.plan_date} 复盘` : '尚未编写明日预案'}
+            <div className="text-[11px] text-muted">止损防线 / 风险敞口</div>
+            <div className="mt-1 font-mono text-base font-semibold text-foreground">
+              {snap?.holdings.total_risk_to_stop_yuan != null
+                ? `¥${Math.round(snap.holdings.total_risk_to_stop_yuan).toLocaleString()}`
+                : '—'}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px]">
+              {(snap?.holdings.breached_stop_count ?? 0) + (snap?.holdings.near_stop_count ?? 0) > 0 && (
+                <span className="text-danger font-medium">
+                  告警 {(snap?.holdings.breached_stop_count ?? 0) + (snap?.holdings.near_stop_count ?? 0)} 批
+                </span>
+              )}
+              <span className={(snap?.holdings.unprotected_count ?? 0) > 0 ? 'text-warning font-medium' : 'text-muted'}>
+                未设止损 {snap?.holdings.unprotected_count ?? 0} 批
+              </span>
             </div>
           </div>
+
+          {/* 4. If-Then 预案执行 */}
           <div className="rounded-card border border-border bg-surface p-3">
-            <div className="text-[11px] text-muted">今日已平仓盈亏</div>
+            <div className="text-[11px] text-muted">If-Then 预案</div>
+            <div className="mt-1 font-mono text-base font-semibold text-foreground">
+              {snap?.active_plans.count ?? 0} 条
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-muted">
+              <span>已监控 {linkedPlanCount}</span>
+              {triggeredPlanCount > 0 && <span className="text-warning font-medium">已触发 {triggeredPlanCount}</span>}
+              {snap?.active_plans.plan_date && triggeredPlanCount === 0 && (
+                <span>{snap.active_plans.plan_date.slice(5)} 预案</span>
+              )}
+            </div>
+          </div>
+
+          {/* 5. 今日平仓 & 事件排雷 */}
+          <div className="rounded-card border border-border bg-surface p-3">
+            <div className="text-[11px] text-muted">今日平仓 / 事件排雷</div>
             <div className={cn('mt-1 font-mono text-base font-semibold', priceColorClass(snap?.closed_today.summary.total_realized_pnl ?? 0))}>
               {snap?.closed_today.summary.total_realized_pnl != null
                 ? `¥${snap.closed_today.summary.total_realized_pnl.toLocaleString()}`
-                : '—'}
-            </div>
-            <div className="mt-0.5 text-[10px] text-muted">{snap?.closed_today.count ?? 0} 笔平仓归档</div>
-          </div>
-          <div className="rounded-card border border-border bg-surface p-3">
-            <div className="text-[11px] text-muted">7日事件 / 退化提醒</div>
-            <div className="mt-1 font-mono text-base font-semibold text-foreground">
-              {snap?.upcoming_events.items.length ?? 0} / {snap?.guardian_warnings.length ?? 0}
+                : `${snap?.closed_today.count ?? 0} 笔`}
             </div>
             <div className="mt-0.5 text-[10px] text-muted">
-              {snap?.upcoming_events.cache_ready ? '本地事件缓存已就绪' : '事件缓存暂未取数'}
+              持仓事件 {snap?.upcoming_events.holding_event_count ?? 0} · 宏观 {snap?.upcoming_events.macro_event_count ?? 0}
+              {(snap?.guardian_warnings.length ?? 0) > 0 ? ` · 守护${snap!.guardian_warnings.length}` : ''}
             </div>
           </div>
         </div>
@@ -563,10 +493,22 @@ export function CockpitPage() {
               )}
             </section>
             <div className="grid gap-4 lg:grid-cols-2">
-              <PlansCard snap={snap} onOpenStock={setPreviewSymbol} onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })} pending={toMonitor.isPending} />
-              <EventsAndGuardianCard snap={snap} />
+              <PlansCard
+                snap={snap}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+                onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })}
+                pending={toMonitor.isPending}
+              />
+              <EventsAndGuardianCard snap={snap} onOpenStock={openStock} />
             </div>
-            <HoldingsRiskCard snap={snap} onOpenStock={setPreviewSymbol} />
+            <HoldingsRiskCard
+              snap={snap}
+              onOpenStock={openStock}
+              onOpenRiskCheck={openRiskCheck}
+              onEditStop={setStopModalLot}
+              onCloseLot={setCloseModalLot}
+            />
           </div>
         )}
 
@@ -585,7 +527,7 @@ export function CockpitPage() {
                   </Link>
                 </div>
               </div>
-              <AuctionScanCard onOpenStock={symbol => setPreviewSymbol(symbol)} />
+              <AuctionScanCard onOpenStock={symbol => openStock(symbol)} />
             </section>
             <div className="grid gap-4 lg:grid-cols-2">
               <section className="rounded-card border border-border bg-surface p-4">
@@ -617,7 +559,7 @@ export function CockpitPage() {
                             <button
                               key={st.symbol}
                               type="button"
-                              onClick={() => setPreviewSymbol(st.symbol)}
+                              onClick={() => openStock(st.symbol, st.name ?? undefined)}
                               className="rounded border border-border bg-base px-1.5 py-0.5 text-[11px] hover:border-accent/40 hover:text-accent cursor-pointer"
                             >
                               {st.name || st.symbol}
@@ -629,15 +571,42 @@ export function CockpitPage() {
                   </div>
                 )}
               </section>
-              <HoldingsRiskCard snap={snap} onOpenStock={setPreviewSymbol} />
+              <PlansCard
+                snap={snap}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+                onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })}
+                pending={toMonitor.isPending}
+              />
             </div>
+            <HoldingsRiskCard
+              snap={snap}
+              onOpenStock={openStock}
+              onOpenRiskCheck={openRiskCheck}
+              onEditStop={setStopModalLot}
+              onCloseLot={setCloseModalLot}
+            />
           </div>
         )}
 
         {activeSession === 'intraday' && (
           <div className="space-y-4">
-            <HoldingsRiskCard snap={snap} onOpenStock={setPreviewSymbol} title="盘中持仓风控主表（名称 / 现价 / 盈亏 / 距止损）" />
+            <HoldingsRiskCard
+              snap={snap}
+              onOpenStock={openStock}
+              onOpenRiskCheck={openRiskCheck}
+              onEditStop={setStopModalLot}
+              onCloseLot={setCloseModalLot}
+              title="盘中持仓风控主表（按风险紧急度排序）"
+            />
             <div className="grid gap-4 lg:grid-cols-2">
+              <QuantWatchCard
+                data={quantWatchQuery.data}
+                isLoading={quantWatchQuery.isLoading}
+                isError={quantWatchQuery.isError}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+              />
               <section className="rounded-card border border-border bg-surface p-4">
                 <div className="flex items-center justify-between pb-2 border-b border-border/60">
                   <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -653,12 +622,12 @@ export function CockpitPage() {
                 ) : (abnormalQuery.data?.rows?.length ?? 0) === 0 ? (
                   <div className="py-6 text-center text-xs text-muted">当前暂无盘中异动命中。</div>
                 ) : (
-                  <div className="mt-2 divide-y divide-border/40 max-h-[260px] overflow-y-auto">
+                  <div className="mt-2 divide-y divide-border/40 max-h-[300px] overflow-y-auto">
                     {(abnormalQuery.data?.rows ?? []).slice(0, 12).map(row => (
                       <div key={row.symbol} className="flex items-center justify-between gap-2 py-2 text-xs">
                         <button
                           type="button"
-                          onClick={() => setPreviewSymbol(row.symbol)}
+                          onClick={() => openStock(row.symbol, row.name ?? undefined)}
                           className="flex items-center gap-2 min-w-0 hover:text-accent cursor-pointer"
                         >
                           <span className="font-medium text-foreground truncate">{row.name || row.symbol}</span>
@@ -677,66 +646,30 @@ export function CockpitPage() {
                   </div>
                 )}
               </section>
+            </div>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <PlansCard
+                snap={snap}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+                onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })}
+                pending={toMonitor.isPending}
+              />
               <AlertsCard snap={snap} />
             </div>
-            <PlansCard snap={snap} onOpenStock={setPreviewSymbol} onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })} pending={toMonitor.isPending} />
           </div>
         )}
 
         {activeSession === 'tail' && (
           <div className="space-y-4">
             <div className="grid gap-4 lg:grid-cols-2">
-              <section className="rounded-card border border-border bg-surface p-4">
-                <div className="flex items-center justify-between pb-2 border-b border-border/60">
-                  <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-                    <Sparkles className="h-4 w-4 text-accent" />
-                    策略选股最新命中前排
-                  </div>
-                  <Link to="/screener" className="text-[11px] text-accent hover:underline inline-flex items-center gap-0.5">
-                    进入策略选股 <ArrowUpRight className="h-3 w-3" />
-                  </Link>
-                </div>
-                {screenerQuery.isLoading ? (
-                  <div className="py-6 text-center text-xs text-muted">加载策略命中…</div>
-                ) : screenerHighlights.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-muted">暂无策略缓存结果，点击右上角进入策略选股页运行。</div>
-                ) : (
-                  <div className="mt-2 divide-y divide-border/40 max-h-[320px] overflow-y-auto">
-                    {screenerHighlights.map(s => (
-                      <div key={s.id} className="py-2 text-xs space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-medium text-foreground truncate" title={`${s.name} (${s.id})`}>{s.name}</span>
-                            {s.regimeLabel && (
-                              <span className={cn('shrink-0 rounded border px-1 py-0 text-[10px] leading-4', regimeBadgeCls(s.regimeLabel))}>
-                                {regimeShortLabel(s.regimeLabel)}
-                              </span>
-                            )}
-                            {s.archived && (
-                              <span className="shrink-0 rounded border border-border bg-elevated px-1 py-0 text-[10px] leading-4 text-muted">
-                                已归档
-                              </span>
-                            )}
-                          </div>
-                          <span className="font-mono text-[11px] text-accent shrink-0">{s.count} 只</span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {s.rows.map((r: { symbol?: string; name?: string }) => r.symbol ? (
-                            <button
-                              key={r.symbol}
-                              type="button"
-                              onClick={() => setPreviewSymbol(r.symbol!)}
-                              className="rounded border border-border bg-base px-1.5 py-0.5 text-[11px] hover:border-accent/40 hover:text-accent cursor-pointer"
-                            >
-                              {r.name || r.symbol}
-                            </button>
-                          ) : null)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
+              <TailResonanceCard
+                isLoading={screenerQuery.isLoading}
+                strategies={screenerHighlights}
+                resonance={resonanceCandidates}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+              />
               <section className="rounded-card border border-border bg-surface p-4">
                 <div className="flex items-center justify-between pb-2 border-b border-border/60">
                   <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -757,7 +690,7 @@ export function CockpitPage() {
                       <div key={item.symbol} className="flex items-center justify-between gap-2 py-2 text-xs">
                         <button
                           type="button"
-                          onClick={() => setPreviewSymbol(item.symbol)}
+                          onClick={() => openStock(item.symbol, item.name ?? undefined)}
                           className="flex items-center gap-2 min-w-0 hover:text-accent cursor-pointer"
                         >
                           <span className="font-medium text-foreground truncate">{item.name || item.symbol}</span>
@@ -777,7 +710,22 @@ export function CockpitPage() {
                 )}
               </section>
             </div>
-            <HoldingsRiskCard snap={snap} onOpenStock={setPreviewSymbol} title="尾盘持仓止损核查（名称 / 盈亏 / 距止损）" />
+            <HoldingsRiskCard
+              snap={snap}
+              onOpenStock={openStock}
+              onOpenRiskCheck={openRiskCheck}
+              onEditStop={setStopModalLot}
+              onCloseLot={setCloseModalLot}
+              title="尾盘持仓止损与 T+1 核查"
+              showT1Filter
+            />
+            <QuantWatchCard
+              data={quantWatchQuery.data}
+              isLoading={quantWatchQuery.isLoading}
+              isError={quantWatchQuery.isError}
+              onOpenStock={openStock}
+              onOpenRiskCheck={openRiskCheck}
+            />
           </div>
         )}
 
@@ -815,17 +763,43 @@ export function CockpitPage() {
               </section>
             </div>
             <div className="grid gap-4 lg:grid-cols-2">
-              <PlansCard snap={snap} onOpenStock={setPreviewSymbol} onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })} pending={toMonitor.isPending} />
-              <HoldingsRiskCard snap={snap} onOpenStock={setPreviewSymbol} title="收盘持仓复核（名称 / 盈亏 / 距止损）" />
+              <PlansCard
+                snap={snap}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+                onToMonitor={(planDate, planId) => toMonitor.mutate({ planDate, planId })}
+                pending={toMonitor.isPending}
+                showVerify
+              />
+              <HoldingsRiskCard
+                snap={snap}
+                onOpenStock={openStock}
+                onOpenRiskCheck={openRiskCheck}
+                onEditStop={setStopModalLot}
+                onCloseLot={setCloseModalLot}
+                title="收盘持仓复核与明日止损线"
+              />
             </div>
           </div>
         )}
       </div>
 
       <StockPreviewDialog
-        symbol={previewSymbol}
-        onNavigate={sym => setPreviewSymbol(sym)}
-        onClose={() => setPreviewSymbol(null)}
+        symbol={previewState?.symbol ?? null}
+        name={previewState?.name}
+        initialView={previewState?.initialView}
+        navList={previewState?.navList}
+        onNavigate={(sym, nm) => setPreviewState(prev => ({ ...prev, symbol: sym, name: nm }))}
+        onClose={() => setPreviewState(null)}
+      />
+
+      <QuickStopModal lot={stopModalLot} onClose={() => setStopModalLot(null)} />
+      <QuickCloseModal lot={closeModalLot} defaultDate={snap?.trade_date ?? ''} onClose={() => setCloseModalLot(null)} />
+      <AccountCashModal
+        open={cashModalOpen}
+        accounts={accountNames}
+        initialCashMap={snap?.holdings.account_cash ?? {}}
+        onClose={() => setCashModalOpen(false)}
       />
     </div>
   )
