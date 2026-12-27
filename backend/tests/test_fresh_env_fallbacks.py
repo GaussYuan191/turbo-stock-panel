@@ -69,7 +69,7 @@ def test_paper_compare_empty_accounts_skips_quote_service(tmp_path):
 
     resp = client.get("/api/paper/compare")
     assert resp.status_code == 200
-    assert resp.json() == {"accounts": []}
+    assert resp.json() == {"accounts": [], "missing_strategies": []}
     qs.get_enriched_today.assert_not_called()
 
 

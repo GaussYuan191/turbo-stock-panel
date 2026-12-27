@@ -1075,14 +1075,16 @@ def _apply_strategy_bundle(request: Request, data: bytes, allow_overwrite: bool)
     if hints.get("strategies"):
         if engine is not None:
             engine.reload()
+            from app.config import settings
             from app.strategy import paper_strategy_sync
 
-            data_dir = _data_dir(request)
+            # The bundle service writes to settings.data_dir. Tracking a new
+            # import must use that same workspace, even without a market repo.
             for strat in engine.list_strategies():
                 sid = strat.get("id")
                 if sid and sid not in before_ids:
                     paper_strategy_sync.ensure_strategy_account_from_state(
-                        request.app.state, data_dir, sid, name=strat.get("name")
+                        request.app.state, settings.data_dir, sid, name=strat.get("name")
                     )
     return result
 

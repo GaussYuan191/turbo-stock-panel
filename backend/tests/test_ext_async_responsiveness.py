@@ -136,8 +136,13 @@ async def test_archive_inspection_and_reload_leave_loop_responsive(monkeypatch, 
     from app.api import config_backup, strategy
 
     check = require_responsive_loop()
+
+    def list_strategies():
+        check()  # Listing strategies before/after reload must also stay off the loop.
+        return []
+
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        strategy_engine=SimpleNamespace(reload=check),
+        strategy_engine=SimpleNamespace(reload=check, list_strategies=list_strategies),
     )))
 
     def inspect(data):
