@@ -28,6 +28,7 @@ from app.api import (
     events,
     ext_data,
     ext_pages,
+    external_systems,
     factors,
     financials,
     guardian,
@@ -716,6 +717,9 @@ _AUTH_WHITELIST_EXACT = (
     # 一次性票据, 端点内校验 (api/events.py); POST /api/events/ticket 不在
     # 白名单, 仍走网关 Bearer 通道
     "/api/events",
+    # 外部系统页签接管代理: opaque-origin 沙箱 iframe 无法携带主站 Cookie,
+    # 端点内校验由认证接口 /api/external-systems/proxy-token 签发的短期 HMAC 令牌
+    "/api/external-systems/proxy",
 )
 
 
@@ -843,6 +847,7 @@ app.include_router(position_policies.router)
 app.include_router(data.router)
 app.include_router(ext_data.router)
 app.include_router(ext_pages.router)
+app.include_router(external_systems.router)
 app.include_router(task_registry.router)
 app.include_router(engine_jobs.router)
 app.include_router(financials.router)

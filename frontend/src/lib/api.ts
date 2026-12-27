@@ -6650,6 +6650,70 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // ===== 外部系统 =====
+  externalSystemsList: (params?: { source?: ExternalSystemSource; includeDisabled?: boolean }) => {
+    const q = new URLSearchParams()
+    if (params?.source) q.set('source', params.source)
+    if (params?.includeDisabled === false) q.set('include_disabled', 'false')
+    const qs = q.toString()
+    return request<{ items: ExternalSystemItem[]; categories: string[] }>(
+      `/api/external-systems${qs ? `?${qs}` : ''}`,
+    )
+  },
+
+  externalSystemsCreate: (payload: {
+    title?: string
+    url: string
+    source?: ExternalSystemSource
+    category?: string
+    description?: string
+    embed_mode?: ExternalSystemEmbedMode
+    icon_url?: string
+    enabled?: boolean
+  }) =>
+    request<{ ok: boolean; item: ExternalSystemItem }>('/api/external-systems', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  externalSystemsUpdate: (id: string, patch: Partial<{
+    title: string
+    url: string
+    source: ExternalSystemSource
+    category: string
+    description: string
+    embed_mode: ExternalSystemEmbedMode
+    icon_url: string
+    enabled: boolean
+    order: number
+  }>) =>
+    request<{ ok: boolean; item: ExternalSystemItem }>(`/api/external-systems/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  externalSystemsDelete: (id: string) =>
+    request<{ ok: boolean }>(`/api/external-systems/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  externalSystemsReorder: (ids: string[]) =>
+    request<{ ok: boolean; items: ExternalSystemItem[] }>('/api/external-systems/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  externalSystemsResetBuiltins: () =>
+    request<{ ok: boolean; items: ExternalSystemItem[] }>('/api/external-systems/reset-builtins', {
+      method: 'POST',
+    }),
+
+  externalSystemsProbeMeta: (url: string) =>
+    request<ExternalSystemMeta>(`/api/external-systems/meta?url=${encodeURIComponent(url)}`),
+
+  externalSystemsProxyToken: () =>
+    request<{ token: string; expires_at: number }>('/api/external-systems/proxy-token'),
+
   /**
    * 报告后自由追问 — NDJSON 流式调用(Prefix Cache + 幻觉隔离)。
    */
@@ -8120,4 +8184,33 @@ export interface AnalysisMenu {
   created_at?: string | null
   updated_at?: string | null
   builtin?: boolean
+}
+
+export type ExternalSystemSource = 'builtin' | 'custom'
+export type ExternalSystemEmbedMode = 'direct' | 'proxy'
+
+export interface ExternalSystemItem {
+  id: string
+  title: string
+  url: string
+  source: ExternalSystemSource
+  category: string
+  description: string
+  embed_mode: ExternalSystemEmbedMode
+  icon_url: string
+  order: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ExternalSystemMeta {
+  url: string
+  final_url: string
+  status_code?: number
+  title: string
+  description: string
+  icon_url: string
+  iframe_blocked: boolean
+  recommended_mode: ExternalSystemEmbedMode
 }

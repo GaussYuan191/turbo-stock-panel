@@ -61,6 +61,8 @@ export const QK = {
   version:        ['version'] as const,
   preferences:    ['preferences'] as const,
   desktopPets:    ['desktop-pets'] as const,
+  externalSystems: ['external-systems'] as const,
+  externalSystemsProxyToken: ['external-systems', 'proxy-token'] as const,
   automaticBackup: ['automatic-config-backup'] as const,
   soundPacks:     ['sound-packs'] as const,
   dataSources:    ['data-sources'] as const,

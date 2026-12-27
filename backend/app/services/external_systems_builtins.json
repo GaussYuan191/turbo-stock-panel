@@ -1,0 +1,38 @@
+[
+  {
+    "id": "builtin_eypai",
+    "title": "鳄鱼罗盘",
+    "url": "https://www.eypai.net/index-v9.html",
+    "source": "builtin",
+    "category": "盘面看板",
+    "description": "鳄鱼罗盘 V9.3 · 实时盘面与情绪看板",
+    "embed_mode": "proxy",
+    "icon_url": "",
+    "order": 0,
+    "enabled": true
+  },
+  {
+    "id": "builtin_jiucaishuo",
+    "title": "韭圈投研",
+    "url": "https://jiucaishuo.com/strategy",
+    "source": "builtin",
+    "category": "策略投研",
+    "description": "投研工作台 · 韭圈策略",
+    "embed_mode": "direct",
+    "icon_url": "",
+    "order": 1,
+    "enabled": true
+  },
+  {
+    "id": "builtin_coderli_invest",
+    "title": "投资实验室",
+    "url": "https://invest.coderli.com/tools",
+    "source": "builtin",
+    "category": "工具箱",
+    "description": "A股免费数据查询工具箱 · 公募重仓/五方龙虎榜/收盘温度计",
+    "embed_mode": "direct",
+    "icon_url": "",
+    "order": 2,
+    "enabled": true
+  }
+]

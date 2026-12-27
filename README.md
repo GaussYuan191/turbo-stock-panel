@@ -202,6 +202,21 @@ https://github.com/user-attachments/assets/304d998d-1347-4e15-bb44-66f47604a199
 
 ![防过拟合验证实验室 8 维严格检验报告](./screenshots/turbo/overfit-lab.png)
 
+### 15. 外部系统工作台（缩略图卡片 + 类浏览器多页签）
+
+- **页面入口**：侧栏 **「外部系统」**（`/external-systems`），设置入口 **「设置 → 外部系统」**（`/settings?tab=external-systems`）。
+- **内置清单随仓库维护**：默认内置站点统一由 [external_systems_builtins.json](./backend/app/services/external_systems_builtins.json) 随 Git 仓库管理，首次启动或新增内置条目时按 ID 增量同步（并按规范化 URL 自动去重迁移，不会复活用户已删除的旧内置项）。当前默认内置 3 个站点：
+  - **鳄鱼罗盘**（`https://www.eypai.net/index-v9.html`，`盘面看板`，默认 `页签接管` 模式）
+  - **韭圈投研**（`https://jiucaishuo.com/strategy`，`策略投研`，默认 `直连` 模式）
+  - **投资实验室**（`https://invest.coderli.com/tools`，`工具箱`，默认 `直连` 模式）
+- **配置边界**：界面与 API 仅支持新增「用户自定义」链接（不提供新增内置链接入口）；内置链接可在设置页自由编辑、排序、启停、永久删除或一键「恢复默认内置」。
+- **交互与性能优化**：
+  - **左卡片右页签**：左侧可收起网站缩略图卡片栏（支持搜索、内置/自定义筛选与分类芯片），默认渲染轻量预览卡（可按需开启错峰加载、上限 3 个且自动跳过右侧当前浏览页的实时缩略图）；右侧为类浏览器多页签工作区，支持新建快速启动页、前进/后退/刷新、地址栏直达、收藏子页面与复制页签。
+  - **双加载模式与跨页签接管**：支持 **直连模式**（保留目标站登录态与完整 SPA）与 **页签接管模式**（经 SSRF 防护 + 短期 HMAC 令牌鉴权的后端代理与 opaque-origin 沙箱桥接，自动拦截 `target="_blank"` / `window.open` 并在右侧新开页签）。
+  - **资源控制**：采用 LRU 保活 iframe 栈（最多 6 个常驻，超出自动休眠、切换即唤醒）、CSS 布局/绘制隔离、局部工具栏输入状态以及后端共享 `httpx.AsyncClient` 连接池与异步 DNS 缓存。
+
+![外部系统工作台与多页签浏览器](./screenshots/turbo/external-systems.png)
+
 ---
 
 ## 快速开始
