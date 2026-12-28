@@ -345,3 +345,68 @@ def test_patch_rule_run_strategies_api_and_after_close_mtm(tmp_path: Path, monke
     assert cmp_row["estimating"] is False
     assert cmp_row["order_type"] == "market"
     assert cmp_row["sync_state"]["last_run_date"] == DAY2.isoformat()
+
+
+def test_split_entry_exit_fill_regime_gate_and_risk_overrides(tmp_path: Path, monkeypatch):
+    s_hold, s_new1, s_new2 = "600001.SH", "600002.SH", "600003.SH"
+    _setup_daily(tmp_path, [s_hold, s_new1, s_new2], {
+        s_hold: [(DAY1, 10.0, 10.0), (DAY2, 9.3, 9.3)],
+        s_new1: [(DAY1, 10.0, 10.0), (DAY2, 10.0, 10.0)],
+        s_new2: [(DAY1, 10.0, 10.0), (DAY2, 10.0, 10.0)],
+    })
+    paper.create_account(tmp_path, 1_000_000.0, account_id="strat_cond", name="条件测试")
+    rule = paper_auto.create_auto_rule(tmp_path, {
+        "name": "策略·条件", "match_kind": "strategy", "match_id": "s_cond",
+        "side": "auto", "size_mode": "pct_equity", "size_value": 20.0,
+        "position_sizing": "equal", "max_exposure_pct": 0.6,
+        "order_type": "close", "entry_fill": "close_t", "exit_fill": "open_t+1",
+        "cooldown_days": 5, "max_positions": 5, "match_regime_label": True,
+        "stop_loss": -0.05, "enabled": True,
+    }, account_id="strat_cond")
+
+    # 预先持有 s_hold，DAY2 跌 7% 触发规则级止损 (-5% 覆盖策略默认 -15%)
+    _, fill, err = paper.execute_order_on_day(
+        tmp_path, s_hold, "buy", day=DAY1.isoformat(), raw_price=10.0,
+        account_id="strat_cond", qty=1000, order_type="close",
+    )
+    assert err is None and fill is not None
+
+    day2_frame = _enriched_frame(DAY2, [(s_hold, 9.3), (s_new1, 10.0), (s_new2, 10.0)])
+    result = StrategyResult(
+        as_of=DAY2,
+        strategy_id="s_cond",
+        rows=[
+            {"symbol": s_new1, "raw_close": 10.0, "close": 10.0, "score": 90},
+            {"symbol": s_new2, "raw_close": 10.0, "close": 10.0, "score": 80},
+        ],
+        total=2,
+        scores={},
+    )
+    strat = _make_strat("s_cond", "条件测试", stop_loss=-0.15)
+    strat.meta["regime_label"] = "牛市进攻"
+    engine = _FakeStrategyEngine({"s_cond": strat}, {"s_cond": result})
+    repo = _FakeRepo(tmp_path, DAY2, {DAY2: day2_frame})
+    monkeypatch.setattr(
+        "app.services.screener.ScreenerService.build_strategy_context",
+        lambda self, eng, d, sids, **kw: SimpleNamespace(current=day2_frame, as_of=d),
+    )
+
+    # T-1 环境为 weak -> 阻止牛市进攻新开仓，但不拦截 s_hold 止损挂单 (open_t+1 -> pending)
+    monkeypatch.setattr(paper_strategy_runner, "_load_prev_regime_state", lambda *_a, **_kw: "weak")
+    blocked = paper_strategy_runner.run_for_date(tmp_path, repo, engine, DAY2, mode="close")
+    assert blocked["buys"] == 0 and blocked["pending"] == 1
+    orders = paper.load_orders(tmp_path, "strat_cond")
+    assert any(o["symbol"] == s_hold and o["side"] == "sell" and o["order_type"] == "next_open" for o in orders)
+
+    # 切为清空环境过滤 + 修改 max_positions=2 + 清空 stop_loss 覆盖
+    updated = paper_auto.update_auto_rule(
+        tmp_path,
+        rule["id"],
+        {"match_regime_label": False, "regime_filter": None, "max_positions": 2, "stop_loss": None},
+        account_id="strat_cond",
+    )
+    assert updated["max_positions"] == 2 and updated["stop_loss"] is None and updated["match_regime_label"] is False
+    opened = paper_strategy_runner.run_for_date(tmp_path, repo, engine, DAY2, mode="close", force=True)
+    # 已有 1 持仓 + max_positions=2 -> 只补买 1 只 (s_new1)
+    assert opened["buys"] == 1
+    assert paper.load_positions(tmp_path, "strat_cond")[s_new1]["qty"] > 0

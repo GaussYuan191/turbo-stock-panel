@@ -25,7 +25,26 @@ from app.market_time import cn_now
 from app.services.fs_utils import atomic_write_text
 from app.strategy import paper
 
+import math
+
 logger = logging.getLogger(__name__)
+
+VALID_FILL_MODES = ("open_t+1", "close_t", "market")
+VALID_POSITION_SIZINGS = ("equal", "score_weight", "pct_equity", "fixed_amount")
+VALID_REGIME_STATES = ("strong", "lean_strong", "range", "lean_weak", "weak")
+_ORDER_TYPE_TO_FILL = {"next_open": "open_t+1", "close": "close_t", "market": "market"}
+_FILL_TO_ORDER_TYPE = {"open_t+1": "next_open", "close_t": "close", "market": "market"}
+
+_CLEARABLE_RULE_FIELDS = (
+    "regime_filter",
+    "stop_loss",
+    "take_profit",
+    "trailing_stop",
+    "trailing_take_profit_activate",
+    "trailing_take_profit_drawdown",
+    "max_hold_days",
+    "holding_days",
+)
 
 
 def _dir(data_dir: Path, account_id: str) -> Path:
@@ -69,22 +88,97 @@ def validate_rule(rule: dict) -> None:
     max_positions = rule.get("max_positions", 0)
     if isinstance(max_positions, bool) or not isinstance(max_positions, int) or max_positions < 0:
         raise ValueError("max_positions 必须是非负整数 (0 = 不限制)")
+    entry_fill = rule.get("entry_fill")
+    if entry_fill is not None and entry_fill not in VALID_FILL_MODES:
+        raise ValueError(f"entry_fill 非法: {entry_fill!r} (应为 open_t+1 / close_t / market)")
+    exit_fill = rule.get("exit_fill")
+    if exit_fill is not None and exit_fill not in VALID_FILL_MODES:
+        raise ValueError(f"exit_fill 非法: {exit_fill!r} (应为 open_t+1 / close_t / market)")
+    position_sizing = rule.get("position_sizing")
+    if position_sizing is not None and position_sizing not in VALID_POSITION_SIZINGS:
+        raise ValueError(f"position_sizing 非法: {position_sizing!r}")
+    max_exp = rule.get("max_exposure_pct", 1.0)
+    if (
+        isinstance(max_exp, bool)
+        or not isinstance(max_exp, (int, float))
+        or not math.isfinite(max_exp)
+        or not (0.0 < float(max_exp) <= 1.0)
+    ):
+        raise ValueError("max_exposure_pct 必须在 (0, 1] 之间")
+    match_regime_label = rule.get("match_regime_label", False)
+    if not isinstance(match_regime_label, bool):
+        raise ValueError("match_regime_label 必须是布尔值")
+    regime_filter = rule.get("regime_filter")
+    if regime_filter is not None:
+        if not isinstance(regime_filter, dict):
+            raise ValueError("regime_filter 必须是对象或 null")
+        states = regime_filter.get("states")
+        if states is not None:
+            if not isinstance(states, list) or any(s not in VALID_REGIME_STATES for s in states):
+                raise ValueError("regime_filter.states 包含非法市场环境标签")
+    if match_regime_label and isinstance(regime_filter, dict) and regime_filter.get("states"):
+        raise ValueError("match_regime_label 与手动 regime_filter 不能同时启用")
+    stop_loss = rule.get("stop_loss")
+    if stop_loss is not None:
+        if isinstance(stop_loss, bool) or not isinstance(stop_loss, (int, float)) or not math.isfinite(stop_loss):
+            raise ValueError("stop_loss 必须是数字")
+        if not (0.0 < abs(float(stop_loss)) <= 1.0):
+            raise ValueError("stop_loss 绝对值必须在 (0, 1] 之间")
+    for key, hi in (
+        ("take_profit", 5.0),
+        ("trailing_stop", 0.5),
+        ("trailing_take_profit_activate", 2.0),
+        ("trailing_take_profit_drawdown", 0.5),
+    ):
+        val = rule.get(key)
+        if val is not None:
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError(f"{key} 必须是数字")
+            if not (0.005 <= float(val) <= hi):
+                raise ValueError(f"{key} 必须在 [0.005, {hi}] 之间")
+    tt_act = rule.get("trailing_take_profit_activate")
+    tt_dd = rule.get("trailing_take_profit_drawdown")
+    if (tt_act is None) != (tt_dd is None):
+        raise ValueError("移动止盈需同时配置激活涨幅与回撤阈值")
+    if tt_act is not None and tt_dd is not None and float(tt_dd) > float(tt_act):
+        raise ValueError("移动止盈回撤阈值不能大于激活涨幅")
+    for key in ("max_hold_days", "holding_days"):
+        val = rule.get(key)
+        if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 1):
+            raise ValueError(f"{key} 必须是正整数")
 
 
 def normalize_rule(rule: dict) -> dict:
     d = dict(rule)
     d["name"] = (d.get("name") or "").strip()
     d["match_id"] = (d.get("match_id") or "").strip()
-    # side=auto: 跟随策略信号方向 (入场/进池 → 买入, 出场/移出 → 卖出)。
+    # side=auto: 跟随策略信号方向 (入场/进池买入, 出场/移出全平)。
     # 存量规则缺 side 时按 buy 兼容 (原语义), 新建默认 auto。
     if d.get("match_kind") == "strategy":
         d.setdefault("side", "auto")
     else:
         d.setdefault("side", "buy")
     d.setdefault("size_mode", "fixed_amount")
+    d.setdefault("position_sizing", d["size_mode"])
+    d.setdefault("max_exposure_pct", 1.0)
     d.setdefault("order_type", "next_open")
+    if d.get("entry_fill") in VALID_FILL_MODES:
+        d["order_type"] = _FILL_TO_ORDER_TYPE[d["entry_fill"]]
+    else:
+        d["entry_fill"] = _ORDER_TYPE_TO_FILL.get(str(d.get("order_type") or "next_open"), "open_t+1")
+    if d.get("exit_fill") not in VALID_FILL_MODES:
+        d["exit_fill"] = _ORDER_TYPE_TO_FILL.get(str(d.get("order_type") or "next_open"), "open_t+1")
     d.setdefault("cooldown_days", 5)
-    d.setdefault("max_positions", 0)   # 0 = 不限制 (对齐回测 max_positions 语义)
+    d.setdefault("max_positions", 0)   # 0 = 不限制 (对齐回测 max_positions 语义; 策略建户默认 5)
+    d.setdefault("match_regime_label", False)
+    rf = d.get("regime_filter")
+    if isinstance(rf, dict) and not (rf.get("states") or []):
+        rf = None
+    d["regime_filter"] = rf
+    if d.get("stop_loss") is not None and not isinstance(d.get("stop_loss"), bool):
+        d["stop_loss"] = -abs(float(d["stop_loss"]))
+    for key in _CLEARABLE_RULE_FIELDS:
+        d.setdefault(key, None)
     d.setdefault("enabled", True)
     d.setdefault("created_at", _now_iso())
     return d
@@ -137,9 +231,22 @@ _UPDATABLE_RULE_FIELDS = (
     "side",
     "size_mode",
     "size_value",
+    "position_sizing",
+    "max_exposure_pct",
     "order_type",
+    "entry_fill",
+    "exit_fill",
     "cooldown_days",
     "max_positions",
+    "match_regime_label",
+    "regime_filter",
+    "stop_loss",
+    "take_profit",
+    "trailing_stop",
+    "trailing_take_profit_activate",
+    "trailing_take_profit_drawdown",
+    "max_hold_days",
+    "holding_days",
     "enabled",
 )
 
@@ -156,8 +263,27 @@ def update_auto_rule(
         return None
     rule = json.loads(p.read_text(encoding="utf-8"))
     for key in _UPDATABLE_RULE_FIELDS:
-        if key in updates and updates[key] is not None:
-            rule[key] = updates[key]
+        if key not in updates:
+            continue
+        if updates[key] is None:
+            if key in _CLEARABLE_RULE_FIELDS:
+                rule[key] = None
+            continue
+        rule[key] = updates[key]
+    if "order_type" in updates and updates["order_type"] is not None:
+        mapped_fill = _ORDER_TYPE_TO_FILL.get(str(updates["order_type"]))
+        if mapped_fill:
+            if "entry_fill" not in updates or updates["entry_fill"] is None:
+                rule["entry_fill"] = mapped_fill
+            if "exit_fill" not in updates or updates["exit_fill"] is None:
+                rule["exit_fill"] = mapped_fill
+    if "entry_fill" in updates and updates["entry_fill"] in _FILL_TO_ORDER_TYPE:
+        if "order_type" not in updates or updates["order_type"] is None:
+            rule["order_type"] = _FILL_TO_ORDER_TYPE[updates["entry_fill"]]
+    if updates.get("match_regime_label") is True:
+        rule["regime_filter"] = None
+    elif isinstance(updates.get("regime_filter"), dict) and updates["regime_filter"].get("states"):
+        rule["match_regime_label"] = False
     normalized = normalize_rule(rule)
     validate_rule(normalized)
     return save_auto_rule(data_dir, normalized, account_id)

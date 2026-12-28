@@ -79,8 +79,42 @@ def is_tail_strategy(strategy_def: Any) -> bool:
     return "尾盘" in name or "尾盘" in desc or any("尾盘" in t for t in tags)
 
 
-def _effective_risk(data_dir: Path, strategy_def: Any) -> dict[str, Any]:
-    """合并用户 override 与策略默认风控参数。"""
+_STYLE_STATES: dict[str, tuple[str, ...]] = {
+    "牛市进攻": ("strong", "lean_strong"),
+    "熊市防守": ("weak", "lean_weak"),
+}
+
+
+def _load_prev_regime_state(data_dir: Path, trade_date: date) -> str | None:
+    """读取严格早于 trade_date 的最近一个 T-1 市场环境状态 (缺失软降级返回 None)。"""
+    try:
+        from app.services import regime_builder
+
+        df = regime_builder.load_regime_history(data_dir)
+        if df is None or df.is_empty() or "date" not in df.columns or "state" not in df.columns:
+            return None
+        latest_state: str | None = None
+        latest_date: date | None = None
+        for row in df.select(["date", "state"]).iter_rows(named=True):
+            d = row.get("date")
+            if isinstance(d, str):
+                try:
+                    d = date.fromisoformat(d[:10])
+                except ValueError:
+                    continue
+            if not isinstance(d, date) or d >= trade_date:
+                continue
+            if latest_date is None or d > latest_date:
+                latest_date = d
+                st = row.get("state")
+                latest_state = str(st).strip() if st else None
+        return latest_state
+    except Exception:  # noqa: BLE001 — 环境表缺失时软降级不阻断模拟盘
+        return None
+
+
+def _effective_risk(data_dir: Path, strategy_def: Any, rule: dict[str, Any] | None = None) -> dict[str, Any]:
+    """合并策略默认风控、用户 override 与模拟盘规则级风控覆盖。"""
     from app.strategy import config as strategy_config
 
     meta = getattr(strategy_def, "meta", None) or {}
@@ -96,7 +130,16 @@ def _effective_risk(data_dir: Path, strategy_def: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in _RISK_FIELDS:
         val = override.get(key) if key in override and override.get(key) is not None else getattr(strategy_def, key, None)
+        if rule is not None and key in rule and rule.get(key) is not None:
+            val = rule.get(key)
         out[key] = val
+    if (
+        out.get("max_hold_days") is None
+        and rule is not None
+        and rule.get("holding_days")
+        and not (getattr(strategy_def, "exit_signals", None) or [])
+    ):
+        out["max_hold_days"] = int(rule["holding_days"])
     return out
 
 
@@ -120,7 +163,11 @@ def _default_rule_for_account(strategy_id: str) -> dict[str, Any]:
         "side": "auto",
         "size_mode": paper_strategy_sync.DEFAULT_STRATEGY_SIZE_MODE,
         "size_value": paper_strategy_sync.DEFAULT_STRATEGY_SIZE_VALUE,
+        "position_sizing": paper_strategy_sync.DEFAULT_STRATEGY_POSITION_SIZING,
+        "max_exposure_pct": paper_strategy_sync.DEFAULT_STRATEGY_MAX_EXPOSURE_PCT,
         "order_type": paper_strategy_sync.DEFAULT_STRATEGY_ORDER_TYPE,
+        "entry_fill": paper_strategy_sync.DEFAULT_STRATEGY_ENTRY_FILL,
+        "exit_fill": paper_strategy_sync.DEFAULT_STRATEGY_EXIT_FILL,
         "cooldown_days": paper_strategy_sync.DEFAULT_STRATEGY_COOLDOWN_DAYS,
         "max_positions": paper_strategy_sync.DEFAULT_STRATEGY_MAX_POSITIONS,
         "enabled": True,
@@ -297,8 +344,13 @@ def run_for_date(
         upgraded: list[tuple[str, str, dict[str, Any]]] = []
         for acc_id, sid, rule in tracked:
             rid = str(rule.get("id") or "")
-            if rule.get("order_type") == "next_open" and rid.startswith("arule_"):
-                updated = paper_auto.update_auto_rule(data_dir, rid, {"order_type": "market"}, account_id=acc_id)
+            if (rule.get("order_type") == "next_open" or rule.get("entry_fill") == "open_t+1" or rule.get("exit_fill") == "open_t+1") and rid.startswith("arule_"):
+                updated = paper_auto.update_auto_rule(
+                    data_dir,
+                    rid,
+                    {"order_type": "market", "entry_fill": "market", "exit_fill": "market"},
+                    account_id=acc_id,
+                )
                 if updated is not None:
                     rule = updated
             upgraded.append((acc_id, sid, rule))
@@ -371,6 +423,7 @@ def run_for_date(
     now_dt = cn_now()
     order_ts = now_dt.isoformat() if mode in ("intraday", "tail") else f"{day_str}T14:55:00+08:00"
     in_tail_or_close = mode in ("tail", "close") or now_dt.time() >= _TAIL_START
+    prev_regime_state = _load_prev_regime_state(data_dir, trade_date)
 
     for acc_id, sid, rule, strat_def in pending_accounts:
         result = strategy_results.get(sid)
@@ -388,7 +441,7 @@ def run_for_date(
         acc_error: str | None = None
 
         try:
-            risk = _effective_risk(data_dir, strat_def)
+            risk = _effective_risk(data_dir, strat_def, rule)
             positions = paper.load_positions(data_dir, acc_id)
             for sym, pos in positions.items():
                 if pos.get("qty", 0) <= 0:
@@ -411,13 +464,21 @@ def run_for_date(
                 and o.get("status") in ("filled", "pending")
             }
             exit_signal_set = {str(h.get("symbol") or "") for h in (result.exit_signal_hits or []) if h.get("symbol")}
-            order_type = str(rule.get("order_type") or "market")
+            fallback_order_type = str(rule.get("order_type") or "next_open")
+            fallback_fill = paper_auto._ORDER_TYPE_TO_FILL.get(fallback_order_type, "open_t+1")
+            entry_fill = str(rule.get("entry_fill") or fallback_fill)
+            exit_fill = str(rule.get("exit_fill") or fallback_fill)
             side_cfg = str(rule.get("side") or "auto")
-            immediate_mode = order_type in ("market", "close")
-            exec_order_type = "close" if mode == "close" else "market"
+            entry_immediate = entry_fill in ("market", "close_t")
+            exit_immediate = exit_fill in ("market", "close_t")
+            entry_exec_type = "close" if (entry_fill == "close_t" or mode == "close") else "market"
+            exit_exec_type = "close" if (exit_fill == "close_t" or mode == "close") else "market"
 
-            # Step A: 出场 (严格遵守 T+1)
-            if side_cfg in ("auto", "sell"):
+            # Step A: 出场 (严格遵守 T+1; 市场环境门控不拦截卖出)
+            allow_exit_now = side_cfg in ("auto", "sell")
+            if allow_exit_now and exit_fill == "close_t" and mode == "intraday" and not in_tail_or_close:
+                allow_exit_now = False
+            if allow_exit_now:
                 for sym, pos in sorted(positions.items()):
                     if pos.get("qty", 0) <= 0:
                         continue
@@ -435,7 +496,7 @@ def run_for_date(
                     source = f"auto_sync:{day_str}:{sid}:sell:{sym}"
                     if source in existing_sources:
                         continue
-                    if immediate_mode:
+                    if exit_immediate:
                         order, fill, err = paper.execute_order_on_day(
                             data_dir,
                             sym,
@@ -444,7 +505,7 @@ def run_for_date(
                             raw_price=px,
                             account_id=acc_id,
                             qty=avail,
-                            order_type=exec_order_type,
+                            order_type=exit_exec_type,
                             asset_type=pos.get("asset_type", "stock"),
                             source=source,
                             created_at=order_ts,
@@ -475,13 +536,25 @@ def run_for_date(
                             existing_sources.add(source)
                             traded_today.add(sym)
 
-            # Step B: 入场 (按策略评分降序, 无 _batch 截断)
+            # Step B: 入场 (按策略评分降序, 无 _batch 截断; 应用 T-1 市场环境门控)
             allow_entry = side_cfg in ("auto", "buy")
+            if allow_entry:
+                allowed_states: tuple[str, ...] | None = None
+                meta_info = getattr(strat_def, "meta", None) or {}
+                if rule.get("match_regime_label") is True:
+                    allowed_states = _STYLE_STATES.get(str(meta_info.get("regime_label") or ""))
+                elif isinstance(rule.get("regime_filter"), dict) and rule["regime_filter"].get("states"):
+                    allowed_states = tuple(rule["regime_filter"]["states"])
+                elif rule.get("regime_filter") is None and meta_info.get("backtest_regime_states"):
+                    allowed_states = tuple(meta_info["backtest_regime_states"])
+                if allowed_states and prev_regime_state is not None and prev_regime_state not in allowed_states:
+                    allow_entry = False
+
             if (
                 allow_entry
                 and mode == "intraday"
                 and not in_tail_or_close
-                and (is_tail_strategy(strat_def) or order_type == "close")
+                and (is_tail_strategy(strat_def) or entry_fill == "close_t")
             ):
                 allow_entry = False
 
@@ -498,15 +571,30 @@ def run_for_date(
                     max_positions = int(rule.get("max_positions", 0) or 0)
                     cooldown_days = int(rule.get("cooldown_days", 0) or 0)
                     size_mode = str(rule.get("size_mode") or "pct_equity")
-                    size_value = float(rule.get("size_value") or 10.0)
+                    size_value = float(rule.get("size_value") or 20.0)
+                    position_sizing = str(rule.get("position_sizing") or size_mode)
+                    max_exposure_pct = float(rule.get("max_exposure_pct") or 1.0)
                     available_cash = float(acc.get("cash") or 0.0)
                     equity = _account_equity(acc, positions, price_map)
+                    held_mv = sum(
+                        float(p.get("qty") or 0.0) * float(price_map.get(s, p.get("avg_cost") or 0.0))
+                        for s, p in positions.items()
+                        if p.get("qty", 0) > 0
+                    )
+                    pending_buy_mv = sum(
+                        float(o.get("qty") or 0.0) * float(o.get("ref_price") or price_map.get(str(o.get("symbol") or ""), 0.0))
+                        for o in orders_now
+                        if o.get("status") == "pending" and o.get("side") == "buy"
+                    )
+                    remaining_exposure = max(0.0, equity * max_exposure_pct - (held_mv + pending_buy_mv))
 
+                    # 预筛符合冷却与去重条件的候选 (不预先按 open_slots 截断, 以便涨停拒单时自动顺延)
+                    eligible_candidates: list[tuple[str, float, float]] = []
+                    seen_candidates = set(used_slots)
+                    open_slots = (max_positions - len(used_slots)) if max_positions > 0 else None
                     for row in result.rows or []:
-                        if max_positions > 0 and len(used_slots) >= max_positions:
-                            break
                         sym = str(row.get("symbol") or "").strip()
-                        if not sym or sym in used_slots or sym in exit_signal_set:
+                        if not sym or sym in seen_candidates or sym in exit_signal_set:
                             continue
                         if _in_any_cooldown(data_dir, acc_id, sym, cooldown_days, trade_date):
                             continue
@@ -514,18 +602,44 @@ def run_for_date(
                         px = float(raw_px) if raw_px is not None and float(raw_px) > 0 else price_map.get(sym, 0.0)
                         if px <= 0:
                             continue
-                        if size_mode == "fixed_amount":
+                        raw_score = row.get("score")
+                        score_val = float(raw_score) if isinstance(raw_score, (int, float)) and raw_score > 0 else 0.0
+                        eligible_candidates.append((sym, px, score_val))
+                        seen_candidates.add(sym)
+
+                    weight_basis = eligible_candidates[:open_slots] if open_slots is not None else eligible_candidates
+                    total_score = sum(s for _, _, s in weight_basis)
+                    budget_pool = min(remaining_exposure, available_cash * 0.995)
+
+                    for sym, px, score_val in eligible_candidates:
+                        if max_positions > 0 and len(used_slots) >= max_positions:
+                            break
+                        if remaining_exposure <= 0 or available_cash <= 0:
+                            break
+                        if position_sizing == "fixed_amount":
                             target_amt = size_value
-                        else:
+                        elif position_sizing == "equal":
+                            if max_positions > 0:
+                                target_amt = equity * max_exposure_pct / max_positions
+                            else:
+                                target_amt = equity * size_value / 100.0
+                        elif position_sizing == "score_weight":
+                            if total_score > 0 and score_val > 0:
+                                target_amt = budget_pool * (score_val / total_score)
+                            elif weight_basis:
+                                target_amt = budget_pool / len(weight_basis)
+                            else:
+                                target_amt = 0.0
+                        else:  # pct_equity
                             target_amt = equity * size_value / 100.0
-                        target_amt = min(target_amt, available_cash * 0.995)
+                        target_amt = min(target_amt, remaining_exposure, available_cash * 0.995)
                         qty = paper.qty_from_amount(target_amt, px)
                         if qty <= 0:
                             continue
                         source = f"auto_sync:{day_str}:{sid}:buy:{sym}"
                         if source in existing_sources:
                             continue
-                        if immediate_mode:
+                        if entry_immediate:
                             order, fill, err = paper.execute_order_on_day(
                                 data_dir,
                                 sym,
@@ -534,7 +648,7 @@ def run_for_date(
                                 raw_price=px,
                                 account_id=acc_id,
                                 qty=qty,
-                                order_type=exec_order_type,
+                                order_type=entry_exec_type,
                                 source=source,
                                 created_at=order_ts,
                             )
@@ -545,6 +659,8 @@ def run_for_date(
                                 existing_sources.add(source)
                                 used_slots.add(sym)
                                 peak_prices[sym] = float(fill["price"])
+                                spent = float(fill["qty"]) * float(fill["price"])
+                                remaining_exposure = max(0.0, remaining_exposure - spent)
                                 refreshed_acc = paper.get_account(data_dir, acc_id)
                                 available_cash = float(refreshed_acc["cash"]) if refreshed_acc else available_cash
                             elif err:
@@ -565,7 +681,9 @@ def run_for_date(
                                 summary["pending"] += 1
                                 existing_sources.add(source)
                                 used_slots.add(sym)
-                                available_cash = max(0.0, available_cash - qty * px)
+                                est_cost = qty * px
+                                remaining_exposure = max(0.0, remaining_exposure - est_cost)
+                                available_cash = max(0.0, available_cash - est_cost)
 
             # Step C: 收盘模式定版当日净值
             if mode == "close":

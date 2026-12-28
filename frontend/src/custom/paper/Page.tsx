@@ -18,7 +18,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as echarts from 'echarts'
 import { Banknote, ChevronDown, ChevronUp, CircleDollarSign, GitCompare, History, ListChecks, PieChart, Plus, RefreshCw, Search, Settings, ShieldAlert, SlidersHorizontal, Snowflake, Trash2, TrendingUp, Wallet, X, Zap } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import { api, type PaperCompareRow, type PaperFill, type PaperHolding, type PaperOrder, type PaperRound } from '@/lib/api'
+import { api, type PaperAutoRule, type PaperCompareRow, type PaperFill, type PaperFillMode, type PaperHolding, type PaperOrder, type PaperPositionSizing, type PaperRound } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { selectableStrategies, strategyOptionLabel } from '@/lib/strategyLibrary'
 import { useQuoteStatus } from '@/lib/useSharedQueries'
@@ -43,6 +43,64 @@ const ORDER_TYPE_SHORT: Record<string, string> = {
   market: '当日',
   next_open: '次开',
   close: '收盘',
+}
+
+const FILL_SHORT: Record<PaperFillMode, string> = {
+  'open_t+1': '次开',
+  close_t: '收盘',
+  market: '当日',
+}
+
+const FILL_OPTIONS: Array<{ value: PaperFillMode; label: string }> = [
+  { value: 'open_t+1', label: '信号次日开盘 (open_t+1)' },
+  { value: 'close_t', label: '信号日收盘 (close_t)' },
+  { value: 'market', label: '当日即时/尾盘 (market)' },
+]
+
+const SIZING_OPTIONS: Array<{ value: PaperPositionSizing; label: string }> = [
+  { value: 'equal', label: '等权分配' },
+  { value: 'score_weight', label: '评分加权' },
+  { value: 'pct_equity', label: '权益比例' },
+  { value: 'fixed_amount', label: '固定金额' },
+]
+
+const REGIME_STATE_OPTIONS: Array<{ key: string; label: string }> = [
+  { key: 'strong', label: '强势' },
+  { key: 'lean_strong', label: '偏强' },
+  { key: 'range', label: '震荡' },
+  { key: 'lean_weak', label: '偏弱' },
+  { key: 'weak', label: '弱势' },
+]
+
+function fillToOrderType(fill: PaperFillMode): 'next_open' | 'close' | 'market' {
+  if (fill === 'open_t+1') return 'next_open'
+  if (fill === 'close_t') return 'close'
+  return 'market'
+}
+
+function orderTypeToFill(ot?: string | null): PaperFillMode {
+  if (ot === 'close') return 'close_t'
+  if (ot === 'market') return 'market'
+  return 'open_t+1'
+}
+
+function pctNumToInput(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(Number(v))) return ''
+  return String(Number((Math.abs(Number(v)) * 100).toFixed(2)))
+}
+
+function inputToPositiveRatio(raw: string): number | null {
+  const s = raw.trim()
+  if (!s) return null
+  const n = Number(s)
+  return Number.isFinite(n) && n > 0 ? Number((n / 100).toFixed(6)) : null
+}
+
+function inputToIntOrNull(raw: string): number | null {
+  const s = raw.trim()
+  if (!s) return null
+  const n = Math.round(Number(s))
+  return Number.isFinite(n) && n >= 1 ? n : null
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -161,6 +219,8 @@ const NEW_ACCOUNT_DEFAULTS_KEY = 'paper.newAccountDefaults'
 const PAPER_BASE_DEFAULTS_KEY = 'paper.baseDefaults.v1'
 type NewAccountDefaults = {
   cash?: string; commissionWan?: string; stampQian?: string; slippageBps?: string
+  maxPositions?: string; entryFill?: PaperFillMode; exitFill?: PaperFillMode
+  positionSizing?: PaperPositionSizing; maxExposurePct?: string
 }
 
 function loadNewAccountDefaults(): Required<NewAccountDefaults> {
@@ -174,6 +234,11 @@ function loadNewAccountDefaults(): Required<NewAccountDefaults> {
     commissionWan: src.commissionWan ?? '2.5',   // 万2.5
     stampQian: src.stampQian ?? '1',             // 千1 (仅卖出)
     slippageBps: src.slippageBps ?? '5',         // 5bps
+    maxPositions: src.maxPositions ?? '5',
+    entryFill: src.entryFill ?? 'open_t+1',
+    exitFill: src.exitFill ?? 'open_t+1',
+    positionSizing: src.positionSizing ?? 'equal',
+    maxExposurePct: src.maxExposurePct ?? '100',
   }
 }
 
@@ -194,10 +259,13 @@ function SetupCard({ accId, onDone, onCancel }: { accId: string; onDone: (create
   const [autoSearch, setAutoSearch] = useState('')   // 未选中时的搜索词 (选中后显示中文名)
   const [side, setSide] = useState<'buy' | 'sell' | 'auto'>('auto')
   const [sizeMode, setSizeMode] = useState<'fixed_amount' | 'pct_equity'>('pct_equity')
-  const [sizeValue, setSizeValue] = useState('10')
-  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('next_open')
+  const [sizeValue, setSizeValue] = useState('20')
+  const [positionSizing, setPositionSizing] = useState<PaperPositionSizing>(defaults.positionSizing)
+  const [maxExposurePct, setMaxExposurePct] = useState(defaults.maxExposurePct)
+  const [entryFill, setEntryFill] = useState<PaperFillMode>(defaults.entryFill)
+  const [exitFill, setExitFill] = useState<PaperFillMode>(defaults.exitFill)
   const [cooldown, setCooldown] = useState('5')
-  const [maxPositions, setMaxPositions] = useState('10')
+  const [maxPositions, setMaxPositions] = useState(defaults.maxPositions)
   // 账户已建但规则绑定失败: 不静默吞掉 (账户已存在无法重提交), 行内警告 + 手动完成
   const [ruleWarn, setRuleWarn] = useState<string | null>(null)
 
@@ -231,7 +299,11 @@ function SetupCard({ accId, onDone, onCancel }: { accId: string; onDone: (create
             side,
             size_mode: sizeMode,
             size_value: Number(sizeValue),
-            order_type: orderType,
+            position_sizing: positionSizing,
+            max_exposure_pct: Math.min(1, Math.max(0.05, (Number(maxExposurePct) || 100) / 100)),
+            order_type: fillToOrderType(entryFill),
+            entry_fill: entryFill,
+            exit_fill: exitFill,
             cooldown_days: Number(cooldown),
             max_positions: Math.max(0, Math.round(Number(maxPositions) || 0)),
             enabled: true,
@@ -247,6 +319,7 @@ function SetupCard({ accId, onDone, onCancel }: { accId: string; onDone: (create
       try {
         localStorage.setItem(NEW_ACCOUNT_DEFAULTS_KEY, JSON.stringify({
           cash, commissionWan, stampQian, slippageBps,
+          maxPositions, entryFill, exitFill, positionSizing, maxExposurePct,
         }))
       } catch { /* 存储不可用时静默 */ }
       if (ruleError) { setRuleWarn(ruleError); return }
@@ -388,19 +461,41 @@ function SetupCard({ accId, onDone, onCancel }: { accId: string; onDone: (create
                 className="mt-1 w-full rounded-btn border border-border bg-base px-1.5 py-1 font-mono text-xs outline-none focus:border-accent/50"
                 title="最多同时持有的标的数 (买入开新仓受限, 加仓/卖出不受限, 0 = 不限) — 与回测 max_positions 同口径" />
             </div>
-            <div className="col-span-2">
-              <label className="block text-[10px] text-muted">订单类型</label>
-              <div className="mt-1 flex flex-wrap gap-1">
-                {([['market', '即时'], ['next_open', '次日开盘'], ['close', '当日收盘']] as const).map(([v, t]) => (
-                  <button key={v} onClick={() => setOrderType(v)} className={segBtn(orderType === v)}>{t}</button>
-                ))}
-              </div>
+            <div>
+              <label className="block text-[10px] text-muted">仓位分配</label>
+              <select value={positionSizing} onChange={e => {
+                const v = e.target.value as PaperPositionSizing
+                setPositionSizing(v)
+                if (v === 'fixed_amount') setSizeMode('fixed_amount')
+                else setSizeMode('pct_equity')
+              }} className="mt-1 w-full rounded-btn border border-border bg-base px-1.5 py-1 text-[11px] outline-none focus:border-accent/50">
+                {SIZING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] text-muted">买入成交</label>
+              <select value={entryFill} onChange={e => setEntryFill(e.target.value as PaperFillMode)}
+                className="mt-1 w-full rounded-btn border border-border bg-base px-1.5 py-1 text-[11px] outline-none focus:border-accent/50">
+                {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] text-muted">卖出成交</label>
+              <select value={exitFill} onChange={e => setExitFill(e.target.value as PaperFillMode)}
+                className="mt-1 w-full rounded-btn border border-border bg-base px-1.5 py-1 text-[11px] outline-none focus:border-accent/50">
+                {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
             </div>
             <div>
               <label className="block text-[10px] text-muted">冷却 (天)</label>
               <input type="number" min="0" step="1" value={cooldown} onChange={e => setCooldown(e.target.value)}
                 className="mt-1 w-full rounded-btn border border-border bg-base px-1.5 py-1 font-mono text-xs outline-none focus:border-accent/50"
                 title="同标的触发后 N 个交易日内不重复下单" />
+            </div>
+            <div>
+              <label className="block text-[10px] text-muted">最大总仓位 (%)</label>
+              <input type="number" min="5" max="100" step="5" value={maxExposurePct} onChange={e => setMaxExposurePct(e.target.value)}
+                className="mt-1 w-full rounded-btn border border-border bg-base px-1.5 py-1 font-mono text-xs outline-none focus:border-accent/50" />
             </div>
           </div>
         )}
@@ -948,6 +1043,11 @@ function BaseDefaultsModal({ onClose }: { onClose: () => void }) {
   const [commissionWan, setCommissionWan] = useState(defaults.commissionWan)
   const [stampQian, setStampQian] = useState(defaults.stampQian)
   const [slippageBps, setSlippageBps] = useState(defaults.slippageBps)
+  const [maxPositions, setMaxPositions] = useState(defaults.maxPositions)
+  const [entryFill, setEntryFill] = useState<PaperFillMode>(defaults.entryFill)
+  const [exitFill, setExitFill] = useState<PaperFillMode>(defaults.exitFill)
+  const [positionSizing, setPositionSizing] = useState<PaperPositionSizing>(defaults.positionSizing)
+  const [maxExposurePct, setMaxExposurePct] = useState(defaults.maxExposurePct)
   const [saved, setSaved] = useState(false)
   const hasBase = (() => { try { return !!localStorage.getItem(PAPER_BASE_DEFAULTS_KEY) } catch { return false } })()
   const valid = Number(cash) > 0
@@ -956,7 +1056,10 @@ function BaseDefaultsModal({ onClose }: { onClose: () => void }) {
     && Number(slippageBps) >= 0 && Number(slippageBps) <= 200
   const save = () => {
     try {
-      localStorage.setItem(PAPER_BASE_DEFAULTS_KEY, JSON.stringify({ cash, commissionWan, stampQian, slippageBps }))
+      localStorage.setItem(PAPER_BASE_DEFAULTS_KEY, JSON.stringify({
+        cash, commissionWan, stampQian, slippageBps,
+        maxPositions, entryFill, exitFill, positionSizing, maxExposurePct,
+      }))
       setSaved(true)
       setTimeout(onClose, 600)
     } catch { /* 存储不可用时静默 */ }
@@ -964,6 +1067,7 @@ function BaseDefaultsModal({ onClose }: { onClose: () => void }) {
   const reset = () => {
     try { localStorage.removeItem(PAPER_BASE_DEFAULTS_KEY) } catch { /* 静默 */ }
     setCash('1000000'); setCommissionWan('2.5'); setStampQian('1'); setSlippageBps('5')
+    setMaxPositions('5'); setEntryFill('open_t+1'); setExitFill('open_t+1'); setPositionSizing('equal'); setMaxExposurePct('100')
   }
   const inputCls = 'mt-1 w-full rounded-btn border border-border bg-base px-2 py-1.5 font-mono text-sm outline-none focus:border-accent/50'
   return (
@@ -974,8 +1078,7 @@ function BaseDefaultsModal({ onClose }: { onClose: () => void }) {
           <h3 id="base-defaults-title" className="text-sm font-semibold text-foreground">基础配置 · 新账户默认</h3>
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-muted">
-          新建账户 (单账户 / 批量) 自动加载以下默认值, 优先于「记住上次取值」;
-          已有账户不受影响, 各账户费率仍可单独调整。
+          新建账户 (单账户 / 批量 / 同步策略账户) 自动加载以下默认值, 默认与回测口径对齐 (最大 5 仓 · 次日开盘买卖 · 等权)。
         </p>
         <label className="mt-4 block text-[11px] text-muted">初始虚拟资金 (元)</label>
         <input type="number" min="1" value={cash} onChange={e => setCash(e.target.value)} className={inputCls} />
@@ -993,6 +1096,34 @@ function BaseDefaultsModal({ onClose }: { onClose: () => void }) {
             <input type="number" step="1" min="0" max="200" value={slippageBps} onChange={e => setSlippageBps(e.target.value)} className={inputCls} />
           </div>
         </div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] text-muted">买入成交默认</label>
+            <select value={entryFill} onChange={e => setEntryFill(e.target.value as PaperFillMode)} className={cn(inputCls, 'font-sans text-xs')}>
+              {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] text-muted">卖出成交默认</label>
+            <select value={exitFill} onChange={e => setExitFill(e.target.value as PaperFillMode)} className={cn(inputCls, 'font-sans text-xs')}>
+              {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] text-muted">默认最大持仓 (0=不限)</label>
+            <input type="number" min="0" step="1" value={maxPositions} onChange={e => setMaxPositions(e.target.value)} className={inputCls} />
+          </div>
+          <div>
+            <label className="block text-[11px] text-muted">默认最大总仓位 (%)</label>
+            <input type="number" min="5" max="100" step="5" value={maxExposurePct} onChange={e => setMaxExposurePct(e.target.value)} className={inputCls} />
+          </div>
+          <div className="col-span-2">
+            <label className="block text-[11px] text-muted">默认仓位分配</label>
+            <select value={positionSizing} onChange={e => setPositionSizing(e.target.value as PaperPositionSizing)} className={cn(inputCls, 'font-sans text-xs')}>
+              {SIZING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+        </div>
         <div className="mt-4 flex gap-2">
           <button
             onClick={save}
@@ -1005,7 +1136,7 @@ function BaseDefaultsModal({ onClose }: { onClose: () => void }) {
             <button
               onClick={reset}
               className="rounded-btn border border-border px-3 text-xs text-muted transition-colors hover:border-warning/40 hover:text-warning"
-              title="清除自定义基础配置, 回落内置默认 (100万 / 万2.5 / 千1 / 5bps)"
+              title="清除自定义基础配置, 回落内置默认 (100万 / 5仓 / 次日开盘 / 等权)"
             >
               恢复内置默认
             </button>
@@ -1170,6 +1301,7 @@ function AutoRulesPanel({ acc }: { acc: string }) {
   const rulesQ = useQuery({ queryKey: QK.paperAutoRules(acc), queryFn: () => api.paperAutoRules(acc) })
   const rules = rulesQ.data?.rules ?? []
   const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<PaperAutoRule | null>(null)
   const guardianQ = useQuery({ queryKey: QK.guardianOverview, queryFn: api.guardianOverview, staleTime: 60_000, retry: false })
   const guardianWarnMap = useMemo(() => {
     const m = new Map<string, string>()
@@ -1181,7 +1313,7 @@ function AutoRulesPanel({ acc }: { acc: string }) {
     return m
   }, [guardianQ.data])
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: QK.paperAutoRules(acc) })
+  const invalidate = () => qc.invalidateQueries({ queryKey: QK.paperAll })
 
   const toggleM = useMutation({
     mutationFn: (args: { id: string; enabled: boolean }) => api.paperAutoRuleSetEnabled(args.id, args.enabled, acc),
@@ -1192,8 +1324,15 @@ function AutoRulesPanel({ acc }: { acc: string }) {
     onSuccess: invalidate,
   })
 
-  if (creating) {
-    return <AutoRuleForm acc={acc} onDone={() => { setCreating(false); invalidate() }} onCancel={() => setCreating(false)} />
+  if (creating || editing) {
+    return (
+      <AutoRuleForm
+        acc={acc}
+        editing={editing ?? undefined}
+        onDone={() => { setCreating(false); setEditing(null); invalidate() }}
+        onCancel={() => { setCreating(false); setEditing(null) }}
+      />
+    )
   }
   return (
     <div className="rounded-card border border-border bg-surface p-4">
@@ -1238,8 +1377,14 @@ function AutoRulesPanel({ acc }: { acc: string }) {
                 <span className="shrink-0 text-[11px] text-muted" title="最大同时持仓标的数 (0 = 不限)">≤{r.max_positions}仓</span>
               )}
               <button
+                onClick={() => setEditing(r)}
+                className="ml-auto shrink-0 rounded-btn border border-border px-2 py-0.5 text-[10px] text-secondary transition-colors hover:border-accent/40 hover:text-accent"
+              >
+                编辑
+              </button>
+              <button
                 onClick={() => toggleM.mutate({ id: r.id, enabled: !r.enabled })}
-                className={cn('ml-auto shrink-0 rounded-btn px-2 py-0.5 text-[10px] transition-colors',
+                className={cn('shrink-0 rounded-btn px-2 py-0.5 text-[10px] transition-colors',
                   r.enabled ? 'bg-bear/10 text-bear hover:bg-bear/20' : 'bg-elevated text-muted hover:text-secondary')}
               >
                 {r.enabled ? '停用' : '启用'}
@@ -1255,32 +1400,47 @@ function AutoRulesPanel({ acc }: { acc: string }) {
   )
 }
 
-function AutoRuleForm({ acc, onDone, onCancel }: { acc: string; onDone: () => void; onCancel: () => void }) {
-  const [name, setName] = useState('')
-  const [matchKind, setMatchKind] = useState<'strategy' | 'rule'>('strategy')
-  const [matchId, setMatchId] = useState('')
-  const [side, setSide] = useState<'buy' | 'sell' | 'auto'>('auto')
-  const [sizeMode, setSizeMode] = useState<'fixed_amount' | 'pct_equity'>('fixed_amount')
-  const [sizeValue, setSizeValue] = useState('10000')
-  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('market')
-  const [cooldown, setCooldown] = useState('5')
-  const [maxPositions, setMaxPositions] = useState('10')
+function AutoRuleForm({ acc, editing, onDone, onCancel }: { acc: string; editing?: PaperAutoRule; onDone: () => void; onCancel: () => void }) {
+  const defaults = loadNewAccountDefaults()
+  const [name, setName] = useState(editing?.name ?? '')
+  const [matchKind, setMatchKind] = useState<'strategy' | 'rule'>(editing?.match_kind ?? 'strategy')
+  const [matchId, setMatchId] = useState(editing?.match_id ?? '')
+  const [side, setSide] = useState<'buy' | 'sell' | 'auto'>(editing?.side ?? 'auto')
+  const [sizeMode, setSizeMode] = useState<'fixed_amount' | 'pct_equity'>(editing?.size_mode ?? 'pct_equity')
+  const [sizeValue, setSizeValue] = useState(editing ? String(editing.size_value) : '20')
+  const [positionSizing, setPositionSizing] = useState<PaperPositionSizing>(editing?.position_sizing ?? defaults.positionSizing)
+  const [maxExposurePct, setMaxExposurePct] = useState(editing?.max_exposure_pct != null ? String(Math.round(editing.max_exposure_pct * 100)) : defaults.maxExposurePct)
+  const [entryFill, setEntryFill] = useState<PaperFillMode>(editing?.entry_fill ?? (editing ? orderTypeToFill(editing.order_type) : defaults.entryFill))
+  const [exitFill, setExitFill] = useState<PaperFillMode>(editing?.exit_fill ?? (editing ? orderTypeToFill(editing.order_type) : defaults.exitFill))
+  const [cooldown, setCooldown] = useState(String(editing?.cooldown_days ?? 5))
+  const [maxPositions, setMaxPositions] = useState(String(editing?.max_positions ?? defaults.maxPositions))
   const [msg, setMsg] = useState<string | null>(null)
 
   const m = useMutation({
-    mutationFn: () =>
-      api.paperAutoRuleCreate({
+    mutationFn: () => {
+      const payload = {
         name: name.trim(),
-        match_kind: matchKind,
-        match_id: matchId.trim(),
         side,
         size_mode: sizeMode,
         size_value: Number(sizeValue),
-        order_type: orderType,
+        position_sizing: positionSizing,
+        max_exposure_pct: Math.min(1, Math.max(0.05, (Number(maxExposurePct) || 100) / 100)),
+        order_type: fillToOrderType(entryFill),
+        entry_fill: entryFill,
+        exit_fill: exitFill,
         cooldown_days: Number(cooldown),
         max_positions: Math.max(0, Math.round(Number(maxPositions) || 0)),
+      }
+      if (editing) {
+        return api.paperAutoRuleUpdate(editing.id, payload, acc)
+      }
+      return api.paperAutoRuleCreate({
+        ...payload,
+        match_kind: matchKind,
+        match_id: matchId.trim(),
         enabled: true,
-      }, acc),
+      }, acc)
+    },
     onSuccess: onDone,
     onError: e => setMsg(String((e as Error).message)),
   })
@@ -1388,16 +1548,34 @@ function AutoRuleForm({ acc, onDone, onCancel }: { acc: string; onDone: () => vo
             className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 font-mono text-sm outline-none focus:border-accent/50" />
         </div>
         <div>
-          <label className="text-[11px] text-muted">订单类型</label>
-          <div className="mt-1 flex gap-1.5">
-            {(['next_open', 'close', 'market'] as const).map(t => (
-              <button key={t} onClick={() => setOrderType(t)}
-                className={cn('flex-1 rounded-btn border py-1 text-[11px] transition-colors',
-                  orderType === t ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border text-muted hover:text-secondary')}>
-                {ORDER_TYPE_LABEL[t]}
-              </button>
-            ))}
-          </div>
+          <label className="text-[11px] text-muted">买入成交</label>
+          <select value={entryFill} onChange={e => setEntryFill(e.target.value as PaperFillMode)}
+            className="mt-1 w-full rounded-btn border border-border bg-base px-2 py-1.5 text-xs outline-none focus:border-accent/50">
+            {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="text-[11px] text-muted">卖出成交</label>
+          <select value={exitFill} onChange={e => setExitFill(e.target.value as PaperFillMode)}
+            className="mt-1 w-full rounded-btn border border-border bg-base px-2 py-1.5 text-xs outline-none focus:border-accent/50">
+            {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="text-[11px] text-muted">仓位分配</label>
+          <select value={positionSizing} onChange={e => {
+            const v = e.target.value as PaperPositionSizing
+            setPositionSizing(v)
+            if (v === 'fixed_amount') setSizeMode('fixed_amount')
+            else setSizeMode('pct_equity')
+          }} className="mt-1 w-full rounded-btn border border-border bg-base px-2 py-1.5 text-xs outline-none focus:border-accent/50">
+            {SIZING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="text-[11px] text-muted">最大总仓位 (%)</label>
+          <input type="number" min="5" max="100" step="5" value={maxExposurePct} onChange={e => setMaxExposurePct(e.target.value)}
+            className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 font-mono text-sm outline-none focus:border-accent/50" />
         </div>
         <div>
           <label className="text-[11px] text-muted">冷却天数 (同标的)</label>
@@ -1413,7 +1591,7 @@ function AutoRuleForm({ acc, onDone, onCancel }: { acc: string; onDone: () => vo
       <div className="mt-3 flex gap-2">
         <button onClick={() => valid && m.mutate()} disabled={!valid || m.isPending}
           className="flex-1 rounded-btn bg-accent py-2 text-sm font-medium text-white transition-opacity disabled:opacity-40">
-          {m.isPending ? '创建中…' : '创建规则'}
+          {m.isPending ? '保存中…' : editing ? '保存规则' : '创建规则'}
         </button>
         <button onClick={onCancel} className="rounded-btn border border-border px-4 py-2 text-sm text-secondary transition-colors hover:text-foreground">取消</button>
       </div>
@@ -1565,6 +1743,11 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
         commission_pct: Number(defaults.commissionWan) / 10000,
         stamp_tax_pct: Number(defaults.stampQian) / 1000,
         slippage_bps: Number(defaults.slippageBps),
+        max_positions: Math.max(0, Math.round(Number(defaults.maxPositions) || 5)),
+        entry_fill: defaults.entryFill,
+        exit_fill: defaults.exitFill,
+        position_sizing: defaults.positionSizing,
+        max_exposure_pct: Math.min(1, Math.max(0.05, (Number(defaults.maxExposurePct) || 100) / 100)),
       })
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.paperAll }),
@@ -2007,7 +2190,9 @@ function CompareView({ onCreateSingle }: { onCreateSingle: () => void }) {
                                     title={`${ruleSummary}${gStat ? `\n守护状态: ${gStat === 'retired' ? '退役·建议停用' : '观察·建议降权'}` : ''}`}
                                   >
                                     {(r.auto_enabled ?? 0) > 0
-                                      ? `跟单·${ORDER_TYPE_SHORT[r.order_type ?? 'market'] ?? '当日'}`
+                                      ? r.entry_fill && r.exit_fill && r.entry_fill !== r.exit_fill
+                                        ? `跟单·${FILL_SHORT[r.entry_fill]}/${FILL_SHORT[r.exit_fill]}`
+                                        : `跟单·${ORDER_TYPE_SHORT[r.order_type ?? 'market'] ?? '当日'}`
                                       : '已停用'}
                                     {gStat ? (gStat === 'retired' ? '·退' : '·察') : ''}
                                   </span>
@@ -2172,10 +2357,13 @@ function BatchCreateModal({ onClose, onCreated }: { onClose: () => void; onCreat
   // 共享跟单参数 (应用到全部来源 → 同规格对比)
   const [side, setSide] = useState<'buy' | 'sell' | 'auto'>('auto')
   const [sizeMode, setSizeMode] = useState<'fixed_amount' | 'pct_equity'>('pct_equity')
-  const [sizeValue, setSizeValue] = useState('10')
-  const [orderType, setOrderType] = useState<'market' | 'next_open' | 'close'>('market')
+  const [sizeValue, setSizeValue] = useState('20')
+  const [positionSizing, setPositionSizing] = useState<PaperPositionSizing>(defaults.positionSizing)
+  const [maxExposurePct, setMaxExposurePct] = useState(defaults.maxExposurePct)
+  const [entryFill, setEntryFill] = useState<PaperFillMode>(defaults.entryFill)
+  const [exitFill, setExitFill] = useState<PaperFillMode>(defaults.exitFill)
   const [cooldown, setCooldown] = useState('5')
-  const [maxPositions, setMaxPositions] = useState('10')
+  const [maxPositions, setMaxPositions] = useState(defaults.maxPositions)
 
   const strategiesQ = useQuery({
     // 与 Screener/DefaultStrategyParamsDialog 同键同请求 (api.screenerStrategies(
@@ -2201,7 +2389,11 @@ function BatchCreateModal({ onClose, onCreated }: { onClose: () => void; onCreat
           side,
           size_mode: sizeMode,
           size_value: Number(sizeValue),
-          order_type: orderType,
+          position_sizing: positionSizing,
+          max_exposure_pct: Math.min(1, Math.max(0.05, (Number(maxExposurePct) || 100) / 100)),
+          order_type: fillToOrderType(entryFill),
+          entry_fill: entryFill,
+          exit_fill: exitFill,
           cooldown_days: Number(cooldown),
           max_positions: Math.max(0, Math.round(Number(maxPositions) || 0)),
         })),
@@ -2374,16 +2566,31 @@ function BatchCreateModal({ onClose, onCreated }: { onClose: () => void; onCreat
             <input type="number" value={sizeValue} onChange={e => setSizeValue(e.target.value)} className={cn(inputCls, 'mt-1')} />
           </div>
           <div>
-            <label className={labelCls}>订单类型</label>
-            <div className="mt-1 flex gap-1">
-              {(['next_open', 'close', 'market'] as const).map(t => (
-                <button key={t} onClick={() => setOrderType(t)}
-                  className={cn('flex-1 rounded-btn border py-1 text-[10px] transition-colors',
-                    orderType === t ? 'border-accent/40 bg-accent/10 text-accent' : 'border-border text-muted hover:text-secondary')}>
-                  {ORDER_TYPE_LABEL[t]}
-                </button>
-              ))}
-            </div>
+            <label className={labelCls}>买入成交</label>
+            <select value={entryFill} onChange={e => setEntryFill(e.target.value as PaperFillMode)} className={cn(inputCls, 'mt-1 font-sans text-xs')}>
+              {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>卖出成交</label>
+            <select value={exitFill} onChange={e => setExitFill(e.target.value as PaperFillMode)} className={cn(inputCls, 'mt-1 font-sans text-xs')}>
+              {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>仓位分配</label>
+            <select value={positionSizing} onChange={e => {
+              const v = e.target.value as PaperPositionSizing
+              setPositionSizing(v)
+              if (v === 'fixed_amount') setSizeMode('fixed_amount')
+              else setSizeMode('pct_equity')
+            }} className={cn(inputCls, 'mt-1 font-sans text-xs')}>
+              {SIZING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className={labelCls}>最大总仓位 (%)</label>
+            <input type="number" min="5" max="100" step="5" value={maxExposurePct} onChange={e => setMaxExposurePct(e.target.value)} className={cn(inputCls, 'mt-1')} />
           </div>
           <div>
             <label className={labelCls}>冷却天数 (同标的)</label>
@@ -2455,6 +2662,212 @@ export function Paper() {
 
 /** 账户操作面板 (原单账户视图主体): 在对比榜单行展开内渲染, 免跳转。
  *  含总览卡/净值曲线/持仓/订单与成交/回合明细/下单/跟单规则/费用设置/冻结/删除。 */
+function StrategyRuleConditionsEditor({
+  acc,
+  rule,
+  onSaved,
+}: {
+  acc: string
+  rule: PaperAutoRule
+  onSaved: () => void
+}) {
+  const [entryFill, setEntryFill] = useState<PaperFillMode>(rule.entry_fill ?? orderTypeToFill(rule.order_type))
+  const [exitFill, setExitFill] = useState<PaperFillMode>(rule.exit_fill ?? orderTypeToFill(rule.order_type))
+  const [maxPositions, setMaxPositions] = useState(String(rule.max_positions ?? 5))
+  const [maxExposurePct, setMaxExposurePct] = useState(String(Math.round((rule.max_exposure_pct ?? 1.0) * 100)))
+  const [positionSizing, setPositionSizing] = useState<PaperPositionSizing>(rule.position_sizing ?? rule.size_mode ?? 'equal')
+  const [sizeValue, setSizeValue] = useState(String(rule.size_value ?? 20))
+  const [cooldownDays, setCooldownDays] = useState(String(rule.cooldown_days ?? 5))
+  const [matchRegimeLabel, setMatchRegimeLabel] = useState(rule.match_regime_label === true)
+  const [regimeStates, setRegimeStates] = useState<string[]>(rule.regime_filter?.states ?? [])
+  const [stopLossPct, setStopLossPct] = useState(pctNumToInput(rule.stop_loss))
+  const [takeProfitPct, setTakeProfitPct] = useState(pctNumToInput(rule.take_profit))
+  const [trailingStopPct, setTrailingStopPct] = useState(pctNumToInput(rule.trailing_stop))
+  const [ttActivatePct, setTtActivatePct] = useState(pctNumToInput(rule.trailing_take_profit_activate))
+  const [ttDrawdownPct, setTtDrawdownPct] = useState(pctNumToInput(rule.trailing_take_profit_drawdown))
+  const [maxHoldDays, setMaxHoldDays] = useState(rule.max_hold_days != null ? String(rule.max_hold_days) : '')
+  const [holdingDays, setHoldingDays] = useState(rule.holding_days != null ? String(rule.holding_days) : '')
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    setEntryFill(rule.entry_fill ?? orderTypeToFill(rule.order_type))
+    setExitFill(rule.exit_fill ?? orderTypeToFill(rule.order_type))
+    setMaxPositions(String(rule.max_positions ?? 5))
+    setMaxExposurePct(String(Math.round((rule.max_exposure_pct ?? 1.0) * 100)))
+    setPositionSizing(rule.position_sizing ?? rule.size_mode ?? 'equal')
+    setSizeValue(String(rule.size_value ?? 20))
+    setCooldownDays(String(rule.cooldown_days ?? 5))
+    setMatchRegimeLabel(rule.match_regime_label === true)
+    setRegimeStates(rule.regime_filter?.states ?? [])
+    setStopLossPct(pctNumToInput(rule.stop_loss))
+    setTakeProfitPct(pctNumToInput(rule.take_profit))
+    setTrailingStopPct(pctNumToInput(rule.trailing_stop))
+    setTtActivatePct(pctNumToInput(rule.trailing_take_profit_activate))
+    setTtDrawdownPct(pctNumToInput(rule.trailing_take_profit_drawdown))
+    setMaxHoldDays(rule.max_hold_days != null ? String(rule.max_hold_days) : '')
+    setHoldingDays(rule.holding_days != null ? String(rule.holding_days) : '')
+  }, [rule])
+
+  const saveM = useMutation({
+    mutationFn: () => {
+      const sl = inputToPositiveRatio(stopLossPct)
+      return api.paperAutoRuleUpdate(rule.id, {
+        order_type: fillToOrderType(entryFill),
+        entry_fill: entryFill,
+        exit_fill: exitFill,
+        max_positions: Math.max(0, Math.round(Number(maxPositions) || 0)),
+        max_exposure_pct: Math.min(1, Math.max(0.05, (Number(maxExposurePct) || 100) / 100)),
+        position_sizing: positionSizing,
+        size_mode: positionSizing === 'fixed_amount' ? 'fixed_amount' : 'pct_equity',
+        size_value: Math.max(1, Number(sizeValue) || 20),
+        cooldown_days: Math.max(0, Math.round(Number(cooldownDays) || 0)),
+        match_regime_label: matchRegimeLabel,
+        regime_filter: matchRegimeLabel ? null : (regimeStates.length > 0 ? { states: regimeStates } : null),
+        stop_loss: sl != null ? -sl : null,
+        take_profit: inputToPositiveRatio(takeProfitPct),
+        trailing_stop: inputToPositiveRatio(trailingStopPct),
+        trailing_take_profit_activate: inputToPositiveRatio(ttActivatePct),
+        trailing_take_profit_drawdown: inputToPositiveRatio(ttDrawdownPct),
+        max_hold_days: inputToIntOrNull(maxHoldDays),
+        holding_days: inputToIntOrNull(holdingDays),
+      }, acc)
+    },
+    onSuccess: () => {
+      setStatusMsg({ ok: true, text: '已保存策略条件配置' })
+      onSaved()
+    },
+    onError: e => setStatusMsg({ ok: false, text: String((e as Error).message) }),
+  })
+
+  const clearRiskOverrides = () => {
+    setStopLossPct('')
+    setTakeProfitPct('')
+    setTrailingStopPct('')
+    setTtActivatePct('')
+    setTtDrawdownPct('')
+    setMaxHoldDays('')
+    setHoldingDays('')
+  }
+
+  const toggleState = (key: string) => {
+    setRegimeStates(prev => (prev.includes(key) ? prev.filter(s => s !== key) : [...prev, key]))
+  }
+
+  const inputCls = 'mt-0.5 w-full rounded-btn border border-border bg-base px-2 py-1 font-mono text-[11px] outline-none focus:border-accent/50'
+  const selCls = 'mt-0.5 w-full rounded-btn border border-border bg-base px-1.5 py-1 text-[11px] outline-none focus:border-accent/50'
+
+  return (
+    <div className="space-y-2.5 border-t border-border/50 pt-2.5 text-[11px]">
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block text-[10px] text-muted">
+          买入成交
+          <select aria-label="买入成交" value={entryFill} onChange={e => setEntryFill(e.target.value as PaperFillMode)} className={selCls}>
+            {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        <label className="block text-[10px] text-muted">
+          卖出成交
+          <select aria-label="卖出成交" value={exitFill} onChange={e => setExitFill(e.target.value as PaperFillMode)} className={selCls}>
+            {FILL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        <label className="block text-[10px] text-muted">
+          最大持仓 (0=不限)
+          <input aria-label="最大持仓" type="number" min="0" step="1" value={maxPositions} onChange={e => setMaxPositions(e.target.value)} className={inputCls} />
+        </label>
+        <label className="block text-[10px] text-muted">
+          最大总仓位 (%)
+          <input aria-label="最大总仓位" type="number" min="5" max="100" step="5" value={maxExposurePct} onChange={e => setMaxExposurePct(e.target.value)} className={inputCls} />
+        </label>
+        <label className="block text-[10px] text-muted">
+          仓位分配
+          <select aria-label="仓位分配" value={positionSizing} onChange={e => setPositionSizing(e.target.value as PaperPositionSizing)} className={selCls}>
+            {SIZING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        <label className="block text-[10px] text-muted">
+          冷却 (天)
+          <input aria-label="冷却天数" type="number" min="0" step="1" value={cooldownDays} onChange={e => setCooldownDays(e.target.value)} className={inputCls} />
+        </label>
+        {(positionSizing === 'pct_equity' || positionSizing === 'fixed_amount') && (
+          <label className="col-span-2 block text-[10px] text-muted">
+            {positionSizing === 'fixed_amount' ? '单笔固定金额 (元)' : '单票占权益 (%)'}
+            <input aria-label="单票仓位" type="number" min="1" step={positionSizing === 'fixed_amount' ? '1000' : '1'} value={sizeValue} onChange={e => setSizeValue(e.target.value)} className={inputCls} />
+          </label>
+        )}
+      </div>
+
+      <div className="space-y-1.5 rounded-btn bg-base/40 p-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-medium text-secondary">买入市场环境过滤 (T-1)</span>
+          <label className="flex cursor-pointer items-center gap-1 text-[10px] text-muted">
+            <input
+              type="checkbox"
+              checked={matchRegimeLabel}
+              onChange={e => setMatchRegimeLabel(e.target.checked)}
+              className="accent-[hsl(var(--accent))]"
+            />
+            按策略风格过滤开仓
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {REGIME_STATE_OPTIONS.map(st => {
+            const active = regimeStates.includes(st.key)
+            return (
+              <button
+                key={st.key}
+                type="button"
+                disabled={matchRegimeLabel}
+                onClick={() => toggleState(st.key)}
+                className={cn(
+                  'rounded-btn border px-2 py-0.5 text-[10px] transition-colors disabled:opacity-40',
+                  active && !matchRegimeLabel
+                    ? 'border-accent/50 bg-accent/15 text-accent'
+                    : 'border-border text-muted hover:text-secondary',
+                )}
+              >
+                {st.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      <details className="rounded-btn bg-base/40 p-2">
+        <summary className="cursor-pointer text-[10px] font-medium text-secondary">卖出风控覆盖（留空跟随策略默认）</summary>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <label className="block text-[10px] text-muted">止损 (%)<input type="number" min="0" step="0.5" placeholder="默认" value={stopLossPct} onChange={e => setStopLossPct(e.target.value)} className={inputCls} /></label>
+          <label className="block text-[10px] text-muted">止盈 (%)<input type="number" min="0" step="1" placeholder="默认" value={takeProfitPct} onChange={e => setTakeProfitPct(e.target.value)} className={inputCls} /></label>
+          <label className="block text-[10px] text-muted">移动止损 (%)<input type="number" min="0" step="0.5" placeholder="默认" value={trailingStopPct} onChange={e => setTrailingStopPct(e.target.value)} className={inputCls} /></label>
+          <label className="block text-[10px] text-muted">最长持有 (天)<input type="number" min="1" step="1" placeholder="默认" value={maxHoldDays} onChange={e => setMaxHoldDays(e.target.value)} className={inputCls} /></label>
+          <label className="block text-[10px] text-muted">移动止盈激活 (%)<input type="number" min="0" step="0.5" placeholder="默认" value={ttActivatePct} onChange={e => setTtActivatePct(e.target.value)} className={inputCls} /></label>
+          <label className="block text-[10px] text-muted">移动止盈回撤 (%)<input type="number" min="0" step="0.5" placeholder="默认" value={ttDrawdownPct} onChange={e => setTtDrawdownPct(e.target.value)} className={inputCls} /></label>
+          <label className="col-span-2 block text-[10px] text-muted">兜底持有天数（无显式卖点时生效）<input type="number" min="1" step="1" placeholder="默认" value={holdingDays} onChange={e => setHoldingDays(e.target.value)} className={inputCls} /></label>
+        </div>
+        <button type="button" onClick={clearRiskOverrides} className="mt-1.5 text-[10px] text-muted hover:text-accent">
+          清空风控覆盖
+        </button>
+      </details>
+
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => saveM.mutate()}
+          disabled={saveM.isPending}
+          className="flex-1 rounded-btn border border-accent/50 bg-accent/10 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-40"
+        >
+          {saveM.isPending ? '保存中…' : '保存配置'}
+        </button>
+      </div>
+      {statusMsg && (
+        <div className={cn('text-[10px]', statusMsg.ok ? 'text-accent' : 'text-danger')}>
+          {statusMsg.text}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; onDeleted?: () => void }) {
   const qc = useQueryClient()
   const [tab, setTab] = useState<'orders' | 'trades' | 'rounds'>('orders')
@@ -2873,13 +3286,13 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                       绑定策略：<span className="font-mono text-foreground">{primaryStratRule.match_id}</span>
                     </div>
                     <div className="text-muted">
-                      {primaryStratRule.size_mode === 'fixed_amount' ? `每笔 ${fmtMoney(primaryStratRule.size_value, 0)}` : `单票 ${primaryStratRule.size_value}% 权益`}
-                      {primaryStratRule.max_positions ? ` · 最多 ${primaryStratRule.max_positions} 仓` : ''}
-                      {` · 冷却 ${primaryStratRule.cooldown_days} 天`}
+                      {primaryStratRule.max_positions != null && primaryStratRule.max_positions > 0 ? `最多 ${primaryStratRule.max_positions} 仓` : '不限仓位'}
+                      {` · ${SIZING_OPTIONS.find(o => o.value === (primaryStratRule.position_sizing ?? primaryStratRule.size_mode))?.label ?? '等权分配'} ${Math.round((primaryStratRule.max_exposure_pct ?? 1) * 100)}%`}
+                      {` · 买:${FILL_SHORT[primaryStratRule.entry_fill ?? orderTypeToFill(primaryStratRule.order_type)]} / 卖:${FILL_SHORT[primaryStratRule.exit_fill ?? orderTypeToFill(primaryStratRule.order_type)]}`}
                     </div>
                   </div>
                   <div>
-                    <div className="mb-1 text-[10px] text-muted">成交时机</div>
+                    <div className="mb-1 text-[10px] text-muted">快捷切换成交时机（同步买卖）</div>
                     <div className="flex gap-1">
                       {(['market', 'close', 'next_open'] as const).map(t => (
                         <button
@@ -2889,7 +3302,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                           disabled={ruleTimingM.isPending}
                           className={cn(
                             'flex-1 rounded-btn border px-1.5 py-1 text-[10px] transition-colors',
-                            primaryStratRule.order_type === t
+                            primaryStratRule.order_type === t && (primaryStratRule.entry_fill ?? orderTypeToFill(primaryStratRule.order_type)) === (primaryStratRule.exit_fill ?? orderTypeToFill(primaryStratRule.order_type))
                               ? 'border-accent/50 bg-accent/10 font-medium text-accent'
                               : 'border-border text-muted hover:text-secondary',
                           )}
@@ -2899,6 +3312,7 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
                       ))}
                     </div>
                   </div>
+                  <StrategyRuleConditionsEditor acc={acc} rule={primaryStratRule} onSaved={invalidateAll} />
                   <div className="rounded-btn bg-base/60 px-2.5 py-2 text-[10px] leading-relaxed text-muted">
                     {ov.sync_state?.last_run_date ? (
                       <>

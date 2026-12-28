@@ -25,10 +25,14 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_STRATEGY_INITIAL_CASH = 1_000_000.0
 DEFAULT_STRATEGY_SIZE_MODE = "pct_equity"
-DEFAULT_STRATEGY_SIZE_VALUE = 10.0
-DEFAULT_STRATEGY_ORDER_TYPE = "market"
+DEFAULT_STRATEGY_SIZE_VALUE = 20.0
+DEFAULT_STRATEGY_POSITION_SIZING = "equal"
+DEFAULT_STRATEGY_MAX_EXPOSURE_PCT = 1.0
+DEFAULT_STRATEGY_ENTRY_FILL = "open_t+1"
+DEFAULT_STRATEGY_EXIT_FILL = "open_t+1"
+DEFAULT_STRATEGY_ORDER_TYPE = "next_open"
 DEFAULT_STRATEGY_COOLDOWN_DAYS = 5
-DEFAULT_STRATEGY_MAX_POSITIONS = 10
+DEFAULT_STRATEGY_MAX_POSITIONS = 5
 BOOTSTRAP_MARKER_NAME = ".strategy_accounts_bootstrapped_v1"
 
 
@@ -123,6 +127,14 @@ def ensure_strategy_account(
     stamp_tax_pct: float = paper.DEFAULT_STAMP_TAX_PCT,
     slippage_bps: float = paper.DEFAULT_SLIPPAGE_BPS,
     queue_limit_orders: bool = False,
+    max_positions: int = DEFAULT_STRATEGY_MAX_POSITIONS,
+    entry_fill: str = DEFAULT_STRATEGY_ENTRY_FILL,
+    exit_fill: str = DEFAULT_STRATEGY_EXIT_FILL,
+    position_sizing: str = DEFAULT_STRATEGY_POSITION_SIZING,
+    max_exposure_pct: float = DEFAULT_STRATEGY_MAX_EXPOSURE_PCT,
+    cooldown_days: int = DEFAULT_STRATEGY_COOLDOWN_DAYS,
+    match_regime_label: bool = False,
+    regime_filter: dict | None = None,
 ) -> dict[str, Any] | None:
     """幂等为单个策略创建模拟盘追踪账户 + 启用中的 auto 跟单规则。
 
@@ -153,6 +165,7 @@ def ensure_strategy_account(
             auto_created=True,
         )
         try:
+            order_type = paper_auto._FILL_TO_ORDER_TYPE.get(entry_fill, DEFAULT_STRATEGY_ORDER_TYPE)
             rule = paper_auto.create_auto_rule(
                 data_dir,
                 {
@@ -162,9 +175,15 @@ def ensure_strategy_account(
                     "side": "auto",
                     "size_mode": DEFAULT_STRATEGY_SIZE_MODE,
                     "size_value": DEFAULT_STRATEGY_SIZE_VALUE,
-                    "order_type": DEFAULT_STRATEGY_ORDER_TYPE,
-                    "cooldown_days": DEFAULT_STRATEGY_COOLDOWN_DAYS,
-                    "max_positions": DEFAULT_STRATEGY_MAX_POSITIONS,
+                    "position_sizing": position_sizing,
+                    "max_exposure_pct": max_exposure_pct,
+                    "order_type": order_type,
+                    "entry_fill": entry_fill,
+                    "exit_fill": exit_fill,
+                    "cooldown_days": cooldown_days,
+                    "max_positions": max_positions,
+                    "match_regime_label": match_regime_label,
+                    "regime_filter": regime_filter,
                     "enabled": True,
                 },
                 account_id=account_id,
@@ -258,6 +277,14 @@ def sync_missing_strategy_accounts(
     slippage_bps: float = paper.DEFAULT_SLIPPAGE_BPS,
     queue_limit_orders: bool = False,
     include_archived: bool = False,
+    max_positions: int = DEFAULT_STRATEGY_MAX_POSITIONS,
+    entry_fill: str = DEFAULT_STRATEGY_ENTRY_FILL,
+    exit_fill: str = DEFAULT_STRATEGY_EXIT_FILL,
+    position_sizing: str = DEFAULT_STRATEGY_POSITION_SIZING,
+    max_exposure_pct: float = DEFAULT_STRATEGY_MAX_EXPOSURE_PCT,
+    cooldown_days: int = DEFAULT_STRATEGY_COOLDOWN_DAYS,
+    match_regime_label: bool = False,
+    regime_filter: dict | None = None,
 ) -> list[dict[str, Any]]:
     """为缺失模拟盘追踪账户的策略批量补建账户 (幂等)。"""
     data_dir = Path(data_dir)
@@ -283,6 +310,14 @@ def sync_missing_strategy_accounts(
                 stamp_tax_pct=stamp_tax_pct,
                 slippage_bps=slippage_bps,
                 queue_limit_orders=queue_limit_orders,
+                max_positions=max_positions,
+                entry_fill=entry_fill,
+                exit_fill=exit_fill,
+                position_sizing=position_sizing,
+                max_exposure_pct=max_exposure_pct,
+                cooldown_days=cooldown_days,
+                match_regime_label=match_regime_label,
+                regime_filter=regime_filter,
             )
             if res is not None:
                 created.append(res)

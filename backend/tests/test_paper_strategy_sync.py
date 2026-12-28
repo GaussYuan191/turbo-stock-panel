@@ -108,6 +108,10 @@ def test_bootstrap_first_install_only_active_public_and_idempotent(tmp_path: Pat
         assert rules[0]["match_kind"] == "strategy"
         assert rules[0]["match_id"] == item["strategy_id"]
         assert rules[0]["side"] == "auto"
+        assert rules[0]["max_positions"] == 5
+        assert rules[0]["entry_fill"] == "open_t+1"
+        assert rules[0]["exit_fill"] == "open_t+1"
+        assert rules[0]["position_sizing"] == "equal"
         assert rules[0]["enabled"] is True
 
     # 删除账户后再次引导不复活
@@ -226,7 +230,7 @@ def test_strategy_create_composite_and_publish_auto_create_accounts(tmp_path: Pa
 def test_compare_missing_strategies_and_sync_api(tmp_path: Path):
     engine = _FakeEngine([
         {"id": "trend_breakout", "name": "趋势突破"},
-        {"id": "boll_breakout", "name": "布林突破"},
+        {"id": "bullish_alignment", "name": "均线多头"},
     ])
     c = _paper_client(tmp_path, engine)
 
@@ -238,12 +242,12 @@ def test_compare_missing_strategies_and_sync_api(tmp_path: Path):
     data = resp.json()
     assert len(data["accounts"]) == 1
     assert data["accounts"][0]["strategy_id"] == "trend_breakout"
-    assert [m["id"] for m in data["missing_strategies"]] == ["boll_breakout"]
+    assert [m["id"] for m in data["missing_strategies"]] == ["bullish_alignment"]
 
     sync_resp = c.post("/api/paper/sync_strategies", json={"initial_cash": 500_000})
     assert sync_resp.status_code == 200, sync_resp.text
     sync_data = sync_resp.json()
-    assert [x["strategy_id"] for x in sync_data["created"]] == ["boll_breakout"]
+    assert [x["strategy_id"] for x in sync_data["created"]] == ["bullish_alignment"]
     assert sync_data["missing_strategies"] == []
 
     # 再次调用幂等

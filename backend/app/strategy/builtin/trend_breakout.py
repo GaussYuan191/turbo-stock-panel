@@ -55,7 +55,7 @@ META = {
     "order_by": "score",
     "descending": True,
     "limit": 100,
-    "regime_label": "稳健策略",
+    "regime_label": "牛市进攻",
     "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 235.66,

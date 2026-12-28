@@ -17,7 +17,7 @@ from app.strategy.scoring import effective_scoring_directions
 STRATEGY_DIR = Path(__file__).resolve().parents[1] / "app" / "strategy"
 BUILTIN_DIR = STRATEGY_DIR / "builtin"
 RESEARCH_DIR = STRATEGY_DIR / "research"
-EXPECTED_BUILTIN_COUNT = 59
+EXPECTED_BUILTIN_COUNT = 62
 
 
 def _build_engine() -> StrategyEngine:
@@ -30,7 +30,7 @@ def test_builtin_backtest_defaults_are_on_original_strategies():
         ("strong", "lean_strong"): {
             "volume_price_surge", "composite_trend_pullback", "bullish_alignment",
             "long_lower_shadow_reversal", "ma_convergence_breakout", "platform_consolidation_breakout",
-            "vq_four_factor_quality_value", "vq_low_ps_value",
+            "vq_four_factor_quality_value", "vq_low_ps_value", "comp_bull_growth_value_rev_union",
         },
         ("lean_weak", "range", "lean_strong"): {
             "active_limit_gene", "pullback_to_support", "vq_low_vol_high_activity", "vq_quarterly_dual_growth",
@@ -67,10 +67,13 @@ def test_builtin_strategies_load_cleanly_and_skip_compat_shim():
         "composite_trend_pullback",
         "composite_breakout_resonance",
         "composite_reversal_combo",
+        "comp_bull_growth_value_rev_union",
+        "comp_bear_value_turn_union",
+        "comp_bear_div_lowturn_union",
     }
     for comp in composites:
         spec = engine.get(comp["id"]).composite
-        assert spec is not None and len(spec.children) == 3
+        assert spec is not None and len(spec.children) in (2, 3)
         for child in spec.children:
             assert engine.get(child.strategy_id).source == "builtin"
 
@@ -312,18 +315,24 @@ def test_quant_watch_resonance_signals_and_causality():
     assert np.array_equal(sig.exit[:71], sig_f.exit[:71])
 
 
-def test_active_shortlist_has_twelve_versioned_signals_and_retains_the_archive():
+def test_active_shortlist_has_fifteen_balanced_strategies_and_retains_the_archive():
+    from collections import Counter
+
     from app.strategy.default_pool import DEFAULT_ACTIVE_STRATEGIES, build_default_pool_state
-    state = build_default_pool_state("2026-12-27")
-    assert len(state["pool"]) == len(set(state["pool"])) == 12
+    state = build_default_pool_state("2026-12-28")
+    assert len(state["pool"]) == len(set(state["pool"])) == 15
+    assert "quant_watch_resonance" in state["pool"]
     assert set(state["pool"]) == {sid for sid, meta in state["meta"].items() if not meta["archived"]}
     assert len(state["meta"]) == EXPECTED_BUILTIN_COUNT
     engine = _build_engine()
+    labels = Counter()
     for sid in DEFAULT_ACTIVE_STRATEGIES:
         s = engine.get(sid)
         assert s.meta["prior_validation_summary"]["period"] and not s.meta.get("validation_summary")
-        if sid.startswith("vq_"):
+        labels[s.meta.get("regime_label")] += 1
+        if sid.startswith("vq_") and sid not in {"vq_turnover_stability", "vq_low_vol_high_activity"}:
             assert engine.resolve_params(s)["rebalance_only_entry"] is True
+    assert labels == {"稳健策略": 5, "牛市进攻": 5, "熊市防守": 5}
 
 
 def test_matrix_filter_is_prefix_causal_even_without_any_earlier_observation():

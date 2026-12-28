@@ -298,9 +298,14 @@ def sync_known_ids(ids: list[str] | set[str]) -> dict:
     新策略立即有效。新上线的内置默认策略首次出现时自动补入池并赋予默认分组;
     已登记记录不动 (加入时间不漂移，也尊重用户移出/归档的选择)。
     """
-    from app.strategy.default_pool import DEFAULT_BUILTIN_GROUP_MAP, DEFAULT_BUILTIN_POOL
+    from app.strategy.default_pool import (
+        DEFAULT_ACTIVE_STRATEGIES,
+        DEFAULT_BUILTIN_GROUP_MAP,
+        DEFAULT_BUILTIN_POOL,
+    )
 
     default_builtin_set = set(DEFAULT_BUILTIN_POOL)
+    default_active_set = set(DEFAULT_ACTIVE_STRATEGIES)
     with _LOCK:
         state = _read()
         existing_group_ids = {g["id"] for g in state["groups"]}
@@ -314,8 +319,12 @@ def sync_known_ids(ids: list[str] | set[str]) -> dict:
                     default_group = DEFAULT_BUILTIN_GROUP_MAP.get(sid)
                     if default_group in existing_group_ids:
                         record["group"] = default_group
-                    if sid not in state["pool"] and len(state["pool"]) < _MAX_POOL:
-                        state["pool"].append(sid)
+                    if sid in default_active_set:
+                        if sid not in state["pool"] and len(state["pool"]) < _MAX_POOL:
+                            state["pool"].append(sid)
+                    else:
+                        record["archived"] = True
+                        record["archived_at"] = record["added_at"]
                 changed = True
         if changed:
             _write(state)

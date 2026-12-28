@@ -2468,6 +2468,9 @@ export interface PaperCompareResponse {
   missing_strategies?: PaperMissingStrategy[]
 }
 
+export type PaperFillMode = 'open_t+1' | 'close_t' | 'market'
+export type PaperPositionSizing = 'equal' | 'score_weight' | 'pct_equity' | 'fixed_amount'
+
 export interface PaperSyncStrategiesRequest {
   initial_cash?: number
   commission_pct?: number
@@ -2475,6 +2478,14 @@ export interface PaperSyncStrategiesRequest {
   slippage_bps?: number
   queue_limit_orders?: boolean
   include_archived?: boolean
+  max_positions?: number
+  entry_fill?: PaperFillMode
+  exit_fill?: PaperFillMode
+  position_sizing?: PaperPositionSizing
+  max_exposure_pct?: number
+  cooldown_days?: number
+  match_regime_label?: boolean
+  regime_filter?: { states: string[] } | null
 }
 
 export interface PaperSyncStrategiesResponse {
@@ -2512,6 +2523,11 @@ export interface PaperCompareRow {
   auto_enabled?: number
   strategy_id?: string | null
   order_type?: 'market' | 'next_open' | 'close' | null
+  entry_fill?: PaperFillMode | null
+  exit_fill?: PaperFillMode | null
+  max_positions?: number | null
+  position_sizing?: PaperPositionSizing | null
+  max_exposure_pct?: number | null
   sync_state?: PaperStrategySyncState | null
   /** 盘中实时估算 (后端增量, 当日快照就绪才有): live_* 为快照价口径 */
   live_total?: number | null
@@ -2575,10 +2591,16 @@ export interface PaperArenaSource {
   side?: 'buy' | 'sell' | 'auto'
   size_mode?: 'fixed_amount' | 'pct_equity'
   size_value?: number
+  position_sizing?: PaperPositionSizing
+  max_exposure_pct?: number
   order_type?: 'market' | 'next_open' | 'close'
+  entry_fill?: PaperFillMode
+  exit_fill?: PaperFillMode
   cooldown_days?: number
   /** 最大同时持仓标的数 (0 = 不限); 对齐回测 max_positions 口径 */
   max_positions?: number
+  match_regime_label?: boolean
+  regime_filter?: { states: string[] } | null
 }
 
 export interface PaperHolding {
@@ -2645,10 +2667,23 @@ export interface PaperAutoRule {
   side: 'buy' | 'sell' | 'auto'
   size_mode: 'fixed_amount' | 'pct_equity'
   size_value: number
+  position_sizing?: PaperPositionSizing
+  max_exposure_pct?: number
   order_type: 'market' | 'next_open' | 'close'
+  entry_fill?: PaperFillMode
+  exit_fill?: PaperFillMode
   cooldown_days: number
   /** 最大同时持仓标的数 (仅约束买入开新仓, 0 = 不限); 对齐回测 max_positions 口径 */
   max_positions?: number
+  match_regime_label?: boolean
+  regime_filter?: { states: string[] } | null
+  stop_loss?: number | null
+  take_profit?: number | null
+  trailing_stop?: number | null
+  trailing_take_profit_activate?: number | null
+  trailing_take_profit_drawdown?: number | null
+  max_hold_days?: number | null
+  holding_days?: number | null
   enabled: boolean
   created_at: string
 }
@@ -7582,7 +7617,33 @@ export const api = {
   paperAutoRuleSetEnabled: (id: string, enabled: boolean, account?: string) =>
     request<{ rule: PaperAutoRule }>(accUrl(`/api/paper/auto_rules/${encodeURIComponent(id)}/enabled?enabled=${enabled}`, account), { method: 'POST' }),
 
-  paperAutoRuleUpdate: (id: string, patch: Partial<Omit<PaperAutoRule, 'id' | 'created_at' | 'match_kind' | 'match_id'>>, account?: string) =>
+  paperAutoRuleUpdate: (
+    id: string,
+    patch: Partial<{
+      name: string
+      side: 'buy' | 'sell' | 'auto'
+      size_mode: 'fixed_amount' | 'pct_equity'
+      size_value: number
+      position_sizing: PaperPositionSizing
+      max_exposure_pct: number
+      order_type: 'market' | 'next_open' | 'close'
+      entry_fill: PaperFillMode
+      exit_fill: PaperFillMode
+      cooldown_days: number
+      max_positions: number
+      match_regime_label: boolean
+      regime_filter: { states: string[] } | null
+      stop_loss: number | null
+      take_profit: number | null
+      trailing_stop: number | null
+      trailing_take_profit_activate: number | null
+      trailing_take_profit_drawdown: number | null
+      max_hold_days: number | null
+      holding_days: number | null
+      enabled: boolean
+    }>,
+    account?: string,
+  ) =>
     request<{ rule: PaperAutoRule }>(accUrl(`/api/paper/auto_rules/${encodeURIComponent(id)}`, account), {
       method: 'PATCH',
       body: JSON.stringify(patch),

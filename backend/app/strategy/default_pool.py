@@ -19,9 +19,21 @@ DEFAULT_BUILTIN_GROUPS: list[dict[str, str]] = [
 # Ordered research shortlist (not a performance ranking). Keep the full catalog for
 # existing monitors/backtests and manual unarchiving; never rewrite persisted choices.
 DEFAULT_ACTIVE_STRATEGIES = (
-    "quant_watch_resonance", "vq_low_turnover_20d", "vq_small_cap_low_price", "trend_breakout",
-    "vq_price_turn_divergence", "vq_small_cap_rotation", "breakout_new_high_60d", "boll_breakout",
-    "vq_small_cap_profitable", "vq_value_ep_bp", "oversold_bounce", "vq_positive_roe_low_pb",
+    "quant_watch_resonance",
+    "bullish_alignment",
+    "platform_consolidation_breakout",
+    "low_volatility_leader",
+    "vq_low_turnover_20d",
+    "breakout_new_high_60d",
+    "comp_bull_growth_value_rev_union",
+    "vq_small_cap_low_price",
+    "vq_low_vol_high_activity",
+    "trend_breakout",
+    "comp_bear_value_turn_union",
+    "comp_bear_div_lowturn_union",
+    "vq_turnover_stability",
+    "vq_value_ep_bp",
+    "active_limit_gene",
 )
 
 DEFAULT_BUILTIN_POOL: list[str] = [
@@ -84,6 +96,9 @@ DEFAULT_BUILTIN_POOL: list[str] = [
     "custom_30m_reversal_scanner",
     "strong_leader_rotation",
     "quant_watch_resonance",
+    "comp_bull_growth_value_rev_union",
+    "comp_bear_value_turn_union",
+    "comp_bear_div_lowturn_union",
 ]
 
 DEFAULT_BUILTIN_GROUP_MAP: dict[str, str | None] = {
@@ -125,6 +140,9 @@ DEFAULT_BUILTIN_GROUP_MAP: dict[str, str | None] = {
     "composite_breakout_resonance": "22d0d7a2306c407babbaf737730f0adf",
     "composite_trend_pullback": "22d0d7a2306c407babbaf737730f0adf",
     "composite_reversal_combo": "22d0d7a2306c407babbaf737730f0adf",
+    "comp_bull_growth_value_rev_union": "22d0d7a2306c407babbaf737730f0adf",
+    "comp_bear_value_turn_union": "22d0d7a2306c407babbaf737730f0adf",
+    "comp_bear_div_lowturn_union": "22d0d7a2306c407babbaf737730f0adf",
     # 量价低波轮动
     "vq_small_cap_low_price": "vq_group_pv_rotation",
     "vq_small_cap_low_turnover": "vq_group_pv_rotation",

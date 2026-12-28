@@ -396,9 +396,15 @@ def test_active_vq_rankings_use_their_own_listing_age_and_fail_closed_on_unknown
         "pb_latest": ordered, "roe_latest": ordered,
     })
     market = build_market_data_matrix(panel, field_columns=set(panel.columns))
-    for strategy_id in DEFAULT_ACTIVE_STRATEGIES:
-        if not strategy_id.startswith("vq_"):
-            continue
+    for strategy_id in (
+        "vq_low_turnover_20d",
+        "vq_small_cap_low_price",
+        "vq_price_turn_divergence",
+        "vq_small_cap_rotation",
+        "vq_small_cap_profitable",
+        "vq_value_ep_bp",
+        "vq_positive_roe_low_pb",
+    ):
         strategy = engine.get(strategy_id)
         params = {"top_n": 1, "keep_n": 1}
         expected = [0, 0, 1] if strategy_id == "vq_value_ep_bp" else [0, 1, 0]

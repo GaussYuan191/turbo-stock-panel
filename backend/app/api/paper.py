@@ -412,6 +412,11 @@ def compare_accounts(request: Request):
                 )
             ),
             "order_type": strat_rule.get("order_type") if strat_rule else None,
+            "entry_fill": strat_rule.get("entry_fill") if strat_rule else None,
+            "exit_fill": strat_rule.get("exit_fill") if strat_rule else None,
+            "max_positions": strat_rule.get("max_positions") if strat_rule else None,
+            "position_sizing": strat_rule.get("position_sizing") if strat_rule else None,
+            "max_exposure_pct": strat_rule.get("max_exposure_pct") if strat_rule else None,
             "sync_state": sync_state,
         })
     return {"accounts": rows, "missing_strategies": missing_strategies}
@@ -455,9 +460,22 @@ class AutoRuleModel(BaseModel):
     side: str = "buy"
     size_mode: str = "fixed_amount" # fixed_amount / pct_equity
     size_value: float
+    position_sizing: str | None = None
+    max_exposure_pct: float = 1.0
     order_type: str = "next_open"
+    entry_fill: str | None = None
+    exit_fill: str | None = None
     cooldown_days: int = 5
     max_positions: int = 0             # 最大同时持仓标的数, 0 不限 (对齐回测口径)
+    match_regime_label: bool = False
+    regime_filter: dict | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    trailing_stop: float | None = None
+    trailing_take_profit_activate: float | None = None
+    trailing_take_profit_drawdown: float | None = None
+    max_hold_days: int | None = None
+    holding_days: int | None = None
     enabled: bool = True
 
 
@@ -493,9 +511,22 @@ class AutoRulePatchModel(BaseModel):
     side: str | None = None
     size_mode: str | None = None
     size_value: float | None = None
+    position_sizing: str | None = None
+    max_exposure_pct: float | None = None
     order_type: str | None = None
+    entry_fill: str | None = None
+    exit_fill: str | None = None
     cooldown_days: int | None = None
     max_positions: int | None = None
+    match_regime_label: bool | None = None
+    regime_filter: dict | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    trailing_stop: float | None = None
+    trailing_take_profit_activate: float | None = None
+    trailing_take_profit_drawdown: float | None = None
+    max_hold_days: int | None = None
+    holding_days: int | None = None
     enabled: bool | None = None
 
 
@@ -512,7 +543,7 @@ def update_auto_rule(
         rule = paper_auto.update_auto_rule(
             _data_dir(request),
             rule_id,
-            body.model_dump(exclude_none=True),
+            body.model_dump(exclude_unset=True),
             _acc(request, account),
         )
     except ValueError as e:
@@ -540,9 +571,15 @@ class ArenaSourceModel(BaseModel):
     side: str = "buy"
     size_mode: str = "pct_equity"        # 对比默认按权益百分比, 不同本金也可公平比
     size_value: float = 10.0
+    position_sizing: str | None = None
+    max_exposure_pct: float = 1.0
     order_type: str = "next_open"
+    entry_fill: str | None = None
+    exit_fill: str | None = None
     cooldown_days: int = 5
     max_positions: int = 0             # 最大同时持仓标的数, 0 不限 (对齐回测口径)
+    match_regime_label: bool = False
+    regime_filter: dict | None = None
 
 
 class ArenaBatchModel(BaseModel):
@@ -581,9 +618,15 @@ def arena_batch_create(request: Request, body: ArenaBatchModel):
                 "side": src.side,
                 "size_mode": src.size_mode,
                 "size_value": src.size_value,
+                "position_sizing": src.position_sizing or src.size_mode,
+                "max_exposure_pct": src.max_exposure_pct,
                 "order_type": src.order_type,
+                "entry_fill": src.entry_fill or paper_auto._ORDER_TYPE_TO_FILL.get(src.order_type, "open_t+1"),
+                "exit_fill": src.exit_fill or paper_auto._ORDER_TYPE_TO_FILL.get(src.order_type, "open_t+1"),
                 "cooldown_days": src.cooldown_days,
                 "max_positions": src.max_positions,
+                "match_regime_label": src.match_regime_label,
+                "regime_filter": src.regime_filter,
                 "enabled": True,
             }
             paper_auto.validate_rule(rule)  # 全部通过前不落盘 (fail-closed)
@@ -621,6 +664,14 @@ class SyncStrategiesModel(BaseModel):
     slippage_bps: float = paper.DEFAULT_SLIPPAGE_BPS
     queue_limit_orders: bool = False
     include_archived: bool = False
+    max_positions: int = 5
+    entry_fill: str = "open_t+1"
+    exit_fill: str = "open_t+1"
+    position_sizing: str = "equal"
+    max_exposure_pct: float = 1.0
+    cooldown_days: int = 5
+    match_regime_label: bool = False
+    regime_filter: dict | None = None
 
 
 @router.post("/sync_strategies")
@@ -643,6 +694,14 @@ def sync_strategy_accounts(request: Request, body: SyncStrategiesModel | None = 
             slippage_bps=req.slippage_bps,
             queue_limit_orders=req.queue_limit_orders,
             include_archived=req.include_archived,
+            max_positions=req.max_positions,
+            entry_fill=req.entry_fill,
+            exit_fill=req.exit_fill,
+            position_sizing=req.position_sizing,
+            max_exposure_pct=req.max_exposure_pct,
+            cooldown_days=req.cooldown_days,
+            match_regime_label=req.match_regime_label,
+            regime_filter=req.regime_filter,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

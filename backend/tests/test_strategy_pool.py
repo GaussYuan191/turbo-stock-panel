@@ -204,6 +204,18 @@ def test_sync_known_ids_auto_adds_new_builtin_strategy_once():
     assert "quant_watch_resonance" not in snap_after["pool"]
 
 
+def test_sync_known_ids_archives_unseen_non_active_builtin():
+    """新出现的归档类内置策略应登记为 archived=True 且不自动加入默认在用池。"""
+    strategy_pool.restore_snapshot(
+        {"version": 2, "revision": 0, "groups": [], "pool": [], "meta": {}},
+        allow_overwrite=True,
+    )
+    snap = strategy_pool.sync_known_ids(["quant_watch_resonance", "macd_golden"])
+    assert "quant_watch_resonance" in snap["pool"]
+    assert "macd_golden" not in snap["pool"]
+    assert _meta(snap, "macd_golden")["archived"] is True
+
+
 def test_corrupt_store_fail_closed(tmp_path):
     strategy_pool.load_snapshot()  # 建立文件
     (tmp_path / "user_data" / "strategy_pool.json").write_text("{broken", encoding="utf-8")

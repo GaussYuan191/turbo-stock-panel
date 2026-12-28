@@ -93,6 +93,7 @@ vi.mock('@/lib/updateCheck', () => ({
 
 vi.mock('./executionClient', () => ({
   executionListKey: ['paper-execution', 'list'],
+  executionKey: (account: string) => ['custom', 'paper-execution', 'state', account],
   executionApi: {
     list: vi.fn(async () => ({ bindings: [] })),
     state: vi.fn(async () => ({ binding: null })),
@@ -226,7 +227,117 @@ describe('Paper page & About copyright', () => {
       commission_pct: 0.00025,
       stamp_tax_pct: 0.001,
       slippage_bps: 5,
+      max_positions: 5,
+      entry_fill: 'open_t+1',
+      exit_fill: 'open_t+1',
+      position_sizing: 'equal',
+      max_exposure_pct: 1,
     })
+  })
+
+  it('edits strategy account max_positions, entry_fill, and exit_fill in place', async () => {
+    vi.spyOn(api, 'paperOverview').mockResolvedValue({
+      initialized: true,
+      account_id: 'strat_aaa111',
+      status: 'active',
+      cash: 850_000,
+      market_value: 200_000,
+      total: 1_050_000,
+      total_pnl: 50_000,
+      initial_cash: 1_000_000,
+      holdings: [],
+      fees: { commission_pct: 0.00025, stamp_tax_pct: 0.001, slippage_bps: 5 },
+      sync_state: { last_run_date: '2026-12-26', last_signal_count: 3, last_buy_count: 2, last_sell_count: 0 },
+    })
+    vi.spyOn(api, 'paperOrders').mockResolvedValue({ orders: [] })
+    vi.spyOn(api, 'paperTrades').mockResolvedValue({ fills: [] })
+    vi.spyOn(api, 'paperNav').mockResolvedValue({ nav: [] })
+    vi.spyOn(api, 'paperStats').mockResolvedValue({ rounds: 0, win_rate: 0, profit_loss_ratio: null, avg_holding_days: 0, realized_pnl: 0, max_drawdown: 0 })
+    vi.spyOn(api, 'paperRounds').mockResolvedValue({ rounds: [] })
+    vi.spyOn(api, 'paperAutoRules').mockResolvedValue({
+      rules: [{
+        id: 'arule_1',
+        name: '策略·布林突破',
+        match_kind: 'strategy',
+        match_id: 'boll_breakout',
+        side: 'auto',
+        size_mode: 'pct_equity',
+        size_value: 20,
+        position_sizing: 'equal',
+        max_exposure_pct: 1,
+        order_type: 'next_open',
+        entry_fill: 'open_t+1',
+        exit_fill: 'open_t+1',
+        cooldown_days: 5,
+        max_positions: 5,
+        match_regime_label: false,
+        regime_filter: null,
+        enabled: true,
+        created_at: '2026-12-28T00:00:00+08:00',
+      }],
+    })
+    const updateSpy = vi.spyOn(api, 'paperAutoRuleUpdate').mockResolvedValue({
+      rule: {
+        id: 'arule_1',
+        name: '策略·布林突破',
+        match_kind: 'strategy',
+        match_id: 'boll_breakout',
+        side: 'auto',
+        size_mode: 'pct_equity',
+        size_value: 20,
+        position_sizing: 'equal',
+        max_exposure_pct: 1,
+        order_type: 'close',
+        entry_fill: 'close_t',
+        exit_fill: 'open_t+1',
+        cooldown_days: 5,
+        max_positions: 3,
+        match_regime_label: false,
+        regime_filter: null,
+        enabled: true,
+        created_at: '2026-12-28T00:00:00+08:00',
+      },
+    })
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <Paper />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+    })
+    await flush()
+    await flush()
+
+    const firstRow = host.querySelector('tbody tr') as HTMLElement
+    await act(async () => firstRow.click())
+    await flush()
+    await flush()
+
+    const maxPosInput = host.querySelector('input[aria-label="最大持仓"]') as HTMLInputElement
+    const entrySelect = host.querySelector('select[aria-label="买入成交"]') as HTMLSelectElement
+    expect(maxPosInput.value).toBe('5')
+
+    await act(async () => {
+      setNativeValue(maxPosInput, '3')
+      entrySelect.value = 'close_t'
+      entrySelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存配置')!
+    await act(async () => saveBtn.click())
+    await flush()
+
+    expect(updateSpy).toHaveBeenCalledWith(
+      'arule_1',
+      expect.objectContaining({
+        max_positions: 3,
+        entry_fill: 'close_t',
+        exit_fill: 'open_t+1',
+      }),
+      'strat_aaa111',
+    )
   })
 
   it('runs strategy tracking and upgrades legacy next_open accounts', async () => {

@@ -215,7 +215,7 @@ def make_snapshot(data_dir: Path, engine, source: dict, account: dict | None = N
         and overrides["score_min"] > overrides["score_max"]
     ):
         raise ValueError("评分下限不能大于上限")
-    max_positions = raw.get("max_positions", 10)
+    max_positions = raw.get("max_positions", 5)
     number(max_positions, "最大持仓数", 1, MAX_POSITION_SYMBOLS)
     if int(max_positions) != max_positions:
         raise ValueError("最大持仓数必须是整数")

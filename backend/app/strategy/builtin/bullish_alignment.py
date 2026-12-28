@@ -50,7 +50,7 @@ META = {
     "limit": 100,
     "backtest_regime_states": ["strong", "lean_strong"],
     "regime_label": "稳健策略",
-    "validation_summary": {
+    "prior_validation_summary": {
         "period": "2021-01-04~2026-12-18",
         "total_return_pct": 97.26,
         "annual_return_pct": 12.58,
