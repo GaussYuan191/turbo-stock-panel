@@ -23,6 +23,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "require_double_growth", "label": "研究 · 营收和净利同比均为正", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "cap_type", "label": "市值口径", "type": "select", "options": ["float", "total"], "default": "float"},
         {"id": "min_price", "label": "最低股价(元)", "type": "float", "default": 3.0, "min": 0.0, "max": 20.0, "step": 0.5},
@@ -72,7 +73,7 @@ class VQSmallCapProfitableStrategy:
         return 25
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        eligible = base_universe_mask(market)
+        eligible = base_universe_mask(market, basic_filter=META["basic_filter"])
         raw_close = raw_close_matrix(market)
         pe = safe_feature(market, "pe_ttm")
         eligible &= np.isfinite(pe) & (pe > 0.0)
@@ -86,14 +87,15 @@ class VQSmallCapProfitableStrategy:
         if bool(params.get("require_roe_pos", True)):
             roe = safe_feature(market, "roe_latest")
             eligible &= np.isfinite(roe) & (roe > 0.0)
+        double_growth = params.get("require_double_growth", False)
         min_sy = float(params.get("min_sales_yoy", 0.0))
-        if min_sy > 0.0:
+        if double_growth or min_sy > 0.0:
             sy = safe_feature(market, "revenue_yoy_latest")
-            eligible &= np.isfinite(sy) & (sy > min_sy)
+            eligible &= np.isfinite(sy) & (sy > max(min_sy, 0.0))
         min_py = float(params.get("min_profit_yoy", 0.0))
-        if min_py > 0.0:
+        if double_growth or min_py > 0.0:
             py = safe_feature(market, "net_income_yoy_latest")
-            eligible &= np.isfinite(py) & (py > min_py)
+            eligible &= np.isfinite(py) & (py > max(min_py, 0.0))
         max_pe = float(params.get("max_pe", 0.0))
         if max_pe > 0.0:
             eligible &= pe < max_pe

@@ -20,6 +20,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "require_ma60", "label": "研究 · 收盘不低于60日均线", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "top_n", "label": "持仓数量", "type": "int", "default": 20, "min": 1, "max": 100, "step": 1},
         {"id": "keep_n", "label": "保留名次阈值", "type": "int", "default": 20, "min": 1, "max": 100, "step": 1},
@@ -55,19 +56,21 @@ class VQPositiveROELowPBStrategy:
         return frozenset({"close", "volume", "raw_close", "pb_latest", "roe_latest"})
 
     def required_warmup_bars(self, params: dict) -> int:
-        del params
-        return 5
+        return 60 if params.get("require_ma60", False) else 5
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
         pb = safe_feature(market, "pb_latest")
         roe = safe_feature(market, "roe_latest")
         eligible = (
-            base_universe_mask(market)
+            base_universe_mask(market, basic_filter=META["basic_filter"])
             & np.isfinite(pb)
             & (pb > 0.0)
             & np.isfinite(roe)
             & (roe > 0.0)
         )
+        if params.get("require_ma60", False):
+            ma60 = safe_feature(market, "ma60")
+            eligible &= np.isfinite(ma60) & (market.close >= ma60)
         score = equal_weight_rank_score(eligible, [(pb, -1)])
         return build_rotation_signal_matrix(
             market,

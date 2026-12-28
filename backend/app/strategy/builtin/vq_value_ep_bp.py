@@ -21,6 +21,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=120),
     "params": [
+        {"id": "require_ma60", "label": "研究 · 收盘不低于60日均线", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "rank_mode", "label": "排序方式", "type": "select", "options": ["ep_bp", "bp_only"], "default": "ep_bp"},
         {"id": "min_float_cap_yi", "label": "最小流通市值(亿)", "type": "float", "default": 0.0, "min": 0.0, "max": 1000.0, "step": 10.0},
@@ -62,11 +63,10 @@ class VQValueEPBPStrategy:
         })
 
     def required_warmup_bars(self, params: dict) -> int:
-        del params
-        return 25
+        return 60 if params.get("require_ma60", False) else 25
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        eligible = base_universe_mask(market)
+        eligible = base_universe_mask(market, basic_filter=META["basic_filter"])
         pb = safe_feature(market, "pb_latest")
         pe = safe_feature(market, "pe_ttm")
         ep = safe_feature(market, "ep_ttm")
@@ -85,6 +85,9 @@ class VQValueEPBPStrategy:
             eligible &= np.isfinite(amt20) & (amt20 >= min_amt)
 
         terms = [(pb, -1)] if str(params.get("rank_mode", "ep_bp")) == "bp_only" else [(ep, 1), (pb, -1)]
+        if params.get("require_ma60", False):
+            ma60 = safe_feature(market, "ma60")
+            eligible &= np.isfinite(ma60) & (market.close >= ma60)
         score = equal_weight_rank_score(eligible, terms)
         return build_rotation_signal_matrix(
             market,

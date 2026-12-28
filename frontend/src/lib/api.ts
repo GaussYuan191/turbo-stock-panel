@@ -3515,6 +3515,7 @@ export interface HistoryBacktestStrategyItem {
   source: string
   group: string | null
   regime_label: string | null
+  matched_regime_states?: string[]
   status: 'ok' | 'error'
   error: string | null
   as_of: string | null

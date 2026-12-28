@@ -148,6 +148,13 @@ class MatcherConfig:
         return self._commission_pct() + stamp + self.slippage_bps / 10000.0
 
 
+def _sell_at_auction(config: MatcherConfig, override: float | None, opening: float) -> bool:
+    """跳空触发的日线风控单也以开盘价申报，必须遵守当日开盘跌停约束。"""
+    if config.minute_fill:
+        return False
+    return config.exit_fill == "open_t+1" if override is None else override == opening
+
+
 @dataclass
 class TradeRecord:
     symbol: str
@@ -158,7 +165,7 @@ class TradeRecord:
     pnl_pct: float
     duration: int
     exit_reason: str  # "signal" | "stop_loss" | "take_profit" | "trailing_stop" | "trailing_take_profit" | "max_hold" | "end"
-    # 退出优先级 (高→低): pending_exit(历史挂单) > 风控(止损/移动止损/移动止盈) > signal(卖点) > max_hold(到期) > end
+    # 同一成交时点的退出优先级: pending_exit > 风控 > signal > max_hold > end
     name: str = ""
     shares: float = 0.0
     lots: float = 0.0
@@ -565,8 +572,9 @@ class LegacySimulator:
             price = override if override is not None else exit_prices[time_id, asset_id]
             if not _valid_price(price):
                 return False, "sell_invalid_price"
-            if (override is None and config.exit_fill == "open_t+1" and not config.minute_fill
-                    and matrix.open_sell_state is not None):
+            if matrix.open_sell_state is not None and _sell_at_auction(
+                config, override, float(matrix.open[time_id, asset_id])
+            ):
                 return auction_decision(matrix.open_sell_state, (time_id, asset_id), "sell")
             if (
                 override is None
@@ -582,13 +590,15 @@ class LegacySimulator:
                 return False, "sell_limit_down"
             return True, ""
 
-        def _risk_exit(pos: dict, time_id: int, asset_id: int) -> tuple[str | None, float | None]:
+        def _risk_exit(
+            pos: dict, time_id: int, asset_id: int, *, opening: bool,
+        ) -> tuple[str | None, float | None]:
             if pos.get("pending_exit_reason") or pos["entry_time"] == time_id:
                 return None, None
             entry_price = float(pos["entry_price"])
             open_price = float(matrix.open[time_id, asset_id])
-            low_price = float(matrix.low[time_id, asset_id])
-            high_price = float(matrix.high[time_id, asset_id])
+            low_price = open_price if opening else float(matrix.low[time_id, asset_id])
+            high_price = open_price if opening else float(matrix.high[time_id, asset_id])
             peak_price = float(pos["max_high"])
             lines: list[tuple[float, str]] = []
             if config.stop_loss_pct is not None:
@@ -771,10 +781,6 @@ class LegacySimulator:
             for future in future_times:
                 pos["hold_days"] += 1
                 date_text = matrix.timestamp_labels[future][:10]
-                reason, override = _risk_exit(pos, future, asset_id)
-                if reason and _try_close(pos, future, asset_id, reason, date_text, override):
-                    closed = True
-                    break
                 reason = None
                 signal_date = date_text
                 if pos.get("pending_exit_reason"):
@@ -789,7 +795,12 @@ class LegacySimulator:
                     reason = "max_hold"
                 elif future == future_times[-1]:
                     reason = "end"
-                if reason and _try_close(pos, future, asset_id, reason, signal_date):
+                # 开盘即有计划卖单，只能由当时已经触发的跳空风控抢先。
+                opening = bool(reason) and config.exit_fill == "open_t+1" and not config.minute_fill
+                risk, override = _risk_exit(pos, future, asset_id, opening=opening)
+                if risk:
+                    reason, signal_date = risk, date_text
+                if reason and _try_close(pos, future, asset_id, reason, signal_date, override):
                     closed = True
                     break
                 high_price = float(matrix.high[future, asset_id])
@@ -1072,8 +1083,9 @@ class LegacySimulator:
             )
             if not _valid_price(exit_price):
                 return False, "sell_invalid_price"
-            if (exit_price_override is None and config.exit_fill == "open_t+1" and not config.minute_fill
-                    and sell_auction is not None):
+            if sell_auction is not None and _sell_at_auction(
+                config, exit_price_override, float(open_prices[idx])
+            ):
                 return auction_decision(sell_auction, idx, "sell")
             if (
                 exit_price_override is None
@@ -1089,15 +1101,15 @@ class LegacySimulator:
                 return False, "sell_limit_down"
             return True, ""
 
-        def _risk_exit(pos: dict, idx: int) -> tuple[str | None, float | None]:
+        def _risk_exit(pos: dict, idx: int, *, opening: bool) -> tuple[str | None, float | None]:
             if pos.get("pending_exit_reason") or pos.get("entry_idx") == idx:
                 return None, None
             entry_price = float(pos["entry_price"])
             if entry_price <= 0:
                 return None, None
             open_price = float(open_prices[idx])
-            low_price = float(low_prices[idx])
-            high_price = float(high_prices[idx])
+            low_price = open_price if opening else float(low_prices[idx])
+            high_price = open_price if opening else float(high_prices[idx])
             peak_price = float(pos.get("max_high", entry_price))
             risk_lines: list[tuple[float, str]] = []
 
@@ -1286,14 +1298,12 @@ class LegacySimulator:
                         return "end", d_str
                     return None, d_str
 
-                # 统一退出顺序: 风控(止损/移动止损/止盈)先于计划出场 (signal/max_hold/end)。
-                # 无论 entry/exit 口径如何, 风控都是保护性离场, 必须最高优先级。
-                reason, override_price = _risk_exit(pos, idx)
-                if reason and _try_close(pos, idx, reason, d_str, override_price):
-                    closed = True
-                    break
                 reason, signal_date = _scheduled_reason(pos, idx, rows, d_str)
-                if reason and _try_close(pos, idx, reason, signal_date):
+                opening = bool(reason) and config.exit_fill == "open_t+1" and not config.minute_fill
+                risk, override_price = _risk_exit(pos, idx, opening=opening)
+                if risk:
+                    reason, signal_date = risk, d_str
+                if reason and _try_close(pos, idx, reason, signal_date, override_price):
                     closed = True
                     break
 
@@ -1602,8 +1612,9 @@ class LegacySimulator:
             price = override if override is not None else exit_prices[time_id, asset_id]
             if not _valid_price(price):
                 return False, "sell_invalid_price"
-            if (override is None and config.exit_fill == "open_t+1" and not config.minute_fill
-                    and matrix.open_sell_state is not None):
+            if matrix.open_sell_state is not None and _sell_at_auction(
+                config, override, float(matrix.open[time_id, asset_id])
+            ):
                 return auction_decision(matrix.open_sell_state, (time_id, asset_id), "sell")
             if (
                 override is None
@@ -1727,29 +1738,14 @@ class LegacySimulator:
             _sell(time_id, asset_id, reason, signal_date, sold_today, override)
             return True
 
-        for time_id, date_label in enumerate(matrix.timestamp_labels):
-            date_text = date_label[:10]
-            if time_id % 20 == 0:
-                if cancel_event is not None and cancel_event.is_set():
-                    logger.info("回测被用户取消 (第 %d/%d 天)", time_id, time_count)
-                    break
-                if progress_cb is not None:
-                    try:
-                        progress_cb(
-                            {
-                                "day": time_id + 1,
-                                "total": time_count,
-                                "date": date_text,
-                                "equity": round(cash + _market_value(), 2),
-                            }
-                        )
-                    except Exception:
-                        pass
+        buy_at_open = (
+            config.entry_fill == "open_t+1" and not config.minute_fill and matrix.entry_price is None
+        )
+        sell_at_open = config.exit_fill == "open_t+1" and not config.minute_fill
 
-            sold_today: set[int] = set()
-            for pos in positions.values():
-                pos["hold_days"] += 1
-
+        def _process_exits(
+            time_id: int, date_text: str, sold_today: set[int], *, opening: bool,
+        ) -> None:
             for asset_id in list(positions):
                 pos = positions.get(asset_id)
                 if pos is None or pos.get("pending_exit_reason") or pos["entry_date"] == date_text:
@@ -1757,8 +1753,8 @@ class LegacySimulator:
                 if not matrix.tradable[time_id, asset_id] or pos["entry_price"] <= 0:
                     continue
                 open_price = float(matrix.open[time_id, asset_id])
-                low_price = float(matrix.low[time_id, asset_id])
-                high_price = float(matrix.high[time_id, asset_id])
+                low_price = open_price if opening else float(matrix.low[time_id, asset_id])
+                high_price = open_price if opening else float(matrix.high[time_id, asset_id])
                 entry_price = float(pos["entry_price"])
                 peak_price = float(pos["max_high"])
                 risk_lines: list[tuple[float, str]] = []
@@ -1797,9 +1793,14 @@ class LegacySimulator:
                             time_id, asset_id, "take_profit", date_text, sold_today, take_profit
                         )
 
+            if opening != sell_at_open:
+                return
             for asset_id in list(positions):
                 pos = positions.get(asset_id)
-                if pos is None:
+                if pos is None or pos["entry_date"] == date_text:
+                    continue
+                if pos.get("pending_exit_signal_date") == date_text:
+                    # 今日风控单已经受阻，不能重复申报同一笔卖出。
                     continue
                 reason = ""
                 signal_date = date_text
@@ -1817,6 +1818,36 @@ class LegacySimulator:
                     reason = "end"
                 if reason:
                     _try_sell(time_id, asset_id, reason, signal_date, sold_today)
+
+        for time_id, date_label in enumerate(matrix.timestamp_labels):
+            date_text = date_label[:10]
+            if time_id % 20 == 0:
+                if cancel_event is not None and cancel_event.is_set():
+                    logger.info("回测被用户取消 (第 %d/%d 天)", time_id, time_count)
+                    break
+                if progress_cb is not None:
+                    try:
+                        progress_cb(
+                            {
+                                "day": time_id + 1,
+                                "total": time_count,
+                                "date": date_text,
+                                "equity": round(cash + _market_value(), 2),
+                            }
+                        )
+                    except Exception:
+                        pass
+
+            sold_today: set[int] = set()
+            for pos in positions.values():
+                pos["hold_days"] += 1
+
+            # 开盘只处理跳空触发与已安排的开盘卖单。盘中或收盘释放的
+            # 现金、仓位和已平仓记录均不可用于当日开盘建仓。
+            if buy_at_open or sell_at_open:
+                _process_exits(time_id, date_text, sold_today, opening=True)
+            if not buy_at_open:
+                _process_exits(time_id, date_text, sold_today, opening=False)
 
             can_enter_today = (time_id < time_count - 1) or (
                 config.allow_last_bar_open_entry and config.entry_fill == "open_t+1"
@@ -1959,6 +1990,9 @@ class LegacySimulator:
                                 "pending_exit_next_open": False,
                                 "blocked_exit_days": 0,
                             }
+
+            if buy_at_open:
+                _process_exits(time_id, date_text, sold_today, opening=False)
 
             for asset_id, pos in positions.items():
                 high_price = float(matrix.high[time_id, asset_id])
@@ -2333,8 +2367,9 @@ class LegacySimulator:
             )
             if not _valid_price(exit_price):
                 return False, "sell_invalid_price"
-            if (exit_price_override is None and config.exit_fill == "open_t+1" and not config.minute_fill
-                    and sell_auction is not None):
+            if sell_auction is not None and _sell_at_auction(
+                config, exit_price_override, float(open_prices[idx])
+            ):
                 return auction_decision(sell_auction, idx, "sell")
             if (
                 exit_price_override is None
@@ -2439,7 +2474,7 @@ class LegacySimulator:
         ) -> None:
             for sym in list(positions.keys()):
                 pos = positions.get(sym)
-                if pos is None:
+                if pos is None or pos["entry_date"] == d_str or pos.get("pending_exit_signal_date") == d_str:
                     continue
                 idx = row_by_symbol.get(sym)
                 reason = ""
@@ -2459,7 +2494,7 @@ class LegacySimulator:
                     _try_sell(sym, idx, reason, signal_date, sold_today)
 
         def _process_risk_exits(
-            d_str: str, row_by_symbol: dict[str, int], sold_today: set[str]
+            d_str: str, row_by_symbol: dict[str, int], sold_today: set[str], *, opening: bool
         ) -> None:
             for sym in list(positions.keys()):
                 pos = positions.get(sym)
@@ -2471,8 +2506,8 @@ class LegacySimulator:
                 if idx is None or pos["entry_price"] <= 0:
                     continue
                 open_price = float(open_prices[idx])
-                low_price = float(low_prices[idx])
-                high_price = float(high_prices[idx])
+                low_price = open_price if opening else float(low_prices[idx])
+                high_price = open_price if opening else float(high_prices[idx])
                 entry_price = float(pos["entry_price"])
                 peak_price = float(pos.get("max_high", entry_price))
                 risk_lines: list[tuple[float, str]] = []
@@ -2682,14 +2717,21 @@ class LegacySimulator:
             for pos in positions.values():
                 pos["hold_days"] += 1
 
-            # 统一执行顺序 (不分口径): 风控(止损/移动止损/止盈) → 计划出场(signal/max_hold/end) → 建仓。
-            # 风控是保护性离场, 必须最先; 计划出场次之; 建仓最后 (卖出释放的现金/仓位先用于满足新买)。
-            # 当天新建仓不会被风控误杀 (_process_risk_exits 跳过 entry_date == d_str 的仓位)。
-            _process_risk_exits(d_str, row_by_symbol, sold_today)
-            _process_scheduled_exits(d_idx, d_str, row_by_symbol, sold_today)
-            if (d_idx < len(all_dates) - 1) or (
+            buy_at_open = config.entry_fill == "open_t+1" and not config.minute_fill
+            sell_at_open = config.exit_fill == "open_t+1" and not config.minute_fill
+            can_enter = (d_idx < len(all_dates) - 1) or (
                 config.allow_last_bar_open_entry and config.entry_fill == "open_t+1"
-            ):
+            )
+            if buy_at_open or sell_at_open:
+                _process_risk_exits(d_str, row_by_symbol, sold_today, opening=True)
+            if sell_at_open:
+                _process_scheduled_exits(d_idx, d_str, row_by_symbol, sold_today)
+            if buy_at_open and can_enter:
+                _process_entries(d_str, idxs, sold_today)
+            _process_risk_exits(d_str, row_by_symbol, sold_today, opening=False)
+            if not sell_at_open:
+                _process_scheduled_exits(d_idx, d_str, row_by_symbol, sold_today)
+            if not buy_at_open and can_enter:
                 _process_entries(d_str, idxs, sold_today)
 
             for sym, pos in positions.items():

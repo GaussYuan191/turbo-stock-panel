@@ -16,6 +16,7 @@ from app.backtest.matrix import (
     build_basic_filter_mask,
     make_signal_matrix,
     matrix_feature,
+    rank_filter_mask,
 )
 
 DEFAULT_BOARDS = ["沪主板", "深主板", "创业板", "科创板"]
@@ -103,11 +104,14 @@ def base_universe_mask(
     *,
     boards: list[str] | None = None,
     exclude_st: bool = True,
+    basic_filter: dict | None = None,
 ) -> np.ndarray:
-    """基础有效行情掩码: 有限正收盘价 + 有成交 + ST/板块预过滤。"""
+    """在有效行情中先筛选再排名，避免不合格标的挤占买入和保留名额。"""
     close = np.asarray(market.close, dtype=np.float64)
     volume = np.asarray(market.volume, dtype=np.float64)
     mask = np.isfinite(close) & (close > 0.0) & np.isfinite(volume) & (volume > 0.0)
+    if basic_filter is not None:
+        return mask & rank_filter_mask(market, basic_filter)
     filter_mask = build_basic_filter_mask(
         market,
         {

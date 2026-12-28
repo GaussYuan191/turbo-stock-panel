@@ -5,6 +5,7 @@ from _tech_helpers import (
     SWING_SCORING,
     SWING_SCORING_DIRECTIONS,
     TECH_BASIC_FILTER_ANY,
+    close_in_upper_third,
     market_breadth_above_ma,
 )
 
@@ -27,6 +28,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
+        {"id": "confirm_close", "label": "研究 · 收盘位于当日振幅上三分之一", "type": "bool", "default": False},
         {
             "id": "require_above_ma60",
             "label": "要求收盘价在MA60上方",
@@ -77,7 +79,7 @@ MAX_HOLD_DAYS = 25
 
 class TrendBreakoutMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"close", "volume"})
+        return frozenset({"close", "volume", "high", "low"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -94,6 +96,8 @@ class TrendBreakoutMatrixStrategy:
                 params.get("vol_ratio_min", 2.0)
             )
         entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        if params.get("confirm_close", False):
+            entry &= close_in_upper_third(market)
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         ma20 = matrix_feature(market, "ma20")

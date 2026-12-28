@@ -34,6 +34,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": TECH_BASIC_FILTER_STOCK,
     "params": [
+        {"id": "confirm_pullback", "label": "研究 · 回踩要求 MA20 走平或向上且高于 MA60", "type": "bool", "default": False},
         {
             "id": "box_days",
             "label": "平台箱体窗口(日)",
@@ -211,6 +212,8 @@ class QuantWatchResonanceStrategy:
             & (chg <= 0.06)
         )
 
+        if params.get("confirm_pullback", False):
+            pat_active_pullback &= ma20_up & (ma20 > ma60)
         entry = pat_box_breakout | pat_active_pullback
         if params.get("use_market_regime", True):
             breadth_min = float(params.get("market_breadth_min", 0.40))

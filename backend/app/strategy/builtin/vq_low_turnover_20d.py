@@ -20,6 +20,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rank_low_vol", "label": "研究 · 等权加入20日低波动排名", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "min_amount_20d_yi", "label": "20日均成交额下限(亿)", "type": "float", "default": 0.1, "min": 0.0, "max": 5.0, "step": 0.05},
         {"id": "top_n", "label": "持仓数量", "type": "int", "default": 6, "min": 1, "max": 50, "step": 1},
@@ -64,13 +65,16 @@ class VQLowTurnover20dStrategy:
         return 25
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        eligible = base_universe_mask(market)
+        eligible = base_universe_mask(market, basic_filter=META["basic_filter"])
         min_amt = float(params.get("min_amount_20d_yi", 0.1))
         if min_amt > 0.0:
             amt20 = safe_feature(market, "amount_mean_20d")
             eligible &= np.isfinite(amt20) & (amt20 >= min_amt)
         turn20 = safe_feature(market, "turnover_mean_20d")
-        score = equal_weight_rank_score(eligible, [(turn20, -1)])
+        terms = [(turn20, -1)]
+        if params.get("rank_low_vol", False):
+            terms.append((safe_feature(market, "annual_vol_20d"), -1))
+        score = equal_weight_rank_score(eligible, terms)
         return build_rotation_signal_matrix(
             market,
             eligible,

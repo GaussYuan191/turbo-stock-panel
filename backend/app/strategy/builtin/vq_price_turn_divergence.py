@@ -19,6 +19,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rank_low_vol", "label": "研究 · 等权加入20日低波动排名", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "top_n", "label": "持仓数量", "type": "int", "default": 20, "min": 1, "max": 100, "step": 1},
         {"id": "keep_n", "label": "保留名次阈值", "type": "int", "default": 40, "min": 1, "max": 100, "step": 1},
@@ -62,11 +63,14 @@ class VQPriceTurnDivergenceStrategy:
         return 25
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        eligible = base_universe_mask(market)
+        eligible = base_universe_mask(market, basic_filter=META["basic_filter"])
         corr = safe_feature(market, "turn_corr_20d")
         turn20 = safe_feature(market, "turnover_mean_20d")
         log_mv = safe_feature(market, "log_float_mv")
-        score = equal_weight_rank_score(eligible, [(corr, -1), (turn20, -1), (log_mv, -1)])
+        terms = [(corr, -1), (turn20, -1), (log_mv, -1)]
+        if params.get("rank_low_vol", False):
+            terms.append((safe_feature(market, "annual_vol_20d"), -1))
+        score = equal_weight_rank_score(eligible, terms)
         return build_rotation_signal_matrix(
             market,
             eligible,

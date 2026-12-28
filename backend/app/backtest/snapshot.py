@@ -7,6 +7,7 @@ from pathlib import Path
 import polars as pl
 from tivelo_backtest.legacy.snapshot_daily import read_legacy_daily_panel
 from tivelo_backtest.price_views import StaticPriceView
+from tivelo_backtest.research.auction import OPEN_LIMIT_FIELDS
 from tivelo_backtest.snapshot import PortableSnapshotReader
 from tivelo_contracts.data import BarQuery
 from tivelo_contracts.errors import TiveloError
@@ -102,5 +103,7 @@ class SnapshotDailySource:
             if instruments.is_empty():
                 raise ValueError("策略需要股本或涨跌停信息，请先补齐本地标的资料")
             shares = repo.get_historical_shares() if "turnover_rate" in derived else None
+            synthetic = OPEN_LIMIT_FIELDS.difference(panel.columns)
             panel = compute_limit_signals(panel, instruments, needed=derived, historical_shares=shares)
+            panel = panel.drop(synthetic.intersection(panel.columns))
         return panel

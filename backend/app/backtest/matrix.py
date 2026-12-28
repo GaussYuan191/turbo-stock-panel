@@ -3702,6 +3702,20 @@ class MatrixPipelineConfig:
     protect_strategy_cache: bool = False
 
 
+_ACTIVE_PIPELINE_CONFIG: ContextVar[MatrixPipelineConfig | None] = ContextVar(
+    "active_matrix_pipeline_config", default=None,
+)
+
+
+def rank_filter_mask(market: MarketDataMatrix, default_filter: dict) -> np.ndarray:
+    """Use the actual run's overrides and symbol pool before cross-sectional ranking."""
+    config = _ACTIVE_PIPELINE_CONFIG.get()
+    if config is None:
+        return build_basic_filter_mask(market, default_filter)
+    # Dynamic price replays can supply a different market for each decision.
+    return build_pipeline_filter_mask(market, config)
+
+
 class MatrixStrategyPipeline:
     """Apply framework-owned filtering and scoring to a matrix strategy output."""
 
@@ -3732,8 +3746,12 @@ class MatrixStrategyPipeline:
     ) -> SignalMatrix:
         strategy_started = time.perf_counter()
         dynamic = REPLAY_SCALE in market.fields
-        signals = (current_replay().dynamic_signals(strategy, market, params)
-                   if dynamic else strategy.compute_signals(market, params))
+        token = _ACTIVE_PIPELINE_CONFIG.set(config)
+        try:
+            signals = (current_replay().dynamic_signals(strategy, market, params)
+                       if dynamic else strategy.compute_signals(market, params))
+        finally:
+            _ACTIVE_PIPELINE_CONFIG.reset(token)
         validate_signal_matrix(signals, market.shape)
         if timing_ms is not None:
             timing_ms["strategy_signals"] = round(

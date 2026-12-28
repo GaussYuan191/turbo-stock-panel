@@ -219,6 +219,28 @@ def test_real_service_checks_and_persists_exact_result_inputs(service_factory, t
     assert result.evidence["execution_timing"]["status"] == "passed"
 
 
+@pytest.mark.parametrize("quotes", ["legacy", "clear", "blocked", "unknown"])
+def test_panel_auction_uses_physical_limits_only(service_factory, tmp_path, quotes):
+    if quotes != "legacy":
+        for path in (tmp_path / "kline_daily_enriched").glob("*/part.parquet"):
+            pl.read_parquet(path).with_columns(
+                pl.col("open").alias("raw_open"),
+                (pl.lit(None, dtype=pl.Float64) if quotes == "unknown" else
+                 pl.col("open") + (1.0 if quotes == "clear" else 0.0)).alias("limit_up_price"),
+                (pl.col("open") - 1.0).alias("limit_down_price"),
+            ).write_parquet(path)
+    service = service_factory("polars_expr")
+    result = service.run_with_evidence(_config(matching="open_t+1"))
+    assert result.error is None
+    assert bool(result.trades) == (quotes in {"legacy", "clear"})
+    if quotes == "legacy":
+        assert result.stats["open_limit_source"] == "legacy_daily_one_price_only"
+    else:
+        assert result.stats["open_limit_source"] == "dated_raw_open_and_exchange_limit"
+    if quotes == "unknown":
+        assert result.stats["execution"]["buy_open_quote_unknown"] > 0
+
+
 def test_versions_separate_data_parameters_and_strategy_changes(service_factory, tmp_path):
     service = service_factory()
     first = service.run_with_evidence(_config()).evidence
@@ -505,6 +527,49 @@ def test_backward_adjusted_run_preserves_exchange_fills_across_split(service_fac
 
     # 后复权运行不得改写共享的前复权矩阵/面板。
     assert service.run(_config(**options)).trades == forward.trades
+
+
+@pytest.mark.parametrize("price_basis", ["qfq", "hfq"])
+def test_history_shared_matrix_matches_single_strategy_fills(service_factory, tmp_path, monkeypatch, price_basis):
+    from unittest.mock import Mock
+
+    from app.backtest.history_batch import HistoryBatchConfig, run_history_batch
+
+    service = service_factory()
+    engine = service.strategy_engine
+    # 两项矩阵策略才触发批量共享。首日前已除权，样本内原价等于前复权价。
+    source = tmp_path / "strategies" / "custom" / "audit_test.py"
+    source.with_name("audit_peer.py").write_text(
+        source.read_text(encoding="utf-8").replace("audit_test", "audit_peer"), encoding="utf-8",
+    )
+    engine.reload()
+    monkeypatch.setattr(engine, "_override_loader", lambda _: {"basic_filter": {"enabled": False}})
+    factors = tmp_path / "adj_factor"
+    factors.mkdir(exist_ok=True)
+    pl.DataFrame({
+        "symbol": ["000001.SZ"], "trade_date": [date(2023, 12, 29)], "ex_factor": [2.0],
+    }).write_parquet(factors / "all.parquet")
+    options = {
+        "price_basis": price_basis, "entry_fill": "open_t+1", "exit_fill": "open_t+1",
+        "commission_pct": 0.0002, "stamp_tax_pct": 0.001,
+    }
+    config = _config(**options)
+    single = service.run_with_evidence(config)
+    assert single.error is None
+    trade = next(t for t in single.trades if t["symbol"] == "000001.SZ")
+    assert trade["entry_price"] == 24.0
+    run = Mock(wraps=service.run)
+    monkeypatch.setattr(service, "run", run)
+    batch = run_history_batch(
+        HistoryBatchConfig(start=config.start, end=config.end, strategy_ids=["audit_test", "audit_peer"], **options),
+        service, engine,
+    )
+    assert batch["summary"]["succeeded"] == 2
+    # 共享准备失败会降级逐条运行，不能让降级路径掩盖复权回归。
+    assert run.call_count == 2 and all(call.kwargs.get("prepared") is not None for call in run.call_args_list)
+    for item in batch["items"]:
+        assert item["trades"] == single.trades
+        assert item["stats"]["final_equity"] == single.stats["final_equity"]
 
 
 @pytest.mark.parametrize("backend", ["polars_expr", "matrix_native"])

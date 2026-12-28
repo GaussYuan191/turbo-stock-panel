@@ -67,6 +67,17 @@ type DetailTab = 'stocks' | 'trades'
 
 const REGIME_STATES = Object.entries(REGIME_STATE_LABELS) as [string, string][]
 
+function matchedStatesLabel(item: HistoryBacktestStrategyItem) {
+  return item.matched_regime_states?.map(state =>
+    REGIME_STATE_LABELS[state as keyof typeof REGIME_STATE_LABELS] ?? state,
+  ).join(' / ')
+}
+
+// 避免将当天或其他短期收益外推为全年成绩。年化值沿用回测引擎的口径。
+function annualReturn(item: HistoryBacktestStrategyItem, independent: boolean) {
+  return !independent && (item.stats?.trading_days ?? 0) >= 252 ? item.stats.annual_return : null
+}
+
 const EXIT_REASON_LABELS: Record<string, { label: string; cls: string }> = {
   signal: { label: '信号', cls: 'bg-accent/10 text-accent border-accent/30' },
   stop_loss: { label: '止损', cls: 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30' },
@@ -230,6 +241,7 @@ export function BacktestHistory() {
   const [symbolsInput, setSymbolsInput] = useState('')
   const [regimeStates, setRegimeStates] = useState<string[]>([])
   const [regimeMinScore, setRegimeMinScore] = useState('')
+  const [matchRegimeLabel, setMatchRegimeLabel] = useState(false)
   const [selectedStrategyIds, setSelectedStrategyIds] = useState<string[]>([])
   const [includeArchived, setIncludeArchived] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -272,6 +284,14 @@ export function BacktestHistory() {
       : allDailyStrategies.filter(s => !s.library?.archived || selectedStrategyIds.includes(s.id))),
     [allDailyStrategies, includeArchived, selectedStrategyIds],
   )
+  // 空列表传到服务端会扩大为全部策略（含归档），仅允许发送已确认的名单。
+  const strategyIds = selectedStrategyIds.length ? selectedStrategyIds : availableStrategies.map(s => s.id)
+  const rangeIssue = strategiesQuery.isPending ? '正在加载策略列表…'
+    : strategiesQuery.isError ? '策略列表加载失败'
+    : !availableStrategies.length
+      ? archivedStrategyCount ? '当前仅有归档策略，请在策略范围勾选「含已归档」' : '暂无可回测的日线策略'
+      : selectedStrategyIds.some(id => !availableStrategies.some(s => s.id === id))
+        ? '所选策略已失效，请重新选择策略范围' : null
   const filteredPickerStrategies = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase()
     if (!q) return availableStrategies
@@ -324,6 +344,7 @@ export function BacktestHistory() {
       if ('strategy_ids' in cfg) {
         setSelectedStrategyIds(Array.isArray(cfg.strategy_ids) ? cfg.strategy_ids.map(String) : [])
       }
+      setMatchRegimeLabel(cfg.match_regime_label === true)
       const rf = cfg.regime_filter
       if (rf && typeof rf === 'object' && !Array.isArray(rf)) {
         setRegimeStates(Array.isArray(rf.states) ? rf.states.map(String) : [])
@@ -362,12 +383,8 @@ export function BacktestHistory() {
             ...(regimeMinScore.trim() !== '' ? { min_score: Number(regimeMinScore) } : {}),
           }
         : null
-    const defaultStrategyIds =
-      !includeArchived && archivedStrategyCount > 0 && availableStrategies.length > 0
-        ? availableStrategies.map(s => s.id)
-        : null
     return {
-      strategy_ids: selectedStrategyIds.length > 0 ? selectedStrategyIds : defaultStrategyIds,
+      strategy_ids: strategyIds,
       symbols: cleanSymbols.length > 0 ? cleanSymbols : null,
       start,
       end,
@@ -384,12 +401,14 @@ export function BacktestHistory() {
       holding_days: Math.max(1, Math.round(Number(holdingDays) || 5)),
       asset_type: assetType,
       price_basis: priceBasis,
-      regime_filter: regimeFilter,
+      regime_filter: matchRegimeLabel ? null : regimeFilter,
+      match_regime_label: matchRegimeLabel,
       force,
     }
   }
 
   const handleRun = (force = false) => {
+    if (rangeIssue) return
     startHistoryBacktest(buildParams(force))
   }
 
@@ -410,9 +429,11 @@ export function BacktestHistory() {
     setHoldingDays('5')
     setPriceBasis('qfq')
     setSymbolsInput('')
+    setMatchRegimeLabel(false)
     setRegimeStates([])
     setRegimeMinScore('')
     setSelectedStrategyIds([])
+    setIncludeArchived(false)
   }
 
   // 不在进入页面时自动触发 56 策略重计算，避免阻塞后台同步/抢占矩阵锁；由用户点击「开始回测」启动。
@@ -421,6 +442,9 @@ export function BacktestHistory() {
     () => (task?.isPending ? task.items : task?.result?.items ?? task?.items ?? []),
     [task],
   )
+  const runConfig = task?.result?.config ?? task?.params
+  const appliedMatch = runConfig?.match_regime_label === true
+  const independent = runConfig?.mode === 'full'
   const asOf = task?.result?.as_of ?? liveItems.find(it => it.as_of)?.as_of ?? null
   const latestDataDate = (assetType === 'stock'
     ? dataStatus.data?.enriched?.latest_date
@@ -526,7 +550,8 @@ export function BacktestHistory() {
     const headers = [
       '策略ID', '策略名称', '状态', '截止日',
       '当天收益%', '当天盈亏', '这周收益%', '这周盈亏', '这个月收益%', '这个月盈亏',
-      '区间总收益%', '最大回撤%', '胜率%', '交易次数', '涉及个股数', '当前持仓数',
+      independent ? '区间样本收益%（按退出日聚合）' : '区间总收益%', '最大回撤%', '胜率%', '交易次数', '涉及个股数', '当前持仓数',
+      '年化收益%（满252交易日）', '按策略风格过滤开仓', '风格限定环境',
     ]
     const lines = [headers.map(csvEsc).join(',')]
     for (const it of filteredItems) {
@@ -537,24 +562,27 @@ export function BacktestHistory() {
         it.status,
         it.as_of ?? '',
         pct(it.period_returns?.day?.return),
-        it.period_returns?.day?.pnl?.toFixed(2) ?? '',
+        independent ? '' : it.period_returns?.day?.pnl?.toFixed(2) ?? '',
         pct(it.period_returns?.week?.return),
-        it.period_returns?.week?.pnl?.toFixed(2) ?? '',
+        independent ? '' : it.period_returns?.week?.pnl?.toFixed(2) ?? '',
         pct(it.period_returns?.month?.return),
-        it.period_returns?.month?.pnl?.toFixed(2) ?? '',
+        independent ? '' : it.period_returns?.month?.pnl?.toFixed(2) ?? '',
         pct(it.stats?.total_return),
         pct(it.stats?.max_drawdown),
         pct(it.stats?.win_rate),
         it.stats?.total_trades ?? 0,
         it.stock_count,
         it.holding_count,
+        pct(annualReturn(it, independent)),
+        appliedMatch ? '开启' : '关闭',
+        appliedMatch ? matchedStatesLabel(it) || '沿用策略规则' : '',
       ].map(csvEsc).join(','))
     }
     const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `history-backtest-${start}_${end}.csv`
+    a.download = `history-backtest-${runConfig?.start ?? start}_${runConfig?.end ?? end}${appliedMatch ? '-style' : ''}.csv`
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -606,8 +634,9 @@ export function BacktestHistory() {
                 <button
                   type="button"
                   onClick={() => handleRun(true)}
+                  disabled={!!rangeIssue}
                   title="跳过今日缓存，重新计算"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-border bg-surface px-2.5 text-xs text-secondary transition-colors hover:border-accent/40 hover:text-foreground"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-border bg-surface px-2.5 text-xs text-secondary transition-colors hover:border-accent/40 hover:text-foreground disabled:opacity-40"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   强制重算
@@ -615,7 +644,8 @@ export function BacktestHistory() {
                 <button
                   type="button"
                   onClick={() => handleRun(false)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent/90"
+                  disabled={!!rangeIssue}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-40"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   开始回测
@@ -763,6 +793,34 @@ export function BacktestHistory() {
             </div>
           </div>
 
+          {rangeIssue && (
+            <div role="status" className="text-xs text-secondary">
+              {rangeIssue}
+              {strategiesQuery.isError && (
+                <button type="button" className="ml-2 text-accent" onClick={() => void strategiesQuery.refetch()}>重试</button>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+            <label className="inline-flex items-center gap-1.5 font-medium text-foreground">
+              <input
+                type="checkbox"
+                checked={matchRegimeLabel}
+                disabled={isPending}
+                onChange={e => setMatchRegimeLabel(e.target.checked)}
+                className="accent-[hsl(var(--accent))]"
+              />
+              按策略风格过滤开仓
+            </label>
+            <span className="text-muted">
+              按信号日前一交易日的市场环境，牛市进攻仅在强势或偏强时开仓，熊市防守仅在弱势或偏弱时开仓。其他策略及卖出规则不变，不保证收益提高。
+            </span>
+            {liveItems.length > 0 && matchRegimeLabel !== appliedMatch && (
+              <span role="status" className="text-warning">风格设置已更改，当前结果仍沿用上次设置，请重新回测。</span>
+            )}
+          </div>
+
           {strategyPickerOpen && (
             <div className="rounded-btn border border-border/70 bg-base/50 p-2.5 space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -798,7 +856,12 @@ export function BacktestHistory() {
                     <input
                       type="checkbox"
                       checked={includeArchived}
-                      onChange={e => setIncludeArchived(e.target.checked)}
+                      onChange={e => {
+                        setIncludeArchived(e.target.checked)
+                        if (!e.target.checked) {
+                          setSelectedStrategyIds(prev => prev.filter(id => !allDailyStrategies.some(s => s.id === id && s.library?.archived)))
+                        }
+                      }}
                       className="accent-[hsl(var(--accent))]"
                     />
                     含已归档 ({archivedStrategyCount})
@@ -929,7 +992,9 @@ export function BacktestHistory() {
                   className="h-8 rounded-btn border border-border bg-base px-2 font-mono text-xs text-foreground" />
               </div>
               <div className="flex flex-col gap-1 col-span-2 sm:col-span-3 md:col-span-4 lg:col-span-6">
-                <label className="text-[11px] text-muted">市场环境过滤（可选，留空继承各策略默认）</label>
+                <label className="text-[11px] text-muted">
+                  {matchRegimeLabel ? '风格过滤已开启，手动市场环境条件暂不生效' : '市场环境过滤（可选，留空继承各策略默认）'}
+                </label>
                 <div className="flex flex-wrap items-center gap-2">
                   {REGIME_STATES.map(([key, label]) => {
                     const active = regimeStates.includes(key)
@@ -937,9 +1002,10 @@ export function BacktestHistory() {
                       <button
                         key={key}
                         type="button"
+                        disabled={matchRegimeLabel}
                         onClick={() => setRegimeStates(prev => prev.includes(key) ? prev.filter(x => x !== key) : [...prev, key])}
                         className={cn(
-                          'h-7 rounded-btn border px-2 text-[11px] transition-colors',
+                          'h-7 rounded-btn border px-2 text-[11px] transition-colors disabled:opacity-40',
                           active ? 'border-accent/40 bg-accent/15 text-accent font-medium' : 'border-border bg-base text-secondary hover:border-border',
                         )}
                       >
@@ -950,9 +1016,10 @@ export function BacktestHistory() {
                   <input
                     type="number"
                     placeholder="最低环境分"
+                    disabled={matchRegimeLabel}
                     value={regimeMinScore}
                     onChange={e => setRegimeMinScore(e.target.value)}
-                    className="h-7 w-24 rounded-btn border border-border bg-base px-2 font-mono text-[11px] text-foreground"
+                    className="h-7 w-24 rounded-btn border border-border bg-base px-2 font-mono text-[11px] text-foreground disabled:opacity-40"
                   />
                 </div>
               </div>
@@ -1014,6 +1081,7 @@ export function BacktestHistory() {
                 if (cfg.price_basis === 'hfq') modifiers.push('后复权')
                 if (cfg.mode === 'full') modifiers.push('全量信号')
                 if (cfg.position_sizing === 'score_weight') modifiers.push('评分加权')
+                if (cfg.match_regime_label === true) modifiers.push('风格过滤')
                 if (Array.isArray(cfg.symbols) && cfg.symbols.length > 0) modifiers.push(`限股池(${cfg.symbols.length})`)
                 if (cfg.regime_filter && (cfg.regime_filter.states?.length || cfg.regime_filter.min_score != null)) {
                   modifiers.push('环境过滤')
@@ -1144,11 +1212,17 @@ export function BacktestHistory() {
           </div>
         )}
 
+        {independent && liveItems.length > 0 && (
+          <div role="note" className="rounded-card border border-border bg-surface px-3 py-2 text-xs text-secondary">
+            全量独立信号按退出日聚合样本收益，同日取均值后逐日复利。各样本独立执行，不受资金和仓位限制，曲线不代表账户净值。
+          </div>
+        )}
+
         {/* Period summary cards */}
         {liveItems.length > 0 && (
           <section className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-card border border-border bg-surface p-3 space-y-1">
-              <div className="text-[11px] text-muted">参与策略 · 截止日</div>
+              <div className="text-[11px] text-muted">参与策略 · 本次风格过滤{appliedMatch ? '已开启' : '已关闭'}</div>
               <div className="flex items-baseline gap-2">
                 <span className="font-mono text-xl font-semibold text-foreground tabular-nums">{summaryStats.succeeded}</span>
                 <span className="text-xs text-muted">/ {liveItems.length}</span>
@@ -1275,7 +1349,7 @@ export function BacktestHistory() {
                     </th>
                     <th className="px-2 py-2 text-right font-medium">
                       <button type="button" onClick={() => toggleSort('total_return')} className="inline-flex items-center gap-1 hover:text-foreground">
-                        区间总收益 <SortIcon col="total_return" />
+                        {independent ? '区间样本收益' : '区间总收益'} <SortIcon col="total_return" />
                       </button>
                     </th>
                     <th className="px-2 py-2 text-right font-medium">
@@ -1302,6 +1376,7 @@ export function BacktestHistory() {
                     const day = item.period_returns?.day
                     const week = item.period_returns?.week
                     const month = item.period_returns?.month
+                    const annual = annualReturn(item, independent)
                     return (
                       <tr
                         key={item.strategy_id}
@@ -1344,14 +1419,19 @@ export function BacktestHistory() {
                               )}
                             </div>
                           ) : (
-                            <div className="ml-5 truncate text-[10px] text-muted">{item.strategy_id}</div>
+                            <div className="ml-5 flex gap-1 text-[10px] text-muted">
+                              <span className="truncate">{item.strategy_id}</span>
+                              {appliedMatch && (
+                                <span className="shrink-0 text-secondary">{matchedStatesLabel(item) || '沿用策略规则'}</span>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="px-2 py-2 text-right font-mono tabular-nums">
                           {item.status === 'ok' && day?.return != null ? (
                             <div>
                               <div className={cn('font-medium', priceColorClass(day.return))}>{fmtPct(day.return)}</div>
-                              <div className="text-[10px] text-muted">{fmtSignedMoney(day.pnl)}</div>
+                              {!independent && <div className="text-[10px] text-muted">{fmtSignedMoney(day.pnl)}</div>}
                             </div>
                           ) : <span className="text-muted">—</span>}
                         </td>
@@ -1359,7 +1439,7 @@ export function BacktestHistory() {
                           {item.status === 'ok' && week?.return != null ? (
                             <div>
                               <div className={cn('font-medium', priceColorClass(week.return))}>{fmtPct(week.return)}</div>
-                              <div className="text-[10px] text-muted">{fmtSignedMoney(week.pnl)}</div>
+                              {!independent && <div className="text-[10px] text-muted">{fmtSignedMoney(week.pnl)}</div>}
                             </div>
                           ) : <span className="text-muted">—</span>}
                         </td>
@@ -1367,12 +1447,17 @@ export function BacktestHistory() {
                           {item.status === 'ok' && month?.return != null ? (
                             <div>
                               <div className={cn('font-medium', priceColorClass(month.return))}>{fmtPct(month.return)}</div>
-                              <div className="text-[10px] text-muted">{fmtSignedMoney(month.pnl)}</div>
+                              {!independent && <div className="text-[10px] text-muted">{fmtSignedMoney(month.pnl)}</div>}
                             </div>
                           ) : <span className="text-muted">—</span>}
                         </td>
                         <td className={cn('px-2 py-2 text-right font-mono tabular-nums', priceColorClass(item.stats?.total_return))}>
                           {item.stats?.total_return != null ? fmtPct(item.stats.total_return) : '—'}
+                          {annual != null && (
+                            <div className="text-[10px] text-muted" title="仅展示至少 252 个交易日的年化收益">
+                              年化 {fmtPct(annual)}
+                            </div>
+                          )}
                         </td>
                         <td className="px-2 py-2 text-right font-mono tabular-nums text-[hsl(var(--bear))]">
                           {item.stats?.max_drawdown != null ? fmtPct(item.stats.max_drawdown) : '—'}
@@ -1396,9 +1481,10 @@ export function BacktestHistory() {
                                 name: item.strategy_name,
                                 kind: 'strategy',
                                 config: {
-                                  ...(task?.result?.config && typeof task.result.config === 'object'
-                                    ? task.result.config
-                                    : buildParams(false)),
+                                  ...runConfig,
+                                  ...(item.matched_regime_states?.length
+                                    ? { regime_filter: { states: item.matched_regime_states } }
+                                    : {}),
                                   strategy_id: item.strategy_id,
                                 },
                               },

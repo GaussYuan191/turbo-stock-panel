@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { StrategyBacktest } from './StrategyBacktest'
-import type { DataStatus, StrategyBacktestResult, StrategyDetail } from '@/lib/api'
+import type { DataStatus, ResearchCandidate, StrategyBacktestResult, StrategyDetail } from '@/lib/api'
 import { startBacktest, useBacktestTask } from '@/lib/backtestTask'
 import { storage } from '@/lib/storage'
 import { QK } from '@/lib/queryKeys'
@@ -87,11 +87,11 @@ const readyNoData = {
   daily: null, enriched: null, etf_enriched: null,
 } as unknown as DataStatus
 
-async function renderPage() {
+async function renderPage(candidate?: ResearchCandidate) {
   const errors: unknown[] = []
   const spy = vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args) })
   await act(async () => root.render(
-    <MemoryRouter><QueryClientProvider client={client}><StrategyBacktest /></QueryClientProvider></MemoryRouter>,
+    <MemoryRouter><QueryClientProvider client={client}><StrategyBacktest loadCandidate={candidate} /></QueryClientProvider></MemoryRouter>,
   ))
   await act(async () => { await new Promise(r => setTimeout(r, 80)) })
   spy.mockRestore()
@@ -150,6 +150,24 @@ const libraryStrategies = [
   { id: 'ungrouped', name: '未分组策略', source: 'custom' },
   { id: 'archived', name: '归档策略', source: 'ai', library: { group: 'g', group_name: '观察组', archived: true } },
 ] as unknown as StrategyDetail[]
+
+it('历史回测详情复测时采用单项风格环境和后复权，不被策略默认环境覆盖', async () => {
+  const { api } = await import('@/lib/api')
+  vi.mocked(api.dataStatus).mockResolvedValue(busy)
+  vi.mocked(api.screenerStrategies).mockResolvedValue({ presets: libraryStrategies, load_errors: [], legacy_migration: undefined })
+  vi.mocked(api.strategyGet).mockResolvedValue({
+    ...libraryStrategies[0], params: [], params_defaults: {}, basic_filter: {}, scoring: {},
+    scoring_directions: {}, entry_signals: [], exit_signals: [], asset_types: ['stock'], timeframes: ['1d'],
+    backtest_regime_states: ['weak'],
+  } as StrategyDetail)
+  const config = { strategy_id: 'grouped', price_basis: 'hfq', regime_filter: { states: ['strong', 'lean_strong'] } }
+  await renderPage({
+    id: 'grouped', name: '观察组策略', kind: 'strategy', source_id: 'grouped', config,
+    metrics: {}, data_as_of: null, status: 'pending', created_at: '', updated_at: '',
+  })
+  await act(async () => runButton()!.click())
+  expect(startBacktest).toHaveBeenLastCalledWith(expect.objectContaining(config))
+})
 
 it('选择原策略时使用其市场默认值，切换到无过滤策略时清除默认值', async () => {
   const { api } = await import('@/lib/api')

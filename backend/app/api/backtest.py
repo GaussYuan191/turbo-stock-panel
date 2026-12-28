@@ -449,18 +449,8 @@ def _record_backtest_ledger(cfg, result, *, source: str = "backtest") -> None:
             settings.data_dir,
             strategy_id=cfg.strategy_id,
             source=source,
-            config={
-                "strategy_id": cfg.strategy_id,
-                "start": str(cfg.start),
-                "end": str(cfg.end),
-                "entry_fill": cfg.entry_fill,
-                "exit_fill": cfg.exit_fill,
-                "params": cfg.params or {},
-                "overrides": cfg.overrides or {},
-                "asset_type": cfg.asset_type,
-                "max_positions": cfg.max_positions,
-                "price_basis": cfg.price_basis,
-            },
+            # Match the history batch signature, including costs, universe and regime.
+            config=asdict(cfg),
             n_trials_added=1,
             sharpe=stats.get("sharpe"),
             total_return=stats.get("total_return"),
@@ -1788,7 +1778,17 @@ class HistoryBatchRequest(BaseModel):
     asset_type: str = "stock"
     regime_filter: dict | None = None
     price_basis: Literal["qfq", "hfq"] = "qfq"
+    match_regime_label: bool = False
     force: bool = False
+
+
+def _history_config(**kwargs):
+    from app.backtest.history_batch import HistoryBatchConfig
+
+    try:
+        return HistoryBatchConfig(**kwargs)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _make_history_batch_job_key(
@@ -1813,6 +1813,7 @@ def _make_history_batch_job_key(
     asset_type: str,
     regime_filter: str | None,
     price_basis: str,
+    match_regime_label: bool = False,
     force: bool = False,
     request_id: str | None = None,
 ) -> str:
@@ -1838,6 +1839,7 @@ def _make_history_batch_job_key(
         "asset_type": asset_type,
         "regime_filter": regime_filter or "",
         "price_basis": price_basis,
+        "match_regime_label": match_regime_label,
         "force": bool(force),
         "request_id": request_id or "",
     }
@@ -1882,23 +1884,20 @@ def history_batch_cache_delete(cache_key: str):
 @router.post("/history-batch/run")
 def history_batch_run(req: HistoryBatchRequest, request: Request):
     """同步运行全部（或指定）日线策略的批量历史回测（默认命中今日缓存）。"""
-    from app.backtest.history_batch import HistoryBatchConfig
     from app.backtest.history_batch_cache import (
         history_batch_config_hash,
+        history_data_signature,
         read_cache,
         write_cache,
     )
     from app.backtest.worker import make_worker_task, run_worker_task
     from app.services.heavy_job_limiter import shared_heavy_job_limiter
-    from app.services.strategy_fingerprint import (
-        daily_data_signature,
-        global_strategy_fingerprint,
-    )
+    from app.services.strategy_fingerprint import global_strategy_fingerprint
 
     end = req.end or cn_today()
     start = _resolve_start(req, end, 90)
     _guard_server_backtest_range(start, end)
-    cfg = HistoryBatchConfig(
+    cfg = _history_config(
         strategy_ids=req.strategy_ids if req.strategy_ids else None,
         symbols=req.symbols if req.symbols else None,
         start=start,
@@ -1919,6 +1918,7 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
         asset_type=req.asset_type,
         regime_filter=req.regime_filter,
         price_basis=req.price_basis,
+        match_regime_label=req.match_regime_label,
     )
     cache_date = cn_today().isoformat()
     cfg_hash = history_batch_config_hash(cfg)
@@ -1926,7 +1926,7 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
         getattr(request.app.state, "strategy_engine", None),
         settings.data_dir,
     )
-    data_sig = daily_data_signature(settings.data_dir, cfg.asset_type)
+    data_sig = history_data_signature(settings.data_dir, cfg.asset_type)
     if not req.force:
         cached = read_cache(
             settings.data_dir,
@@ -2094,21 +2094,19 @@ async def history_batch_stream(
     asset_type: str = "stock",
     regime_filter: str | None = None,
     price_basis: Literal["qfq", "hfq"] = "qfq",
+    match_regime_label: bool = False,
     force: bool = False,
     request_id: Annotated[str | None, Query(pattern=r"^[a-zA-Z0-9_-]{1,80}$")] = None,
 ):
     """SSE 流式批量历史回测: 默认命中今日缓存秒返, 未命中每完成一个策略实时推送 progress(含 item)。"""
-    from app.backtest.history_batch import HistoryBatchConfig
     from app.backtest.history_batch_cache import (
         history_batch_config_hash,
+        history_data_signature,
         read_cache,
         write_cache,
     )
     from app.backtest.worker import make_worker_task, run_worker_task
-    from app.services.strategy_fingerprint import (
-        daily_data_signature,
-        global_strategy_fingerprint,
-    )
+    from app.services.strategy_fingerprint import global_strategy_fingerprint
 
     try:
         end_date = date.fromisoformat(end) if end else cn_today()
@@ -2130,7 +2128,7 @@ async def history_batch_stream(
         if (end_date - start_date).days + 1 > BACKTEST_MAX_SERVER_DAYS:
             guard_violated = True
 
-    cfg = HistoryBatchConfig(
+    cfg = _history_config(
         strategy_ids=[s.strip() for s in strategy_ids.split(",") if s.strip()] if strategy_ids else None,
         symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
         start=start_date,
@@ -2151,6 +2149,7 @@ async def history_batch_stream(
         asset_type=asset_type,
         regime_filter=parsed_regime,
         price_basis=price_basis,
+        match_regime_label=match_regime_label,
     )
     cache_date = cn_today().isoformat()
     cfg_hash = history_batch_config_hash(cfg)
@@ -2158,7 +2157,7 @@ async def history_batch_stream(
         getattr(request.app.state, "strategy_engine", None),
         settings.data_dir,
     )
-    data_sig = daily_data_signature(settings.data_dir, cfg.asset_type)
+    data_sig = history_data_signature(settings.data_dir, cfg.asset_type)
 
     if not force and not guard_violated:
         cached = read_cache(
@@ -2206,6 +2205,7 @@ async def history_batch_stream(
         asset_type=asset_type,
         regime_filter=regime_filter,
         price_basis=price_basis,
+        match_regime_label=match_regime_label,
         force=force,
         request_id=request_id,
     )
@@ -2344,6 +2344,7 @@ async def history_batch_cancel(request: Request):
         asset_type=_get("asset_type", "stock"),
         regime_filter=_get("regime_filter") or None,
         price_basis=_get("price_basis", "qfq"),
+        match_regime_label=_get_opt_bool("match_regime_label"),
         force=_get_opt_bool("force"),
         request_id=_get("request_id") or None,
     )

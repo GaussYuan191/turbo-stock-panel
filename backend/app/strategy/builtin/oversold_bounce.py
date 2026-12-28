@@ -27,6 +27,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
+        {"id": "confirm_reversal", "label": "研究 · 低点抬高且收盘高于前收", "type": "bool", "default": False},
         {"id": "use_rsi_filter", "label": "启用RSI过滤", "type": "bool", "default": True},
         {
             "id": "rsi_max",
@@ -98,6 +99,8 @@ class OversoldBounceMatrixStrategy:
             entry &= matrix_feature(market, "vol_ratio_5d") >= float(
                 params.get("vol_ratio_min", 1.2)
             )
+        if params.get("confirm_reversal", False):
+            entry &= (market.low > shift(market.low, 1)) & (market.close > shift(market.close, 1))
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         prior_low_3d = np.fmin(

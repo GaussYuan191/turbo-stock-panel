@@ -36,6 +36,7 @@ from tivelo_backtest.legacy.simulator import (
 from tivelo_backtest.legacy.simulator import (
     _resolve_signal_id as _resolve_signal_id,
 )
+from tivelo_backtest.research.auction import OPEN_LIMIT_FIELDS, OPEN_QUOTE_FIELDS
 
 from app.backtest.matrix import (
     MarketDataMatrix,
@@ -50,13 +51,19 @@ from app.backtest.matrix import (
 from app.backtest.price_basis import BacktestPriceBasis, BackwardAdjustment
 from app.config import settings
 from app.enriched_generation import EnrichedGenerationUnavailableError
-from app.parquet import parquet_glob, scan_enriched_parquet
+from app.parquet import ENRICHED_STORAGE_SCHEMA, parquet_glob, scan_enriched_parquet
 from app.tickflow.repository import KlineRepository
 
 if TYPE_CHECKING:
     from app.backtest.snapshot import SnapshotDailySource
 
 logger = logging.getLogger(__name__)
+
+
+def panel_for_execution(panel: pl.DataFrame) -> pl.DataFrame:
+    """Use only declared limits at the auction, never indicator thresholds."""
+    originals = {f"_auction_{c}": c for c in OPEN_LIMIT_FIELDS if f"_auction_{c}" in panel.columns}
+    return panel.drop(OPEN_LIMIT_FIELDS.intersection(panel.columns)).rename(originals)
 
 
 def history_load_start(engine, start: date, asset_type: str, bars: int, *, minimum_days: int = 120) -> date:
@@ -375,7 +382,8 @@ class BacktestEngine:
                 symbols,
                 start,
                 end,
-                columns=columns,
+                # Project optional physical quotes without requiring them on legacy data.
+                columns=columns if raw_execution_quotes is not None else sorted(set(columns) | OPEN_QUOTE_FIELDS),
                 asset_type=asset_type,
                 **({"expected_generation": generation} if generation is not None else {}),
             )
@@ -463,6 +471,11 @@ class BacktestEngine:
             compute_signals,
         )
 
+        # compute_limit_signals creates identically named *thresholds*, even on
+        # legacy inputs. Preserve physical limits (including nulls) across joins.
+        declared = OPEN_LIMIT_FIELDS.intersection(df.columns)
+        if declared:
+            df = df.with_columns(pl.col(c).alias(f"_auction_{c}") for c in sorted(declared))
         fundamental_names = sorted(getattr(feature_plan, "fundamental_columns", ()) or ())
         if fundamental_names:
             if (
@@ -731,7 +744,15 @@ class BacktestEngine:
         enriched_glob = parquet_glob(self.repo.store.data_dir / enriched_dirname(asset_type))
 
         try:
-            lf = scan_enriched_parquet(enriched_glob)
+            schema = ENRICHED_STORAGE_SCHEMA
+            if columns and OPEN_LIMIT_FIELDS.intersection(columns):
+                # The fixed enriched schema discards optional columns. Only extend
+                # it for declared quotes, otherwise Polars would insert null limits
+                # on every legacy row and block every opening order.
+                physical = pl.scan_parquet(enriched_glob).collect_schema()
+                if OPEN_LIMIT_FIELDS.intersection(physical):
+                    schema = {**schema, **{c: physical[c] for c in sorted(OPEN_QUOTE_FIELDS) if c in physical}}
+            lf = scan_enriched_parquet(enriched_glob, schema=schema)
             if symbols is not None:
                 lf = lf.filter(pl.col("symbol").is_in(symbols))
             if columns is not None:

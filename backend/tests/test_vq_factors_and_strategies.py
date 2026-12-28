@@ -13,7 +13,14 @@ from app.backtest.fundamentals import (
     build_fundamental_matrices,
     load_fundamental_snapshot,
 )
-from app.backtest.matrix import build_market_data_matrix, matrix_feature
+from app.backtest.matrix import (
+    MatrixComputeCache,
+    MatrixPipelineConfig,
+    MatrixStrategyPipeline,
+    build_market_data_matrix,
+    matrix_feature,
+)
+from app.strategy.default_pool import DEFAULT_ACTIVE_STRATEGIES
 from app.strategy.engine import StrategyDataContext, StrategyEngine
 from app.strategy.scoring import materialize_scoring_columns
 
@@ -326,6 +333,83 @@ def test_vq_small_cap_excludes_st_and_bj_before_top_n(tmp_path):
     )
     assert res.total == 2
     assert {row["symbol"] for row in res.rows} == {"000002.SZ", "000003.SZ"}
+
+
+def test_vq_filters_before_entry_and_retention_ranks_with_effective_overrides():
+    engine = StrategyEngine(strategy_dirs=[BUILTIN_DIR])
+    strategy = engine.get("vq_small_cap_rotation")
+    days = [date(2026, 3, 2), date(2026, 3, 3)]
+    panel = pl.DataFrame({
+        "symbol": ["000001.SZ", "000002.SZ", "000003.SZ"] * 2,
+        "date": [day for day in days for _ in range(3)],
+        "listing_date": [date(2026, 2, 24), date(2025, 1, 2), date(2024, 1, 2)] * 2,
+        **{key: [10.] * 6 for key in ("open", "high", "low", "close", "raw_close", "volume")},
+        "total_shares": [1e8, 2e8, 3e8] * 2,
+    })
+    market = build_market_data_matrix(panel, field_columns={"total_shares", "raw_close"})
+    params = {"top_n": 1, "keep_n": 1}
+    pipeline = MatrixStrategyPipeline()
+
+    def run(**overrides):
+        config = MatrixPipelineConfig(
+            basic_filter={**strategy.basic_filter, **overrides},
+            scoring={}, order_by="score", descending=True,
+        )
+        return pipeline.run(strategy.matrix_strategy, market, params, config)
+
+    with MatrixComputeCache().activate(market):
+        baseline = run()
+        # Newly listed smallest stock must not displace the eligible holding.
+        assert baseline.entry.tolist() == [[0, 1, 0], [0, 0, 0]]
+        assert baseline.exit.tolist() == [[1, 0, 1], [0, 0, 0]]
+        assert baseline.score[0].tolist() == [0., 100., 0.]
+        assert run(exclude_new_days=0).entry[0].tolist() == [1, 0, 0]
+        assert run(enabled=False).entry[0].tolist() == [1, 0, 0]
+        assert run(market_cap_min=2.5e9).entry[0].tolist() == [0, 0, 1]
+        np.testing.assert_array_equal(run().entry, baseline.entry)
+
+    context = StrategyDataContext(
+        asset_type="stock", timeframe="1d", as_of=days[0],
+        current=panel.filter(pl.col("date") == days[0]), history=panel,
+    )
+    result = engine.run("vq_small_cap_rotation", context, params=params)
+    assert [row["symbol"] for row in result.rows] == ["000002.SZ"]
+    restricted = engine.run("vq_small_cap_rotation", context, params=params, pool=["000003.SZ"])
+    assert [row["symbol"] for row in restricted.rows] == ["000003.SZ"]
+
+
+def test_active_vq_rankings_use_their_own_listing_age_and_fail_closed_on_unknown():
+    engine = StrategyEngine(strategy_dirs=[BUILTIN_DIR])
+    day = date(2026, 3, 2)
+    # Best raw score belongs to an unknown listing. The second stock is old
+    # enough for the 60-day rules but not for the 120-day value strategy.
+    ordered = [1., 2., 3.]
+    panel = pl.DataFrame({
+        "symbol": ["000001.SZ", "000002.SZ", "000003.SZ"],
+        "date": [day] * 3,
+        "listing_date": [None, day - timedelta(days=60), day - timedelta(days=120)],
+        **{key: [10.] * 3 for key in ("open", "high", "low", "close", "raw_close", "volume")},
+        "total_shares": [1e8, 2e8, 3e8], "float_shares": [1e8, 2e8, 3e8],
+        "amount_mean_20d": [1.] * 3, "turnover_mean_20d": ordered,
+        "turn_corr_20d": [-0.5, 0., 0.5], "log_float_mv": ordered,
+        "pe_ttm": ordered, "ep_ttm": [1., 0.5, 1. / 3.],
+        "pb_latest": ordered, "roe_latest": ordered,
+    })
+    market = build_market_data_matrix(panel, field_columns=set(panel.columns))
+    for strategy_id in DEFAULT_ACTIVE_STRATEGIES:
+        if not strategy_id.startswith("vq_"):
+            continue
+        strategy = engine.get(strategy_id)
+        params = {"top_n": 1, "keep_n": 1}
+        expected = [0, 0, 1] if strategy_id == "vq_value_ep_bp" else [0, 1, 0]
+        config = MatrixPipelineConfig(
+            basic_filter=strategy.basic_filter, scoring={}, order_by="score", descending=True,
+        )
+        result = MatrixStrategyPipeline().run(strategy.matrix_strategy, market, params, config)
+        assert result.entry[0].tolist() == expected, strategy_id
+        assert result.exit[0].tolist() == [1 - value for value in expected], strategy_id
+        direct = strategy.matrix_strategy.compute_signals(market, params)
+        np.testing.assert_array_equal(direct.entry, result.entry)
 
 
 def test_pit_dividend_yield_ttm_staleness_and_parity(tmp_path):

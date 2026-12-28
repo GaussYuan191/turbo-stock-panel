@@ -106,6 +106,67 @@ def test_long_panel_entry_points_keep_same_trade_and_cash_result(path):
     assert result.equity_curve[-1]["value"] == 11_000
 
 
+@pytest.mark.parametrize("path", ["simulate_portfolio", "simulate_portfolio_legacy"])
+@pytest.mark.parametrize("exit_fill", ["open_t+1", "close_t"])
+@pytest.mark.parametrize(
+    "patch,reason",
+    [({"low": 8.5}, "stop_loss"), ({"high": 11.5}, "take_profit"), ({}, None)],
+)
+def test_open_buy_cannot_use_cash_from_later_exit(path, exit_fill, patch, reason):
+    frame = panel(("A", "B"))
+    for column, value in patch.items():
+        frame = frame.with_columns(
+            pl.when(pl.col("date") == DAYS[2]).then(value).otherwise(pl.col(column)).alias(column)
+        )
+    entries = ((frame["symbol"] == "A") & (frame["date"] == DAYS[0])) | (
+        (frame["symbol"] == "B") & (frame["date"] == DAYS[1])
+    )
+    exits = (frame["symbol"] == "A") & (frame["date"] == DAYS[2])
+    result = getattr(LegacySimulator(), path)(
+        frame, entries, exits, config(exit_fill=exit_fill, stop_loss_pct=0.1, take_profit_pct=0.1),
+    )
+    # A occupies the only slot at the open. Any later risk or close exit is too late for B.
+    (trade,) = result.trades
+    assert trade.symbol == "A"
+    assert result.stats["execution"]["buy_no_slot"] == 1
+    if reason or exit_fill == "close_t":
+        assert trade.exit_date == str(DAYS[2])
+        assert trade.exit_reason == (reason or "signal")
+
+
+@pytest.mark.parametrize("path", [
+    "simulate_portfolio", "simulate_portfolio_legacy",
+    "simulate_independent_candidates", "simulate_independent_candidates_legacy",
+])
+def test_scheduled_open_exit_precedes_intraday_stop(path):
+    frame = panel().with_columns(
+        pl.when(pl.col("date") == DAYS[3]).then(8.5).otherwise(pl.col("low")).alias("low")
+    )
+    (trade,) = getattr(LegacySimulator(), path)(frame, *signals(), config(stop_loss_pct=0.1)).trades
+    assert trade.exit_reason == "signal"
+    assert trade.exit_price == 11
+    assert trade.exit_signal_date == str(DAYS[2])
+
+
+@pytest.mark.parametrize("path", [
+    "simulate_portfolio", "simulate_portfolio_legacy",
+    "simulate_independent_candidates", "simulate_independent_candidates_legacy",
+])
+def test_gap_stop_at_locked_open_waits_even_if_market_recovers(path):
+    frame = panel().with_columns(
+        pl.when(pl.col("date") == DAYS[2]).then(9.0).otherwise(pl.col(name)).alias(name)
+        for name in ("open", "low")
+    ).with_columns(
+        pl.col("open").alias("raw_open"),
+        pl.lit(11.0).alias("limit_up_price"),
+        pl.lit(9.0).alias("limit_down_price"),
+    )
+    (trade,) = getattr(LegacySimulator(), path)(frame, *signals(), config(stop_loss_pct=0.05)).trades
+    assert trade.exit_reason == "stop_loss"
+    assert trade.exit_date == str(DAYS[3])
+    assert trade.blocked_exit_days == 1
+
+
 @pytest.mark.parametrize(
     "path", ["simulate_independent_candidates", "simulate_independent_candidates_legacy"]
 )

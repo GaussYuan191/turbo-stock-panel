@@ -1,0 +1,61 @@
+{
+  "id": "daily-confirmation-v1",
+  "cases": {
+    "boll_breakout": "confirm_close",
+    "breakout_new_high_60d": "confirm_close",
+    "trend_breakout": "confirm_close",
+    "oversold_bounce": "confirm_reversal",
+    "quant_watch_resonance": "confirm_pullback",
+    "vq_small_cap_low_price": "rank_low_vol",
+    "vq_small_cap_rotation": "rank_low_vol",
+    "vq_low_turnover_20d": "rank_low_vol",
+    "vq_price_turn_divergence": "rank_low_vol",
+    "vq_small_cap_profitable": "require_double_growth",
+    "vq_positive_roe_low_pb": "require_ma60",
+    "vq_value_ep_bp": "require_ma60"
+  },
+  "hypotheses": {
+    "confirm_close": "突破当日高低价不同，收盘位于日内区间上三分之一，过滤冲高回落。",
+    "confirm_reversal": "超跌后低点抬高，收盘高于前收，排除低开收阳但仍下跌。",
+    "confirm_pullback": "仅回踩分支增加 MA20 不低于三个有效交易日前且 MA20 高于 MA60，沿用平台分支条件。",
+    "rank_low_vol": "原因子基础上增加20日低波动率作为一个等权排名项，降低极端波动标的优先级。",
+    "require_double_growth": "最近可用公告的营业收入和净利润同比均严格大于零，缺失不入选。",
+    "require_ma60": "低估值排名前要求收盘不低于60日均线，检验下跌趋势中的价值陷阱。"
+  },
+  "windows": [
+    [
+      "2020-07-01",
+      "2020-12-31"
+    ],
+    [
+      "2021-01-01",
+      "2021-12-31"
+    ],
+    [
+      "2022-01-01",
+      "2022-12-31"
+    ],
+    [
+      "2023-01-01",
+      "2023-12-22"
+    ],
+    [
+      "2023-12-26",
+      "2024-12-25"
+    ],
+    [
+      "2024-12-26",
+      "2025-12-25"
+    ],
+    [
+      "2025-12-26",
+      "2026-12-25"
+    ]
+  ],
+  "continuous": [
+    "2023-12-25",
+    "2026-12-25"
+  ],
+  "model": "日线股票，100万，等权5仓，后复权，信号次开买卖，双边每侧佣金2bp，卖出印花10bp，独立窗口每侧滑点15bp，连续三年5和15bp。无附加市场过滤。",
+  "gate": "一个策略仅一项假设，不寻参。观察门槛为7窗至少5胜且最近3窗至少2胜，最差窗不劣，三年两档年化均提高且回撤均不扩大。缺测不通过。确认还需7窗配对日收益差分窗HAC(20)合并双侧BH校正q<0.05、正式证据通过和新数据盲测。历史结果只作证伪，不改默认。"
+}

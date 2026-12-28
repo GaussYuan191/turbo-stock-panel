@@ -61,6 +61,18 @@ ACTIVE_SCORING_DIRECTIONS: dict[str, str] = {
 }
 
 
+def close_in_upper_third(market: MarketDataMatrix) -> np.ndarray:
+    """A flat or malformed bar provides no evidence of a strong close."""
+    high = np.asarray(market.high, dtype=np.float64)
+    low = np.asarray(market.low, dtype=np.float64)
+    close = np.asarray(market.close, dtype=np.float64)
+    return (
+        np.isfinite(high) & np.isfinite(low) & np.isfinite(close)
+        & (high > low) & (low > 0) & (close <= high)
+        & (3 * (high - close) <= high - low)
+    )
+
+
 def market_breadth_above_ma(
     market: MarketDataMatrix,
     ma_period: int = 20,

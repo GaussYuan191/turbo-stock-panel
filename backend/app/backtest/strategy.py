@@ -28,6 +28,7 @@ from app.backtest.engine import (
     SimResult,
     SimulationOptions,
     history_load_start,
+    panel_for_execution,
 )
 from app.backtest.entry_inputs import EntryFilters, EntryInputData
 from app.backtest.fundamentals import (
@@ -1166,7 +1167,8 @@ class StrategyBacktestService:
                 int(visible_ids[0]),
                 int(visible_ids[-1]) + 1,
             )
-            if first.price_basis == "hfq":
+            # 历史批量、组合共享的矩阵可能已后复权。只有前复权输入才需再转换。
+            if first.price_basis == "hfq" and LEGACY_PRICE_SCALE not in market_data.fields:
                 market_data = BackwardAdjustment(
                     self.engine.repo.store.data_dir, first.asset_type,
                 ).matrix(market_data)
@@ -1315,11 +1317,12 @@ class StrategyBacktestService:
         sim_encoding = None
         try:
             sim_range = self._date_range_mask(panel, first.start, sim_end)
+            execution = panel_for_execution(panel)
             sim_columns = [
                 column for column in feature_plan.matrix_columns | {LEGACY_PRICE_SCALE, "limit_up_price", "limit_down_price", "raw_open"}
-                if column in panel.columns
+                if column in execution.columns
             ]
-            sim_panel = panel.filter(sim_range).select(sorted(sim_columns))
+            sim_panel = execution.filter(sim_range).select(sorted(sim_columns))
             sim_encoding = encode_panel_matrix(
                 sim_panel,
                 entry_signal_ids=list(entry_signals),
@@ -2187,6 +2190,7 @@ class StrategyBacktestService:
                 return _err("在指定区间内未产生买入信号")
 
             sim_range = self._date_range_mask(panel, config.start, sim_end)
+            panel = panel_for_execution(panel)
             if dynamic:
                 panel = replay.execution_panel(panel, LEGACY_PRICE_SCALE)
             sim_columns = [

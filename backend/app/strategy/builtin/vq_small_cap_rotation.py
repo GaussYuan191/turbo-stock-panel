@@ -23,6 +23,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rank_low_vol", "label": "研究 · 等权加入20日低波动排名", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "cap_type", "label": "市值口径", "type": "select", "options": ["total", "float"], "default": "total"},
         {"id": "min_price", "label": "最低股价(元)", "type": "float", "default": 0.0, "min": 0.0, "max": 20.0, "step": 0.5},
@@ -70,7 +71,7 @@ class VQSmallCapRotationStrategy:
         return 25
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        eligible = base_universe_mask(market)
+        eligible = base_universe_mask(market, basic_filter=META["basic_filter"])
         raw_close = raw_close_matrix(market)
         min_price = float(params.get("min_price", 0.0))
         if min_price > 0.0:
@@ -82,7 +83,10 @@ class VQSmallCapRotationStrategy:
         cap_type = str(params.get("cap_type", "total"))
         cap = float_cap_yi(market) if cap_type == "float" else total_cap_yi(market)
         eligible &= np.isfinite(cap)
-        score = equal_weight_rank_score(eligible, [(cap, -1)])
+        terms = [(cap, -1)]
+        if params.get("rank_low_vol", False):
+            terms.append((safe_feature(market, "annual_vol_20d"), -1))
+        score = equal_weight_rank_score(eligible, terms)
         return build_rotation_signal_matrix(
             market,
             eligible,

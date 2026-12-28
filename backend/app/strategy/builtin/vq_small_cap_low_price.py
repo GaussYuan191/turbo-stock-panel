@@ -22,6 +22,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": vq_basic_filter(boards=DEFAULT_BOARDS, exclude_new_days=60),
     "params": [
+        {"id": "rank_low_vol", "label": "研究 · 等权加入20日低波动排名", "type": "bool", "default": False},
         {"id": "rebalance_only_entry", "label": "仅在调仓日开仓（关闭恢复旧版逐日补位）", "type": "bool", "default": True},
         {"id": "min_price", "label": "最低股价(元)", "type": "float", "default": 2.0, "min": 0.0, "max": 10.0, "step": 0.5},
         {"id": "min_amount_20d_yi", "label": "20日均成交额下限(亿)", "type": "float", "default": 0.1, "min": 0.0, "max": 5.0, "step": 0.05},
@@ -67,7 +68,7 @@ class VQSmallCapLowPriceStrategy:
         return 25
 
     def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
-        eligible = base_universe_mask(market)
+        eligible = base_universe_mask(market, basic_filter=META["basic_filter"])
         raw_close = raw_close_matrix(market)
         eligible &= np.isfinite(raw_close) & (raw_close > float(params.get("min_price", 2.0)))
         min_amt = float(params.get("min_amount_20d_yi", 0.1))
@@ -75,7 +76,10 @@ class VQSmallCapLowPriceStrategy:
             amt20 = safe_feature(market, "amount_mean_20d")
             eligible &= np.isfinite(amt20) & (amt20 >= min_amt)
         fcap = float_cap_yi(market)
-        score = equal_weight_rank_score(eligible, [(fcap, -1), (raw_close, -1)])
+        terms = [(fcap, -1), (raw_close, -1)]
+        if params.get("rank_low_vol", False):
+            terms.append((safe_feature(market, "annual_vol_20d"), -1))
+        score = equal_weight_rank_score(eligible, terms)
         return build_rotation_signal_matrix(
             market,
             eligible,

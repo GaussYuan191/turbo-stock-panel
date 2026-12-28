@@ -19,6 +19,11 @@ from app.backtest.strategy import (
     StrategyBacktestService,
 )
 
+_STYLE_STATES = {
+    "牛市进攻": ("strong", "lean_strong"),
+    "熊市防守": ("weak", "lean_weak"),
+}
+
 
 def _finite(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
@@ -56,12 +61,15 @@ def _parse_date(raw: Any) -> date | None:
 def compute_period_returns(
     equity_curve: list[dict] | None,
     initial_capital: float,
+    *,
+    independent: bool = False,
 ) -> dict[str, Any]:
     """Compute day / week / month returns from a sorted equity curve.
 
     All ratios are decimal ratios (e.g. 0.035 == 3.5%).
     """
-    init_cap = _finite(initial_capital)
+    # Independent candidates compound exit-day averages from 1, without a cash account.
+    init_cap = 1.0 if independent else _finite(initial_capital)
     if not equity_curve or init_cap is None or init_cap <= 0:
         return {"as_of": None, "day": None, "week": None, "month": None}
 
@@ -107,11 +115,11 @@ def compute_period_returns(
         ret = (pnl / base_val) if base_val > 0 else None
         return {
             "return": _finite(ret),
-            "pnl": _finite(pnl),
+            "pnl": None if independent else _finite(pnl),
             "start_date": start_dt.isoformat(),
             "end_date": as_of.isoformat(),
-            "base_equity": _finite(base_val),
-            "end_equity": _finite(end_val),
+            "base_equity": None if independent else _finite(base_val),
+            "end_equity": None if independent else _finite(end_val),
             "partial": partial,
         }
 
@@ -243,8 +251,11 @@ class HistoryBatchConfig:
     asset_type: str = "stock"
     regime_filter: dict | None = None
     price_basis: Literal["qfq", "hfq"] = "qfq"
+    match_regime_label: bool = False
 
     def __post_init__(self) -> None:
+        if self.match_regime_label and self.regime_filter:
+            raise ValueError("按策略风格过滤开仓与手动市场环境过滤不能同时启用")
         if self.entry_fill is None:
             self.entry_fill = self.matching
         if self.exit_fill is None:
@@ -445,6 +456,7 @@ def run_history_batch(
         targets.append((sid, strat, meta))
 
     total = len(targets)
+    store = getattr(getattr(getattr(service, "engine", None), "repo", None), "store", None)
     items: list[dict[str, Any]] = []
     if progress_cb is not None:
         progress_cb({
@@ -602,6 +614,8 @@ def run_history_batch(
 
             ov = overrides_by_sid.get(sid)
             ov_params = ov.get("params") if isinstance(ov, dict) and isinstance(ov.get("params"), dict) else None
+            # Use the same T-1 entry mask as an individual run, leaving exits unchanged.
+            states = _STYLE_STATES.get(str(meta.get("regime_label"))) if config.match_regime_label else None
             scfg = StrategyBacktestConfig(
                 strategy_id=sid,
                 symbols=config.symbols if config.symbols else None,
@@ -623,7 +637,7 @@ def run_history_batch(
                 mode=config.mode,
                 holding_days=config.holding_days,
                 asset_type=config.asset_type,
-                regime_filter=config.regime_filter,
+                regime_filter={"states": list(states)} if states else config.regime_filter,
                 price_basis=config.price_basis,
                 allow_last_bar_open_entry=single_day_mode,
             )
@@ -664,7 +678,12 @@ def run_history_batch(
                         "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
                         "error": "cancelled",
                     })
-                if single_day_mode and res.error == "在指定区间内未产生买入信号":
+                error = res.error
+                if not error and not res.trades:
+                    missing = (res.stats.get("execution") or {}).get("buy_open_quote_unknown", 0)
+                    if missing:
+                        error = f"未成交，{missing} 次买入缺少当日开盘原价或涨停价，无法评价收益"
+                if single_day_mode and error == "在指定区间内未产生买入信号":
                     item = {
                         "strategy_id": sid,
                         "strategy_name": name,
@@ -695,7 +714,7 @@ def run_history_batch(
                         "trades": [],
                         "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
                     }
-                elif res.error:
+                elif error:
                     item = {
                         "strategy_id": sid,
                         "strategy_name": name,
@@ -704,7 +723,7 @@ def run_history_batch(
                         "group": meta.get("group") or meta.get("category") or None,
                         "regime_label": meta.get("regime_label") or None,
                         "status": "error",
-                        "error": str(res.error),
+                        "error": str(error),
                         "as_of": None,
                         "period_returns": {"as_of": None, "day": None, "week": None, "month": None},
                         "stats": {},
@@ -716,14 +735,19 @@ def run_history_batch(
                     }
                 else:
                     stats = res.stats or {}
-                    period_returns = compute_period_returns(res.equity_curve, config.initial_capital)
+                    independent = config.mode == "full"
+                    period_returns = compute_period_returns(
+                        res.equity_curve, config.initial_capital, independent=independent,
+                    )
                     stocks = build_stock_summaries(res.per_symbol_stats, res.trades)
                     total_return = _finite(stats.get("total_return"))
                     benchmark_return = _finite(stats.get("benchmark_return"))
                     if benchmark_return is None:
                         benchmark_return = _extract_benchmark_return(res.benchmark_curve)
                     excess_return = _finite(stats.get("excess_return"))
-                    if excess_return is None and total_return is not None and benchmark_return is not None:
+                    if independent:
+                        benchmark_return = excess_return = None
+                    elif excess_return is None and total_return is not None and benchmark_return is not None:
                         excess_return = _finite(total_return - benchmark_return)
                     trading_days_raw = stats.get("trading_days")
                     if not isinstance(trading_days_raw, (int, float)):
@@ -741,12 +765,12 @@ def run_history_batch(
                         "period_returns": period_returns,
                         "stats": {
                             "total_return": total_return,
-                            "annual_return": _finite(stats.get("annual_return")),
+                            "annual_return": None if independent else _finite(stats.get("annual_return")),
                             "max_drawdown": _finite(stats.get("max_drawdown")),
                             "sharpe": _finite(stats.get("sharpe")),
                             "win_rate": _finite(stats.get("win_rate")),
-                            "profit_loss_ratio": _finite(stats.get("profit_loss_ratio")),
-                            "total_trades": int(stats.get("total_trades") or len(res.trades)),
+                            "profit_loss_ratio": _finite(stats.get("profit_loss_ratio", stats.get("profit_factor"))),
+                            "total_trades": int(stats.get("total_trades", stats.get("n_trades", len(res.trades)))),
                             "final_equity": _finite(stats.get("final_equity")),
                             "benchmark_return": benchmark_return,
                             "excess_return": excess_return,
@@ -779,7 +803,21 @@ def run_history_batch(
                     "elapsed_ms": round((time.perf_counter() - item_t0) * 1000, 1),
                 }
 
+            if states:
+                item["matched_regime_states"] = list(states)
             item = _sanitize_json(item)
+            # Count actual simulations, never cache reads or SSE reconnects.
+            if item["status"] == "ok" and getattr(store, "data_dir", None) is not None:
+                from app.backtest.research_ledger import record_experiment
+
+                metrics = item["stats"]
+                record_experiment(
+                    store.data_dir, strategy_id=sid, source="history_batch", config=asdict(scfg),
+                    sharpe=metrics["sharpe"], total_return=metrics["total_return"],
+                    max_drawdown=metrics["max_drawdown"], n_trades=metrics["total_trades"],
+                    n_obs=metrics["trading_days"], entry_fill=scfg.entry_fill, exit_fill=scfg.exit_fill,
+                    start=str(scfg.start), end=str(scfg.end),
+                )
             items.append(item)
             if progress_cb is not None:
                 progress_cb({

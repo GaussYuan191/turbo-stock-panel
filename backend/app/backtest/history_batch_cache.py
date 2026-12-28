@@ -52,7 +52,20 @@ def _is_valid_cache_key(cache_key: str) -> bool:
 
 # Bump for changes to signal, execution, or evidence semantics. Old files remain
 # in history, but a fresh run must not hit a result computed by the old rules.
-_HISTORY_BATCH_PROTOCOL = "research-v2"
+_HISTORY_BATCH_PROTOCOL = "research-v3"
+
+
+def history_data_signature(data_dir: Path, asset_type: str) -> str:
+    """Strategy defaults can also enable the market filter without a request flag."""
+    from app.services.regime_builder import regime_path
+    from app.services.strategy_fingerprint import daily_data_signature
+
+    try:
+        st = regime_path(data_dir).stat()
+        regime = f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        regime = "missing"
+    return f"{daily_data_signature(data_dir, asset_type)}:regime:{regime}"
 
 
 def history_batch_config_hash(config: Any) -> str:
@@ -81,6 +94,7 @@ def history_batch_config_hash(config: Any) -> str:
         "holding_days": int(getattr(config, "holding_days", 5)),
         "asset_type": str(getattr(config, "asset_type", "stock")),
         "regime_filter": getattr(config, "regime_filter", None),
+        "match_regime_label": bool(getattr(config, "match_regime_label", False)),
         "price_basis": str(getattr(config, "price_basis", "qfq")),
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)

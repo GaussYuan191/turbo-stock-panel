@@ -29,6 +29,18 @@ def _sample_result(start: str, end: str) -> dict:
     }
 
 
+def test_history_cache_separates_style_and_tracks_regime_data(tmp_path):
+    cfg = HistoryBatchConfig(start=date(2026, 1, 1), end=date(2026, 12, 1))
+    original = hbc.history_batch_config_hash(cfg)
+    cfg.match_regime_label = True
+    assert hbc.history_batch_config_hash(cfg) != original
+    missing = hbc.history_data_signature(tmp_path, "stock")
+    folder = tmp_path / "regime_history"
+    folder.mkdir()
+    (folder / "part.parquet").write_bytes(b"new")
+    assert hbc.history_data_signature(tmp_path, "stock") != missing
+
+
 def test_history_batch_cache_round_trip_and_invalidation(tmp_path):
     cfg = HistoryBatchConfig(start=date(2026, 12, 16), end=date(2026, 12, 23))
     cfg_hash = hbc.history_batch_config_hash(cfg)

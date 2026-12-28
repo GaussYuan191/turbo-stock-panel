@@ -5,6 +5,7 @@ from _tech_helpers import (
     SWING_SCORING,
     SWING_SCORING_DIRECTIONS,
     TECH_BASIC_FILTER_ANY,
+    close_in_upper_third,
     market_breadth_above_ma,
 )
 
@@ -20,6 +21,7 @@ META = {
     "timeframes": ["1d"],
     "basic_filter": TECH_BASIC_FILTER_ANY,
     "params": [
+        {"id": "confirm_close", "label": "研究 · 收盘位于当日振幅上三分之一", "type": "bool", "default": False},
         {
             "id": "require_boll_breakout",
             "label": "要求突破布林上轨",
@@ -69,7 +71,7 @@ MAX_HOLD_DAYS = 20
 
 class BollBreakoutMatrixStrategy:
     def required_fields(self) -> frozenset[str]:
-        return frozenset({"close", "volume"})
+        return frozenset({"close", "volume", "high", "low"})
 
     def required_warmup_bars(self, params: dict) -> int:
         del params
@@ -86,6 +88,8 @@ class BollBreakoutMatrixStrategy:
                 params.get("vol_ratio_min", 1.5)
             )
         entry &= matrix_feature(market, "change_pct") <= float(params.get("max_change_pct", 5.5)) / 100.0
+        if params.get("confirm_close", False):
+            entry &= close_in_upper_third(market)
         if params.get("use_market_regime", True):
             entry &= market_breadth_above_ma(market, 20) >= float(params.get("market_breadth_min", 0.45))
         exit_ = market.close < ma20 * 0.98

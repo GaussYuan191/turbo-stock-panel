@@ -118,6 +118,138 @@ def _fake_engine(strategies):
     )
 
 
+def test_match_regime_label_is_opt_in_and_preserves_other_strategies(tmp_path):
+    import json
+
+    strategies = [_fake_strategy(n, n) for n in ("牛市进攻", "熊市防守", "稳健策略", "other")]
+    for strat in strategies[:-1]:
+        strat.meta["regime_label"] = strat.id
+    seen = []
+
+    def run(cfg, **kwargs):
+        seen.append(cfg.regime_filter)
+        return StrategyBacktestResult(
+            run_id="run", config={}, stats={"total_return": 0.08, "n_trades": 1, "profit_factor": 1.2},
+            equity_curve=[{"date": "2026-02-02", "value": 1_080_000}],
+        )
+
+    store = SimpleNamespace(data_dir=tmp_path)
+    service = SimpleNamespace(run=run, engine=SimpleNamespace(repo=SimpleNamespace(store=store)))
+    cfg = HistoryBatchConfig(start=date(2026, 1, 1), end=date(2026, 2, 2))
+    run_history_batch(cfg, service, _fake_engine(strategies))
+    assert seen == [None] * 4
+    seen.clear()
+    cfg.match_regime_label = True
+    result = run_history_batch(cfg, service, _fake_engine(strategies))
+    assert result["config"]["match_regime_label"] is True
+    assert seen == [{"states": ["strong", "lean_strong"]}, {"states": ["weak", "lean_weak"]}, None, None]
+    assert result["items"][0]["matched_regime_states"] == seen[0]["states"]
+    assert result["items"][1]["matched_regime_states"] == seen[1]["states"]
+    assert not result["items"][2].get("matched_regime_states")
+    assert result["items"][0]["stats"]["profit_loss_ratio"] == 1.2
+    assert result["items"][0]["stats"]["total_trades"] == 1
+    ledger = tmp_path / "user_data" / "research_ledger.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf8").splitlines()]
+    assert len(rows) == 8
+    assert rows[0]["config_sig"] != rows[4]["config_sig"]
+    assert rows[2]["config_sig"] == rows[6]["config_sig"]
+
+
+def test_formal_and_batch_share_experiment_signature_but_separate_slippage(tmp_path, monkeypatch):
+    import json
+    from dataclasses import replace
+
+    from app.api import backtest
+
+    monkeypatch.setattr(backtest.settings, "data_dir", tmp_path)
+    configs = []
+
+    def run(cfg, **kwargs):
+        configs.append(cfg)
+        return StrategyBacktestResult(
+            run_id="trial", config={}, stats={"total_return": 0.04, "n_trades": 1},
+            equity_curve=[{"date": "2026-02-02", "value": 1_040_000}],
+        )
+
+    store = SimpleNamespace(data_dir=tmp_path)
+    service = SimpleNamespace(run=run, engine=SimpleNamespace(repo=SimpleNamespace(store=store)))
+    cfg = HistoryBatchConfig(start=date(2026, 1, 1), end=date(2026, 2, 2), slippage_bps=5.0)
+    run_history_batch(cfg, service, _fake_engine([_fake_strategy("demo", "sample")]))
+    backtest._record_backtest_ledger(configs[0], {"stats": {"total_return": 0.04}})
+    backtest._record_backtest_ledger(replace(configs[0], slippage_bps=15.0), {"stats": {"total_return": 0.01}})
+    ledger = tmp_path / "user_data" / "research_ledger.jsonl"
+    batch, formal, stress = [json.loads(line) for line in ledger.read_text(encoding="utf8").splitlines()]
+    assert batch["config_sig"] == formal["config_sig"]
+    assert formal["config_sig"] != stress["config_sig"]
+
+
+def test_history_style_rejects_manual_filter_and_preserves_worker_config(tmp_path):
+    from app.backtest.worker import _decode_history_batch_config, make_worker_task
+
+    opts = dict(start=date(2026, 1, 1), end=date(2026, 2, 2), match_regime_label=True)
+    assert HistoryBatchRequest(**opts).match_regime_label
+    with pytest.raises(ValueError, match="手动"):
+        HistoryBatchConfig(**opts, regime_filter={"states": ["range"]})
+    cfg = HistoryBatchConfig(**opts)
+    task = make_worker_task("history_batch", tmp_path, cfg)
+    assert _decode_history_batch_config(task["config"]) == cfg
+
+
+def test_manual_and_style_filter_conflict_is_http_error(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api import backtest
+
+    monkeypatch.setattr(backtest.settings, "data_dir", tmp_path)
+    app = FastAPI()
+    app.include_router(backtest.router)
+    client = TestClient(app)
+    responses = [
+        client.post("/api/backtest/history-batch/run", json={
+            "match_regime_label": True, "regime_filter": {"states": ["range"]},
+        }),
+        client.get("/api/backtest/history-batch/stream", params={
+            "match_regime_label": "true", "regime_filter": '{"min_score": 40}',
+        }),
+    ]
+    for response in responses:
+        assert response.status_code == 400
+        assert "手动" in response.json()["detail"]
+
+
+def test_independent_sample_returns_are_not_account_profit():
+    def run(*args, **kwargs):
+        return StrategyBacktestResult(
+            run_id="sample", config={}, stats={"n_trades": 1, "total_return": 0.02},
+            equity_curve=[{"date": "2026-02-02", "value": 1.02}],
+            benchmark_curve=[{"value": 1.0}, {"value": 1.5}],
+        )
+
+    cfg = HistoryBatchConfig(start=date(2026, 2, 1), end=date(2026, 2, 2), mode="full")
+    engine = _fake_engine([_fake_strategy("demo", "sample")])
+    item = run_history_batch(cfg, SimpleNamespace(run=run), engine)["items"][0]
+    assert item["stats"]["excess_return"] is None
+    for key in ("day", "week", "month"):
+        assert item["period_returns"][key]["return"] == pytest.approx(0.02)
+        assert item["period_returns"][key]["pnl"] is None
+
+
+def test_missing_open_quotes_cannot_be_ranked_as_zero_return():
+    def run(*args, **kwargs):
+        return StrategyBacktestResult(
+            run_id="blocked", config={}, stats={
+                "n_trades": 0, "total_return": 0, "execution": {"buy_open_quote_unknown": 3054},
+            },
+        )
+
+    cfg = HistoryBatchConfig(start=date(2026, 2, 1), end=date(2026, 2, 2), entry_fill="open_t+1")
+    engine = _fake_engine([_fake_strategy("demo", "sample")])
+    item = run_history_batch(cfg, SimpleNamespace(run=run), engine)["items"][0]
+    assert item["status"] == "error" and "3054" in item["error"] and "开盘" in item["error"]
+    assert item["stats"].get("annual_return") is None
+
+
 def test_run_history_batch_isolates_errors_and_skips_minute():
     strategies = [
         _fake_strategy("ok_strat", "稳健策略"),

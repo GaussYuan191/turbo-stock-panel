@@ -34,6 +34,7 @@ export interface HistoryBacktestParams {
   asset_type: 'stock' | 'etf'
   price_basis: 'qfq' | 'hfq'
   regime_filter?: { states?: string[]; min_score?: number } | null
+  match_regime_label?: boolean
   force?: boolean
 }
 
@@ -107,6 +108,7 @@ export function startHistoryBacktest(params: HistoryBacktestParams): void {
     asset_type: params.asset_type,
     price_basis: params.price_basis,
     regime_filter: params.regime_filter ? JSON.stringify(params.regime_filter) : undefined,
+    match_regime_label: params.match_regime_label || undefined,
     force: params.force ? '1' : undefined,
     request_id: requestId,
   })
@@ -122,7 +124,7 @@ export function startHistoryBacktest(params: HistoryBacktestParams): void {
       percent: null,
     },
     items: [],
-    result: current?.result ?? null,
+    result: null,
     error: null,
     reconnecting: false,
     params,
