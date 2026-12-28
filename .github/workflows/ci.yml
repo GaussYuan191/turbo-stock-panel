@@ -130,4 +130,4 @@ jobs:
           tests/test_desktop_startup.py tests/test_spa_static_routes.py
           tests/test_data_dir_upgrade.py tests/test_macos_data_dir.py
           tests/test_windows_installer_contract.py tests/test_docker_data_dir.py
-          tests/test_enriched_generation.py -q
+          tests/test_enriched_generation.py tests/test_write_lock_scope.py -q

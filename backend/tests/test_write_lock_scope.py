@@ -88,3 +88,51 @@ def test_heavy_merge_runs_outside_write_lock(tmp_path: Path, monkeypatch) -> Non
     t.join(timeout=5)
     out = tmp_path / "kline_daily" / "date=2026-09-07" / "part.parquet"
     assert pl.read_parquet(out)["symbol"].to_list() == ["000001.SZ", "000002.SZ"]
+
+
+def test_upsert_reads_one_parquet_generation_when_path_is_replaced(tmp_path, monkeypatch):
+    """The footer and data pages must belong to one file, even across replacement."""
+    repo = KlineRepository(DataStore(tmp_path))
+    repo.merge_live_daily_asset("stock", _frame(["000001.SZ"]))
+    out = tmp_path / "kline_daily/date=2026-09-07/part.parquet"
+    other_writer = _frame(["000001.SZ", "000009.SZ"])
+    real_read = pl.read_parquet
+    replaced = False
+
+    def read_bytes(source):
+        if isinstance(source, (str, Path)):
+            return Path(source).read_bytes()
+        if isinstance(source, bytes):
+            return source
+        pos = source.tell()
+        data = source.read()
+        source.seek(pos)
+        return data
+
+    def replace_between_page_reads(source, *args, **kwargs):
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            before = read_bytes(source)
+            repo._atomic_write_parquet(other_writer, out)
+            assert read_bytes(source) == before, "reader switched generation mid-read"
+        return real_read(source, *args, **kwargs)
+
+    monkeypatch.setattr(pl, "read_parquet", replace_between_page_reads)
+    repo.merge_live_daily_asset("stock", _frame(["000003.SZ"]))
+    assert replaced
+    # A stale snapshot cannot be published over the other writer: retry and merge.
+    assert real_read(out)["symbol"].to_list() == ["000001.SZ", "000003.SZ", "000009.SZ"]
+
+
+def test_upsert_does_not_overwrite_a_corrupt_partition(tmp_path):
+    import pytest
+
+    repo = KlineRepository(DataStore(tmp_path))
+    out = tmp_path / "kline_daily/date=2026-09-07/part.parquet"
+    out.parent.mkdir(parents=True)
+    corrupt = b"not a parquet file"
+    out.write_bytes(corrupt)
+    with pytest.raises(pl.exceptions.PolarsError):
+        repo.merge_live_daily_asset("stock", _frame(["000002.SZ"]))
+    assert out.read_bytes() == corrupt
