@@ -11,7 +11,9 @@ import pytest
 from app.market_time import CN_TZ
 from app.services import data_integrity
 
-TODAY = datetime.now(CN_TZ).date()
+# Use a known trading week: the pipeline and its fixtures must agree even
+# when a full CI suite spans midnight in Beijing.
+TODAY = date(2026, 10, 30)
 
 
 def _ts_ms(day: date, t: time) -> int:
@@ -99,6 +101,7 @@ def _offline_env(tmp_path, monkeypatch):
     from app.services import instrument_sync, kline_sync
     from app.tickflow.repository import DataStore, KlineRepository
 
+    monkeypatch.setattr(daily_pipeline, "cn_today", lambda: TODAY)
     monkeypatch.setattr(app_settings, "data_dir", tmp_path)
     monkeypatch.setattr(instrument_sync, "sync_instruments", lambda data_dir: 0)
     calls: list[dict] = []

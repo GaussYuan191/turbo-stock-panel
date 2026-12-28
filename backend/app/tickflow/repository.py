@@ -2890,12 +2890,19 @@ class KlineRepository:
         def shard_paths() -> list[Path]:
             return sorted(out.parent.glob("part-stream-*.parquet")) if fold_stream_shards else []
 
+        def read_snapshot(path: Path) -> pl.DataFrame:
+            # A path-based Parquet scan can reopen the filename for footer and page
+            # reads and observe different generations across an atomic replacement.
+            # Copy one compressed partition from one handle, then close it before
+            # decoding so Windows writers need not wait for the Polars scan.
+            return pl.read_parquet(path.read_bytes(), glob=False)
+
         def load_base(shards: list[Path], canonical_exists: bool):
             # Legacy shards can lack quote_ts; the canonical snapshot takes priority.
-            old = pl.read_parquet(out, glob=False) if canonical_exists else pl.DataFrame()
+            old = read_snapshot(out) if canonical_exists else pl.DataFrame()
             if not shards:
                 return old, old
-            parts = [pl.read_parquet(p, glob=False) for p in shards]
+            parts = [read_snapshot(p) for p in shards]
             return old, pl.concat([*parts, old], how="diagonal_relaxed")
 
         def publish(merged, old, shards):
