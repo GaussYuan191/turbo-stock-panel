@@ -286,6 +286,12 @@ def test_full_app_registers_managed_packages_before_quote_service_starts(tmp_pat
     script = """
 from fastapi.testclient import TestClient
 from app.main import app, QuoteService
+from app.services import data_publish
+bootstrap_calls = []
+def offline_probe(_repo, asset, **_kwargs):
+    bootstrap_calls.append(asset)
+    return 0
+data_publish.ensure_instruments_synced = offline_probe
 original = QuoteService.boot_check
 def check_ready(self):
     assert app.state.extension_registry.frozen
@@ -296,8 +302,11 @@ QuoteService.boot_check = check_ready
 with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345)) as client:
     assert "frontend shell" in client.get("/").text
     assert client.get("/api/extensions/demo.research/status").json() == {"version": "1.0.0"}
+assert not bootstrap_calls, f"offline mode unexpectedly started auto downloads: {bootstrap_calls}"
 """
     env = {**os.environ, "DATA_DIR": str(tmp_path), "STATIC_DIR": str(static_dir), "TICKFLOW_API_KEY": "", "AI_API_KEY": "",
-           "AUTH_PASSWORD": "", "WATCHDOG_ENABLED": "false", "BACKTEST_MATRIX_CACHE_PREWARM": "false"}
+           "AUTH_PASSWORD": "", "WATCHDOG_ENABLED": "false", "BACKTEST_MATRIX_CACHE_PREWARM": "false",
+           "TSP_AUTO_BOOTSTRAP": "0"}
+    env.pop("PYTEST_CURRENT_TEST", None)  # Verify the real offline opt-out, not pytest auto-detection.
     result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr[-3000:]
