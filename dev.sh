@@ -3,12 +3,37 @@
 #
 # 用法:
 #   ./dev.sh                          # 默认 backend:3018  frontend:3011
+#   ./dev.sh --force                  # 仅重启本项目已有实例
+#   ./dev.sh --no-reload              # 关闭 uvicorn --reload
 #   BACKEND_PORT=8000 ./dev.sh        # 改后端端口
 #   FRONTEND_PORT=5173 ./dev.sh       # 改前端端口
 #
 # Ctrl-C 同时关闭两端。
 
 set -euo pipefail
+
+FORCE="${FORCE:-0}"
+NO_RELOAD="${NO_RELOAD:-0}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -f|--force)
+      FORCE=1
+      ;;
+    --no-reload)
+      NO_RELOAD=1
+      ;;
+    -h|--help)
+      echo "用法: ./dev.sh [-f|--force] [--no-reload]"
+      echo "环境变量: BACKEND_PORT, FRONTEND_PORT, HOST, PORT, BACKEND_EXTRAS, FORCE, NO_RELOAD"
+      exit 0
+      ;;
+    *)
+      echo "[dev] 未知参数: $1 (支持 --force, --no-reload, --help)" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$ROOT/backend"
@@ -90,98 +115,243 @@ require_cmd() {
 require_cmd uv   "curl -LsSf https://astral.sh/uv/install.sh | sh"
 require_cmd pnpm "npm i -g pnpm   或   corepack enable && corepack prepare pnpm@9 --activate"
 
-# ===== 2. 端口占用检查 —— 占用就直接 kill =====
-free_port() {
-  local name="$1" port="$2"
-  local pids
-  pids=$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
+# ===== 2. 端口归属预检 —— 绝不终止外部进程 =====
+list_port_pids() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | sort -u || true
+  fi
+}
+
+is_repo_owned_cmd() {
+  local role="$1" cmd="$2"
+  if [ "$role" = "backend" ]; then
+    [[ "$cmd" == *"uvicorn"* && "$cmd" == *"app.main:app"* && "$cmd" == *"$BACKEND_DIR"* ]]
+    return $?
+  fi
+  if [ "$role" = "frontend" ]; then
+    [[ "$cmd" == *"$FRONTEND_DIR"* && ( "$cmd" == *"vite"* || "$cmd" == *"pnpm"* ) ]]
+    return $?
+  fi
+  return 1
+}
+
+find_repo_owner_pid() {
+  local cur="$1" role="$2" owner="" hop=0 cmd ppid
+  while [ "$hop" -le 6 ] && [ -n "$cur" ] && [ "$cur" -gt 1 ] 2>/dev/null; do
+    cmd=$(ps -o command= -p "$cur" 2>/dev/null || true)
+    if [ -n "$cmd" ] && is_repo_owned_cmd "$role" "$cmd"; then
+      owner="$cur"
+    fi
+    ppid=$(ps -o ppid= -p "$cur" 2>/dev/null | tr -d ' ' || true)
+    if [ -z "$ppid" ] || [ "$ppid" = "$cur" ]; then
+      break
+    fi
+    cur="$ppid"
+    hop=$((hop + 1))
+  done
+  if [ -n "$owner" ]; then
+    echo "$owner"
+  fi
+}
+
+find_free_port() {
+  local start="$1" exclude="$2" candidate=$((start + 1)) limit=$((start + 100))
+  if [ "$limit" -gt 65535 ]; then
+    limit=65535
+  fi
+  while [ "$candidate" -le "$limit" ]; do
+    if [ "$candidate" != "$exclude" ] && [ -z "$(list_port_pids "$candidate")" ]; then
+      echo "$candidate"
+      return 0
+    fi
+    candidate=$((candidate + 1))
+  done
+  echo ""
+}
+
+wait_port_released() {
+  local name="$1" port="$2" i=0 left=""
+  while [ "$i" -lt 10 ]; do
+    left=$(list_port_pids "$port")
+    if [ -z "$left" ]; then
+      ok "端口 $port($name) 已释放"
+      return 0
+    fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+  err "端口 $port($name) 仍被占用: $(echo "$left" | xargs)"
+  return 1
+}
+
+hash_file() {
+  local file="$1"
+  if [ ! -f "$file" ]; then
+    echo "missing"
+    return 0
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print $1}'
+  else
+    cksum "$file" | awk '{print $1 ":" $2}'
+  fi
+}
+
+kill_pid_list() {
+  local pids="$1" left=""
   if [ -z "$pids" ]; then
     return 0
   fi
-  warn "端口 $port($name)被占用,kill 现有进程 PID: $(echo "$pids" | xargs)"
-  # 先 TERM
   echo "$pids" | xargs kill 2>/dev/null || true
   sleep 1
-  # 还活着就 KILL
-  pids=$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
-  if [ -n "$pids" ]; then
-    warn "TERM 没杀掉,改用 KILL -9"
-    echo "$pids" | xargs kill -9 2>/dev/null || true
-    sleep 1
+  left=$(echo "$pids" | xargs -n1 sh -c 'kill -0 "$0" 2>/dev/null && echo "$0"' || true)
+  if [ -n "$left" ]; then
+    echo "$left" | xargs kill -9 2>/dev/null || true
+    sleep 0.5
   fi
-  # 再确认一次
-  pids=$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
-  if [ -n "$pids" ]; then
-    err "端口 $port 仍被占用 — kill 失败。请手动处理:lsof -i :$port"
-    exit 1
-  fi
-  ok "端口 $port 已释放"
 }
-# 按本仓库 venv 的绝对路径识别整组后端进程。
-# uvicorn --reload 的监听 socket 由 reloader 父进程创建并传给 server 子进程:
-# 只 kill 监听者会让父进程立刻重生一个新子进程, 旧实例根本没退出 —— 每次重启
-# 就多叠一套常驻 1GB+ 的后端。这里把父、子一起结束。
-# 只处理同一端口的实例: 换端口再起一个 (如临时开 8000 调试) 不该被顺手杀掉。
-kill_repo_backends() {
+
+inspect_port_conflicts() {
+  local role="$1" port="$2" pids pid owner cmd
+  pids=$(list_port_pids "$port")
+  if [ -z "$pids" ]; then
+    return 0
+  fi
+  for pid in $pids; do
+    owner=$(find_repo_owner_pid "$pid" "$role")
+    if [ -n "$owner" ]; then
+      if [ "$role" = "backend" ]; then
+        REPO_BACKEND_OWNERS="$REPO_BACKEND_OWNERS $owner"
+      else
+        REPO_FRONTEND_OWNERS="$REPO_FRONTEND_OWNERS $owner"
+      fi
+    else
+      cmd=$(ps -o comm= -p "$pid" 2>/dev/null || echo "unknown")
+      err "端口 $port($role) 正被外部进程 $cmd (PID: $pid) 占用, 拒绝终止"
+      HAS_EXTERNAL_CONFLICT=1
+      if [ "$role" = "backend" ]; then
+        BACKEND_EXT_CONFLICT=1
+      else
+        FRONTEND_EXT_CONFLICT=1
+      fi
+    fi
+  done
+}
+
+# 按本仓库 venv 的绝对路径识别同端口后端进程组。
+find_repo_backend_pids() {
   local pattern="$BACKEND_DIR/.venv/bin/python -m uvicorn app.main:app"
-  local pids others=""
+  local pids="" others="" pid cmd
   pids=$(pgrep -f "$pattern" 2>/dev/null || true)
   if [ -z "$pids" ]; then
     return 0
   fi
-  local to_kill=""
-  local pid cmd
   for pid in $pids; do
     cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
     if [[ "$cmd" == *"--port $BACKEND_PORT"* ]]; then
-      to_kill="$to_kill $pid"
+      REPO_BACKEND_OWNERS="$REPO_BACKEND_OWNERS $pid"
     else
       others="$others $pid"
     fi
   done
   if [ -n "$others" ]; then
     warn "检测到其他端口上的本项目后端实例 (PID:$others), 未处理。"
-    warn "如需一并结束: kill$others"
   fi
-  if [ -z "$to_kill" ]; then
-    return 0
-  fi
-  warn "结束本项目同端口后端实例 PID:$(echo "$to_kill" | xargs)"
-  echo "$to_kill" | xargs kill 2>/dev/null || true
-  sleep 1
-  local left
-  left=$(echo "$to_kill" | xargs -n1 sh -c 'kill -0 "$0" 2>/dev/null && echo "$0"' || true)
-  if [ -n "$left" ]; then
-    echo "$left" | xargs kill -9 2>/dev/null || true
-    sleep 1
-  fi
-  return 0
 }
 
-# 先按仓库路径结束整组后端, 再查端口:
-# 反过来的话 free_port 会先杀掉监听者 (reload 的子进程), 父进程随即重生一个,
-# 端口检查看到的又是新进程。
-kill_repo_backends
-free_port backend  "$BACKEND_PORT"
-free_port frontend "$FRONTEND_PORT"
+HAS_EXTERNAL_CONFLICT=0
+BACKEND_EXT_CONFLICT=0
+FRONTEND_EXT_CONFLICT=0
+REPO_BACKEND_OWNERS=""
+REPO_FRONTEND_OWNERS=""
 
-# ===== 3. 依赖安装 =====
-if [ ! -d "$BACKEND_DIR/.venv" ] || [ "${#BACKEND_EXTRA_ARGS[@]}" -gt 0 ]; then
-  if [ "${#BACKEND_EXTRA_ARGS[@]}" -gt 0 ]; then
-    info "同步后端 Python 依赖，extras: $BACKEND_EXTRAS"
+inspect_port_conflicts backend  "$BACKEND_PORT"
+inspect_port_conflicts frontend "$FRONTEND_PORT"
+
+if [ "$HAS_EXTERNAL_CONFLICT" -eq 1 ]; then
+  SUG_BACKEND="$BACKEND_PORT"
+  SUG_FRONTEND="$FRONTEND_PORT"
+  if [ "$BACKEND_EXT_CONFLICT" -eq 1 ]; then
+    SUG_BACKEND=$(find_free_port "$BACKEND_PORT" "$FRONTEND_PORT")
+  fi
+  if [ "$FRONTEND_EXT_CONFLICT" -eq 1 ]; then
+    SUG_FRONTEND=$(find_free_port "$FRONTEND_PORT" "$SUG_BACKEND")
+  fi
+  if [ -n "$SUG_BACKEND" ] && [ -n "$SUG_FRONTEND" ]; then
+    warn "请改用空闲端口启动: BACKEND_PORT=$SUG_BACKEND FRONTEND_PORT=$SUG_FRONTEND ./dev.sh"
   else
+    warn "请指定空闲端口启动: BACKEND_PORT=<port> FRONTEND_PORT=<port> ./dev.sh"
+  fi
+  exit 1
+fi
+
+find_repo_backend_pids
+ALL_REPO_OWNERS=$(echo "$REPO_BACKEND_OWNERS $REPO_FRONTEND_OWNERS" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | xargs || true)
+if [ -n "$ALL_REPO_OWNERS" ]; then
+  if [ "$FORCE" != "1" ]; then
+    warn "检测到本项目已有实例 (PID: $ALL_REPO_OWNERS), 本次启动取消"
+    SUG_BACKEND=$(find_free_port "$BACKEND_PORT" "$FRONTEND_PORT")
+    SUG_FRONTEND=$(find_free_port "$FRONTEND_PORT" "$BACKEND_PORT")
+    warn "如需重启本项目实例请加 --force; 或换端口: BACKEND_PORT=$SUG_BACKEND FRONTEND_PORT=$SUG_FRONTEND ./dev.sh"
+    exit 1
+  fi
+  warn "结束本项目同端口实例 PID: $ALL_REPO_OWNERS"
+  kill_pid_list "$ALL_REPO_OWNERS"
+  if [ -n "$REPO_BACKEND_OWNERS" ]; then
+    wait_port_released backend "$BACKEND_PORT"
+  fi
+  if [ -n "$REPO_FRONTEND_OWNERS" ]; then
+    wait_port_released frontend "$FRONTEND_PORT"
+  fi
+fi
+
+# ===== 3. 依赖安装 (按 lockfile 摘要判断) =====
+NORMALIZED_EXTRAS=""
+if [ "${#BACKEND_EXTRA_ARGS[@]}" -gt 0 ]; then
+  NORMALIZED_EXTRAS=$(printf '%s\n' "${BACKEND_EXTRAS}" | tr ' ' '\n' | awk 'NF' | sort -u | xargs || true)
+fi
+
+BACKEND_STAMP_FILE="$BACKEND_DIR/.venv/.tsp-deps-stamp"
+BACKEND_STAMP="uv.lock:$(hash_file "$BACKEND_DIR/uv.lock")|pyproject.toml:$(hash_file "$BACKEND_DIR/pyproject.toml")|extras:$NORMALIZED_EXTRAS"
+CURRENT_BACKEND_STAMP=""
+if [ -f "$BACKEND_STAMP_FILE" ]; then
+  CURRENT_BACKEND_STAMP=$(cat "$BACKEND_STAMP_FILE" 2>/dev/null || true)
+fi
+
+if [ ! -x "$BACKEND_DIR/.venv/bin/python" ] || [ "$CURRENT_BACKEND_STAMP" != "$BACKEND_STAMP" ]; then
+  if [ ! -x "$BACKEND_DIR/.venv/bin/python" ]; then
     info "后端首次启动 — 安装 Python 依赖(约 1-2 分钟)..."
+  elif [ -n "$NORMALIZED_EXTRAS" ]; then
+    info "同步后端 Python 依赖 (lockfile/extras 变化), extras: $NORMALIZED_EXTRAS"
+  else
+    info "同步后端 Python 依赖 (uv.lock/pyproject.toml 变化)..."
   fi
   # macOS 自带 bash 3.2 在 set -u 下展开空数组会报 unbound variable,
   # ${arr[@]+"${arr[@]}"} 守卫:数组为空时展开为零个参数,非空时逐个带引号展开。
   ( cd "$BACKEND_DIR" && uv sync --frozen ${BACKEND_EXTRA_ARGS[@]+"${BACKEND_EXTRA_ARGS[@]}"} )
-  ok "后端依赖装好了"
+  printf '%s' "$BACKEND_STAMP" > "$BACKEND_STAMP_FILE"
+  ok "后端依赖已同步"
 fi
 
-if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
-  info "前端首次启动 — 安装 Node 依赖..."
-  ( cd "$FRONTEND_DIR" && pnpm install )
-  ok "前端依赖装好了"
+FRONTEND_STAMP_FILE="$FRONTEND_DIR/node_modules/.tsp-deps-stamp"
+FRONTEND_STAMP="pnpm-lock.yaml:$(hash_file "$FRONTEND_DIR/pnpm-lock.yaml")|package.json:$(hash_file "$FRONTEND_DIR/package.json")"
+CURRENT_FRONTEND_STAMP=""
+if [ -f "$FRONTEND_STAMP_FILE" ]; then
+  CURRENT_FRONTEND_STAMP=$(cat "$FRONTEND_STAMP_FILE" 2>/dev/null || true)
+fi
+
+if [ ! -d "$FRONTEND_DIR/node_modules" ] || [ "$CURRENT_FRONTEND_STAMP" != "$FRONTEND_STAMP" ]; then
+  info "同步前端 Node 依赖 (lockfile/package.json 变化或缺少 node_modules)..."
+  if [ -f "$FRONTEND_DIR/pnpm-lock.yaml" ]; then
+    ( cd "$FRONTEND_DIR" && pnpm install --frozen-lockfile )
+  else
+    ( cd "$FRONTEND_DIR" && pnpm install )
+  fi
+  printf '%s' "$FRONTEND_STAMP" > "$FRONTEND_STAMP_FILE"
+  ok "前端依赖已同步"
 fi
 
 # ===== 4. 启动 + 日志前缀 =====
@@ -228,13 +398,18 @@ echo -e "${BLUE}│${NC}  Ctrl-C 同时关闭两端                          ${B
 echo -e "${BLUE}╰──────────────────────────────────────────────╯${NC}"
 echo
 
+UVICORN_RELOAD_ARGS=()
+if [ "$NO_RELOAD" != "1" ]; then
+  UVICORN_RELOAD_ARGS=(--reload)
+fi
+
 (
   cd "$BACKEND_DIR"
   # --no-sync: 跳过依赖解析, 直接用已安装的 .venv。
   # 比 --frozen 更彻底: 不校验 lockfile, 避免镜像源 403/网络抖动导致后端起不来。
   # python -m uvicorn: 强制用 venv 的解释器和 uvicorn 模块, 防止 PATH 里
   # 其他 Python(如 /usr/local/bin/uvicorn) 抢先, 导致用错误版本启动后端。
-  uv run --no-sync python -m uvicorn app.main:app ${UVICORN_ENV_ARGS[@]+"${UVICORN_ENV_ARGS[@]}"} --reload \
+  uv run --no-sync python -m uvicorn app.main:app ${UVICORN_ENV_ARGS[@]+"${UVICORN_ENV_ARGS[@]}"} ${UVICORN_RELOAD_ARGS[@]+"${UVICORN_RELOAD_ARGS[@]}"} \
     --host "$BACKEND_HOST" --port "$BACKEND_PORT" 2>&1 \
     | prefix_awk "$(printf "${BLUE}[backend ]${NC} ")"
 ) &

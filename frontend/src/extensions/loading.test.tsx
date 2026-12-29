@@ -107,3 +107,106 @@ it('个股详情标签标题为空或 ID 冲突时只拒绝对应扩展', async 
     ['duplicate', expect.stringContaining('ID 重复')],
   ])
 })
+
+it('源码扩展挂起超时时只隔离故障模块，健康扩展正常挂载', async () => {
+  const registry = await import('./registry')
+  await Promise.race([
+    registry.loadFrontendExtensions(
+      {
+        a_healthy: async () => ({
+          default: {
+            id: 'test.healthy',
+            apiVersion: 1,
+            routes: [{ id: 'healthy', path: '/healthy', component: () => null }],
+          },
+        }),
+        b_hung: () => new Promise<FrontendExtensionModule>(() => {}),
+      },
+      { timeoutMs: 20 },
+    ),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('启动被挂起的源码扩展阻塞')), 300)),
+  ])
+  registry.finalizeFrontendExtensions(new Set(['/']))
+  expect(registry.getFrontendExtensionRoutes().map(r => r.path)).toEqual(['/healthy'])
+  expect(registry.getFrontendExtensionLoadErrors()).toEqual([
+    expect.objectContaining({
+      source: 'b_hung',
+      error: expect.stringContaining('超时'),
+    }),
+  ])
+})
+
+it('超时后迟到 resolve 或 reject 的模块不能改写已冻结的注册表', async () => {
+  const registry = await import('./registry')
+  let resolveLate!: (m: FrontendExtensionModule) => void
+  let rejectLate!: (err: Error) => void
+  const lateOk = new Promise<FrontendExtensionModule>(resolve => { resolveLate = resolve })
+  const lateFail = new Promise<FrontendExtensionModule>((_, reject) => { rejectLate = reject })
+
+  await registry.loadFrontendExtensions(
+    {
+      a_ok: async () => ({
+        default: {
+          id: 'test.ok',
+          apiVersion: 1,
+          routes: [{ id: 'ok', path: '/ok', component: () => null }],
+        },
+      }),
+      b_late_ok: () => lateOk,
+      c_late_fail: () => lateFail,
+    },
+    { timeoutMs: 20 },
+  )
+  registry.finalizeFrontendExtensions(new Set(['/']))
+
+  resolveLate({
+    default: {
+      id: 'test.late',
+      apiVersion: 1,
+      routes: [{ id: 'late', path: '/late', component: () => null }],
+    },
+  })
+  rejectLate(new Error('late boom'))
+  await Promise.allSettled([lateOk, lateFail])
+  await Promise.resolve()
+
+  expect(registry.getFrontendExtensionRoutes().map(r => r.path)).toEqual(['/ok'])
+  expect(registry.getFrontendExtensionLoadErrors().map(e => [e.source, e.error])).toEqual([
+    ['b_late_ok', expect.stringContaining('超时')],
+    ['c_late_fail', expect.stringContaining('超时')],
+  ])
+})
+
+it('混合批次同时包含重复 ID、同步抛错、异步失败与超时时均按源顺序隔离', async () => {
+  const registry = await import('./registry')
+  await registry.loadFrontendExtensions(
+    {
+      a_winner: async () => ({
+        default: {
+          id: 'test.dup',
+          apiVersion: 1,
+          routes: [{ id: 'winner', path: '/winner', component: () => null }],
+        },
+      }),
+      b_sync_throw: () => { throw new Error('sync boom') },
+      c_async_reject: async () => { throw new Error('async boom') },
+      d_timeout: () => new Promise<FrontendExtensionModule>(() => {}),
+      e_loser: async () => ({
+        default: {
+          id: 'test.dup',
+          apiVersion: 1,
+          routes: [{ id: 'loser', path: '/loser', component: () => null }],
+        },
+      }),
+    },
+    { timeoutMs: 20 },
+  )
+  registry.finalizeFrontendExtensions(new Set(['/']))
+  expect(registry.getFrontendExtensionRoutes().map(r => r.path)).toEqual(['/winner'])
+  expect(registry.getFrontendExtensionLoadErrors().map(e => e.source)).toEqual([
+    'b_sync_throw',
+    'c_async_reject',
+    'd_timeout',
+    'e_loser',
+  ])
+})

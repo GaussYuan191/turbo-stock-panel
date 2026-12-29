@@ -22,7 +22,16 @@
     <!-- 字体已自托管 (@fontsource, 见 main.tsx), 不再引用第三方 CDN 样式表 -->
   </head>
   <body class="bg-base text-foreground">
-    <div id="root"></div>
+    <div id="root">
+      <div
+        data-tsp-boot-status
+        role="status"
+        aria-live="polite"
+        style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;font-size:13px;opacity:0.72;"
+      >
+        正在加载工作台…
+      </div>
+    </div>
     <script>
       // 预渲染缩放脚本: #root transform scale (方案详见 src/lib/pageZoom.ts —
       // 不用 CSS zoom, zoom≠1 会让 ECharts 鼠标命中偏移)。

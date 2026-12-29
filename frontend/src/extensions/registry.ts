@@ -107,13 +107,54 @@ function registerExtension(extension: FrontendExtension) {
   }
 }
 
+export const DEFAULT_EXTENSION_LOAD_TIMEOUT_MS = 5_000
+
+export interface LoadFrontendExtensionsOptions {
+  /** 单模块加载超时(ms), 默认 5000。非正数或 Infinity 表示禁用超时。 */
+  timeoutMs?: number
+}
+
+function loadModuleWithTimeout(
+  loader: () => Promise<FrontendExtensionModule>,
+  timeoutMs: number,
+): Promise<FrontendExtensionModule> {
+  const raw = Promise.resolve().then(loader)
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return raw
+  return new Promise<FrontendExtensionModule>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error(`扩展加载超时 (${timeoutMs}ms)`))
+    }, timeoutMs)
+    raw.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
 export async function loadFrontendExtensions(
   modules: Record<string, () => Promise<FrontendExtensionModule>>,
+  options: LoadFrontendExtensionsOptions = {},
 ) {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_EXTENSION_LOAD_TIMEOUT_MS
   const sources = Object.keys(modules).sort()
-  // Fetch concurrently, then register in source order so duplicate-ID winners
-  // and error ordering remain deterministic regardless of network timing.
-  const loaded = await Promise.allSettled(sources.map(source => Promise.resolve().then(modules[source])))
+  // Fetch concurrently with per-module timeout, then register in source order
+  // so duplicate-ID winners and error ordering remain deterministic.
+  const loaded = await Promise.allSettled(
+    sources.map(source => loadModuleWithTimeout(modules[source], timeoutMs)),
+  )
   for (const [index, source] of sources.entries()) {
     let extension: FrontendExtension | undefined
     try {

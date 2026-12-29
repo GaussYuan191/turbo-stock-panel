@@ -64,36 +64,180 @@ if ($BackendPort -le 0) {
 }
 if ($FrontendPort -le 0) { $FrontendPort = if ($env:FRONTEND_PORT) { [int]$env:FRONTEND_PORT } else { 3011 } }
 
-# 单实例守卫: 重复运行 dev.ps1 会各自拉起一套后端, 每个实例常驻 1GB+;
-# 靠端口检测杀不干净 (--reload 的父进程持有 socket 并会重生子进程), 因此改为
-# 启动前显式识别已有实例: 默认拒绝启动, -Force 时才整树结束。
-# 只匹配本仓库的 venv 解释器, 避免误伤其他项目里同名模块 app.main:app 的进程。
-function Stop-ExistingInstance {
-    $venvPython = Join-Path $BackendDir '.venv\Scripts\python.exe'
-    $existing = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-        Where-Object {
-            $_.ProcessId -ne $PID -and
-            $_.CommandLine -and
-            $_.CommandLine -like '*uvicorn*app.main:app*' -and
-            ($_.CommandLine -like "*$venvPython*" -or
-             ($_.CommandLine -like '*.venv\Scripts\python*' -and
-              $_.ExecutablePath -like "$BackendDir*"))
-        })
-    if ($existing.Count -eq 0) { return $true }
-    $ids = @($existing | ForEach-Object { $_.ProcessId })
-    if (-not $Force) {
-        Log-Warn "检测到已有后端实例 (PID: $($ids -join ', ')), 本次启动取消"
-        Log-Warn '如需重启, 重新运行并加 -Force, 或先执行:'
-        Log-Warn "  Stop-Process -Id $($ids -join ',') -Force"
-        return $false
+function Log-Info($m) { Write-Host "[dev] $m" -ForegroundColor DarkGray }
+function Log-Ok  ($m) { Write-Host "[dev] $m" -ForegroundColor Green }
+function Log-Warn($m) { Write-Host "[dev] $m" -ForegroundColor Yellow }
+function Log-Err ($m) { Write-Host "[dev] $m" -ForegroundColor Red }
+
+$BackendDirFull  = [System.IO.Path]::GetFullPath($BackendDir)
+$FrontendDirFull = [System.IO.Path]::GetFullPath($FrontendDir)
+
+function Get-ProcessTable {
+    $table = @{}
+    foreach ($proc in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+        $table[[int]$proc.ProcessId] = $proc
     }
-    Log-Warn "结束已有后端实例 (PID: $($ids -join ', '))"
-    foreach ($p in $ids) {
+    return $table
+}
+
+function Test-RepoOwnedProcess($proc, $role) {
+    if (-not $proc) { return $false }
+    $cmd = if ($proc.CommandLine) { [string]$proc.CommandLine } else { '' }
+    $exe = if ($proc.ExecutablePath) { [string]$proc.ExecutablePath } else { '' }
+    if ($role -eq 'backend') {
+        return ($cmd -like '*uvicorn*app.main:app*') -and
+               (($cmd -like "*$BackendDirFull*") -or ($exe -like "$BackendDirFull*"))
+    }
+    if ($role -eq 'frontend') {
+        return ($cmd -like "*$FrontendDirFull*") -and
+               (($cmd -like '*vite*') -or ($cmd -like '*pnpm*'))
+    }
+    return $false
+}
+
+function Find-RepoOwnerPid([int]$targetPid, [string]$role, $procTable) {
+    $cur = $targetPid
+    $owner = $null
+    $visited = New-Object 'System.Collections.Generic.HashSet[int]'
+    for ($hop = 0; $hop -le 6 -and $cur -gt 0; $hop++) {
+        if (-not $visited.Add($cur)) { break }
+        if (-not $procTable.ContainsKey($cur)) { break }
+        $proc = $procTable[$cur]
+        if (Test-RepoOwnedProcess $proc $role) {
+            $owner = $cur
+        }
+        $cur = [int]$proc.ParentProcessId
+    }
+    return $owner
+}
+
+function Find-FreePort([int]$StartPort, [int[]]$ExcludePorts = @()) {
+    $limit = [Math]::Min($StartPort + 100, 65535)
+    for ($candidate = $StartPort + 1; $candidate -le $limit; $candidate++) {
+        if ($ExcludePorts -contains $candidate) { continue }
+        $listening = Get-NetTCPConnection -State Listen -LocalPort $candidate -ErrorAction SilentlyContinue
+        if ($listening) { continue }
+        $listener = $null
+        try {
+            $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $candidate)
+            $listener.Start()
+            return $candidate
+        } catch {
+            continue
+        } finally {
+            if ($listener) { try { $listener.Stop() } catch {} }
+        }
+    }
+    return $null
+}
+
+function Inspect-Port([string]$name, [int]$port, $procTable) {
+    $conns = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+    if (-not $conns) {
+        return [PSCustomObject]@{
+            Name          = $name
+            Port          = $port
+            ZombieOnly    = $false
+            RepoOwnerPids = @()
+            ExternalProcs = @()
+        }
+    }
+    $pids = @($conns.OwningProcess | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
+    $alive = @($pids | Where-Object {
+        try { [System.Diagnostics.Process]::GetProcessById($_) | Out-Null; $true }
+        catch { $false }
+    })
+    if ($alive.Count -eq 0) {
+        return [PSCustomObject]@{
+            Name          = $name
+            Port          = $port
+            ZombieOnly    = $true
+            RepoOwnerPids = @()
+            ExternalProcs = @()
+        }
+    }
+    $repoOwners = New-Object 'System.Collections.Generic.HashSet[int]'
+    $external = @()
+    foreach ($p in $alive) {
+        $ownerPid = Find-RepoOwnerPid -targetPid ([int]$p) -role $name -procTable $procTable
+        if ($null -ne $ownerPid) {
+            [void]$repoOwners.Add([int]$ownerPid)
+        } else {
+            $proc = if ($procTable.ContainsKey([int]$p)) { $procTable[[int]$p] } else { $null }
+            $procName = if ($proc -and $proc.Name) { [string]$proc.Name } else { 'unknown' }
+            $cmdLine = if ($proc -and $proc.CommandLine) { [string]$proc.CommandLine } else { '' }
+            $external += [PSCustomObject]@{
+                Pid         = [int]$p
+                ProcessName = $procName
+                CommandLine = $cmdLine
+            }
+        }
+    }
+    return [PSCustomObject]@{
+        Name          = $name
+        Port          = $port
+        ZombieOnly    = $false
+        RepoOwnerPids = @($repoOwners | Sort-Object)
+        ExternalProcs = $external
+    }
+}
+
+function Find-ExistingBackendPids($procTable) {
+    $ids = @()
+    foreach ($proc in $procTable.Values) {
+        if ([int]$proc.ProcessId -eq $PID) { continue }
+        if (Test-RepoOwnedProcess $proc 'backend') {
+            $ids += [int]$proc.ProcessId
+        }
+    }
+    return @($ids | Sort-Object -Unique)
+}
+
+function Stop-RepoPids([int[]]$pids) {
+    foreach ($p in $pids) {
         $null = & cmd /c "taskkill /F /T /PID $p 2>nul"
         try { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } catch {}
     }
-    Start-Sleep -Milliseconds 500
-    return $true
+}
+
+function Wait-PortReleased([string]$name, [int]$port) {
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Milliseconds 500
+        $still = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
+        if (-not $still) {
+            Log-Ok "port $port ($name) freed"
+            return $true
+        }
+    }
+    $anyAlive = @($still | Where-Object {
+        try { [System.Diagnostics.Process]::GetProcessById($_.OwningProcess) | Out-Null; $true }
+        catch { $false }
+    })
+    if ($anyAlive.Count -eq 0) {
+        Log-Warn "port ${port} ($name) - processes gone but socket lingers, starting anyway"
+        return $true
+    }
+    Log-Err "port ${port} ($name) still in use by live process(es). Inspect: Get-NetTCPConnection -LocalPort ${port}"
+    return $false
+}
+
+function Get-DepsStamp([string[]]$Files, [string]$Extra = '') {
+    $parts = @()
+    foreach ($file in $Files) {
+        if (Test-Path $file) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $parts += "$(Split-Path -Leaf $file):$hash"
+        } else {
+            $parts += "$(Split-Path -Leaf $file):missing"
+        }
+    }
+    $parts += "extras=$Extra"
+    return ($parts -join '|')
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Content) {
+    $encoding = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, $Content, $encoding)
 }
 
 # Force UTF-8 console output so child process logs aren't garbled
@@ -101,11 +245,6 @@ try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
     $OutputEncoding           = New-Object System.Text.UTF8Encoding $false
 } catch {}
-
-function Log-Info($m) { Write-Host "[dev] $m" -ForegroundColor DarkGray }
-function Log-Ok  ($m) { Write-Host "[dev] $m" -ForegroundColor Green }
-function Log-Warn($m) { Write-Host "[dev] $m" -ForegroundColor Yellow }
-function Log-Err ($m) { Write-Host "[dev] $m" -ForegroundColor Red }
 
 # ===== 1. Dependency check =====
 function Require-Cmd($cmd, $hint) {
@@ -119,68 +258,65 @@ function Require-Cmd($cmd, $hint) {
 Require-Cmd 'uv'   'powershell -c "irm https://astral.sh/uv/install.ps1 | iex"   OR   winget install --id=astral-sh.uv'
 Require-Cmd 'pnpm' 'npm i -g pnpm   OR   corepack enable; corepack prepare pnpm@9 --activate'
 
-# ===== 2. Port check - kill anything listening on the target ports =====
-function Free-Port($name, $port) {
-    $conns = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
-    if (-not $conns) { return }
-    $pids = @($conns.OwningProcess | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
-    if ($pids.Count -eq 0) { return }
+# ===== 2. Ownership-aware port preflight =====
+# Never terminate external processes (even with -Force). Only confirmed
+# repo-owned instances may be restarted when -Force is explicitly supplied.
+$procTable = Get-ProcessTable
+$backendPortInfo  = Inspect-Port 'backend'  $BackendPort  $procTable
+$frontendPortInfo = Inspect-Port 'frontend' $FrontendPort $procTable
 
-    # Filter to PIDs that still exist as running processes.
-    # A zombie TCP endpoint can linger after the process is already dead.
-    $alive = @($pids | Where-Object {
-        try { [System.Diagnostics.Process]::GetProcessById($_) | Out-Null; $true }
-        catch { $false }
-    })
-
-    if ($alive.Count -eq 0) {
-        # All processes are dead but kernel still holds the socket (zombie endpoint).
-        # On Windows this can linger for minutes, but uvicorn/vite can still bind
-        # via SO_REUSEADDR — no point waiting, just proceed.
-        Log-Warn "port ${port} (${name}) - zombie socket (processes gone), starting anyway"
-        return
-    }
-
-    Log-Warn "port $port ($name) is in use, killing PID: $($alive -join ', ')"
-    # Use taskkill /F /T to kill the entire process tree (parent + children),
-    # not just the parent. Stop-Process only kills one process, leaving child
-    # processes (e.g. uvicorn spawned by uv) as orphans holding the socket.
-    foreach ($p in $alive) {
-        # Suppress stderr properly for Windows PowerShell (5.x)
-        $null = & cmd /c "taskkill /F /T /PID $p 2>nul"
-        # Fallback: if taskkill failed, try Stop-Process
-        try { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } catch {}
-    }
-
-    # Wait up to 5 seconds for the kernel to release the TCP endpoint
-    for ($i = 0; $i -lt 10; $i++) {
-        Start-Sleep -Milliseconds 500
-        $still = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue
-        if (-not $still) {
-            Log-Ok "port $port freed"
-            return
-        }
-    }
-
-    # Port still stuck — process might be dead with zombie socket
-    $anyAlive = $still | Where-Object {
-        try { [System.Diagnostics.Process]::GetProcessById($_.OwningProcess) | Out-Null; $true }
-        catch { $false }
-    }
-    if ($anyAlive.Count -eq 0) {
-        Log-Warn "port ${port} - processes gone but socket lingers, starting anyway"
-    } else {
-        Log-Err "port ${port} still in use by live process(es). Inspect: Get-NetTCPConnection -LocalPort ${port}"
-        exit 1
+foreach ($info in @($backendPortInfo, $frontendPortInfo)) {
+    if ($info.ZombieOnly) {
+        Log-Warn "port $($info.Port) ($($info.Name)) - zombie socket (processes gone), starting anyway"
     }
 }
 
-if (-not (Stop-ExistingInstance)) { exit 1 }
+$externalConflicts = @($backendPortInfo, $frontendPortInfo | Where-Object { $_.ExternalProcs.Count -gt 0 })
+if ($externalConflicts.Count -gt 0) {
+    foreach ($info in $externalConflicts) {
+        foreach ($ext in $info.ExternalProcs) {
+            Log-Err "port $($info.Port) ($($info.Name)) is in use by external process $($ext.ProcessName) (PID $($ext.Pid)); refusing to terminate it"
+        }
+    }
+    $suggestedBackend = $BackendPort
+    if ($backendPortInfo.ExternalProcs.Count -gt 0) {
+        $suggestedBackend = Find-FreePort -StartPort $BackendPort -ExcludePorts @($FrontendPort)
+    }
+    $suggestedFrontend = $FrontendPort
+    if ($frontendPortInfo.ExternalProcs.Count -gt 0) {
+        $suggestedFrontend = Find-FreePort -StartPort $FrontendPort -ExcludePorts @($BackendPort, $suggestedBackend)
+    }
+    if ($suggestedBackend -and $suggestedFrontend) {
+        Log-Warn "Retry with free ports: .\dev.ps1 -BackendPort $suggestedBackend -FrontendPort $suggestedFrontend"
+    } else {
+        Log-Warn 'Retry with explicit free ports: .\dev.ps1 -BackendPort <port> -FrontendPort <port>'
+    }
+    exit 1
+}
 
-Free-Port 'backend'  $BackendPort
-Free-Port 'frontend' $FrontendPort
+$existingBackendPids = Find-ExistingBackendPids $procTable
+$repoPidsToStop = @(
+    @($existingBackendPids) +
+    @($backendPortInfo.RepoOwnerPids) +
+    @($frontendPortInfo.RepoOwnerPids) |
+    Sort-Object -Unique
+)
 
-# ===== 3. Dependency install =====
+if ($repoPidsToStop.Count -gt 0) {
+    if (-not $Force) {
+        Log-Warn "检测到本项目已有实例 (PID: $($repoPidsToStop -join ', ')), 本次启动取消"
+        Log-Warn '如需重启本项目实例, 请加 -Force; 或指定其他端口启动:'
+        Log-Warn "  .\dev.ps1 -BackendPort $(Find-FreePort -StartPort $BackendPort -ExcludePorts @($FrontendPort)) -FrontendPort $(Find-FreePort -StartPort $FrontendPort -ExcludePorts @($BackendPort))"
+        exit 1
+    }
+    Log-Warn "结束本项目已有实例 (PID: $($repoPidsToStop -join ', '))"
+    Stop-RepoPids $repoPidsToStop
+    Start-Sleep -Milliseconds 500
+    if ($backendPortInfo.RepoOwnerPids.Count -gt 0 -and -not (Wait-PortReleased 'backend' $BackendPort)) { exit 1 }
+    if ($frontendPortInfo.RepoOwnerPids.Count -gt 0 -and -not (Wait-PortReleased 'frontend' $FrontendPort)) { exit 1 }
+}
+
+# ===== 3. Dependency install (lockfile-hash guarded) =====
 # Match Docker's whitespace-separated BACKEND_EXTRAS behavior so old CPUs can
 # select Polars' rtcompat runtime before the backend starts.
 $BackendExtras = $env:BACKEND_EXTRAS
@@ -188,31 +324,54 @@ if (-not (Test-Path Env:BACKEND_EXTRAS)) {
     $BackendExtras = Read-DotEnvValue $EnvFile 'BACKEND_EXTRAS'
 }
 
+$NormalizedExtras = (($BackendExtras -split '\s+' | Where-Object { $_ } | Sort-Object -Unique) -join ' ')
 $BackendExtraArgs = @()
-if (-not [string]::IsNullOrWhiteSpace($BackendExtras)) {
-    foreach ($extra in ($BackendExtras -split '\s+' | Where-Object { $_ })) {
+if (-not [string]::IsNullOrWhiteSpace($NormalizedExtras)) {
+    foreach ($extra in ($NormalizedExtras -split '\s+' | Where-Object { $_ })) {
         $BackendExtraArgs += '--extra', $extra
     }
 }
 
-if (-not (Test-Path (Join-Path $BackendDir '.venv')) -or $BackendExtraArgs.Count) {
-    if ($BackendExtraArgs.Count) {
-        Log-Info "syncing Python deps with extras: $BackendExtras"
-    } else {
+$BackendVenvPython = Join-Path $BackendDir '.venv\Scripts\python.exe'
+$BackendStampPath  = Join-Path $BackendDir '.venv\.tsp-deps-stamp'
+$BackendStamp      = Get-DepsStamp -Files @(
+    (Join-Path $BackendDir 'uv.lock'),
+    (Join-Path $BackendDir 'pyproject.toml')
+) -Extra $NormalizedExtras
+$CurrentBackendStamp = if (Test-Path $BackendStampPath) { (Get-Content -Raw $BackendStampPath).Trim() } else { '' }
+
+if (-not (Test-Path $BackendVenvPython) -or $CurrentBackendStamp -ne $BackendStamp) {
+    if (-not (Test-Path $BackendVenvPython)) {
         Log-Info 'first run - installing Python deps (1-2 min)...'
+    } elseif ($BackendExtraArgs.Count) {
+        Log-Info "syncing Python deps (lockfile/extras changed): $NormalizedExtras"
+    } else {
+        Log-Info 'syncing Python deps (uv.lock/pyproject.toml changed)...'
     }
     Push-Location $BackendDir
     try { & uv sync --frozen @BackendExtraArgs } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { Log-Err 'uv sync failed'; exit 1 }
-    Log-Ok 'backend deps installed'
+    Write-Utf8NoBom -Path $BackendStampPath -Content $BackendStamp
+    Log-Ok 'backend deps synced'
 }
 
-if (-not (Test-Path (Join-Path $FrontendDir 'node_modules'))) {
-    Log-Info 'first run - installing Node deps...'
+$FrontendNodeModules = Join-Path $FrontendDir 'node_modules'
+$FrontendStampPath   = Join-Path $FrontendNodeModules '.tsp-deps-stamp'
+$FrontendLockPath    = Join-Path $FrontendDir 'pnpm-lock.yaml'
+$FrontendStamp       = Get-DepsStamp -Files @(
+    $FrontendLockPath,
+    (Join-Path $FrontendDir 'package.json')
+)
+$CurrentFrontendStamp = if (Test-Path $FrontendStampPath) { (Get-Content -Raw $FrontendStampPath).Trim() } else { '' }
+
+if (-not (Test-Path $FrontendNodeModules) -or $CurrentFrontendStamp -ne $FrontendStamp) {
+    $pnpmInstallArgs = if (Test-Path $FrontendLockPath) { @('install', '--frozen-lockfile') } else { @('install') }
+    Log-Info 'syncing Node deps (lockfile/package.json changed or missing node_modules)...'
     Push-Location $FrontendDir
-    try { & pnpm install } finally { Pop-Location }
+    try { & pnpm @pnpmInstallArgs } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { Log-Err 'pnpm install failed'; exit 1 }
-    Log-Ok 'frontend deps installed'
+    Write-Utf8NoBom -Path $FrontendStampPath -Content $FrontendStamp
+    Log-Ok 'frontend deps synced'
 }
 
 # ===== 4. Banner (ASCII so it renders on any codepage) =====
@@ -357,7 +516,12 @@ function Read-NewLogLines($path, $prefix, $color) {
 # ===== 8. Launch + main loop =====
 # 启动与主循环同处一个 try/finally: 任一 Start-Process 失败或 Ctrl-C 都会走
 # Cleanup-All, 不留下半套进程。
-$prevCtrlC = [Console]::TreatControlCAsInput
+$interactiveConsole = $false
+try { $interactiveConsole = -not [Console]::IsInputRedirected } catch {}
+$prevCtrlC = $false
+if ($interactiveConsole) {
+    try { $prevCtrlC = [Console]::TreatControlCAsInput } catch { $interactiveConsole = $false }
+}
 try {
     $backendProc = Start-Process `
         -FilePath (Join-Path $BackendDir '.venv\Scripts\python.exe') `
@@ -379,14 +543,18 @@ try {
         -RedirectStandardError  $FrontendErrLog `
         -NoNewWindow -PassThru
 
-    # Treat Ctrl-C as input so try/finally is guaranteed to run.
-    [Console]::TreatControlCAsInput = $true
+    # Only intercept Ctrl-C via Console input when stdin is interactive.
+    if ($interactiveConsole) {
+        [Console]::TreatControlCAsInput = $true
+    }
 
     while ($true) {
-        if ([Console]::KeyAvailable) {
-            $key = [Console]::ReadKey($true)
-            if (($key.Modifiers -band [ConsoleModifiers]::Control) -and $key.Key -eq 'C') {
-                break
+        if ($interactiveConsole) {
+            if ([Console]::KeyAvailable) {
+                $key = [Console]::ReadKey($true)
+                if (($key.Modifiers -band [ConsoleModifiers]::Control) -and $key.Key -eq 'C') {
+                    break
+                }
             }
         }
 
@@ -404,6 +572,8 @@ try {
     }
 }
 finally {
-    [Console]::TreatControlCAsInput = $prevCtrlC
+    if ($interactiveConsole) {
+        try { [Console]::TreatControlCAsInput = $prevCtrlC } catch {}
+    }
     Cleanup-All
 }
