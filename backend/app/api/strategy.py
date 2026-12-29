@@ -15,7 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -297,6 +297,9 @@ class AIIterateRequest(BaseModel):
     val_end: str | None = None
     purge_days: int = Field(default=30, ge=0, le=120)
     enforce_isolation: bool = True
+    use_memory: bool = True
+    rollback_on_regress: bool = True
+    asset_type: Literal["stock", "etf"] = "stock"
 
 
 class AISaveRequest(BaseModel):
@@ -1242,6 +1245,9 @@ async def ai_iterate(req: AIIterateRequest, request: Request):
             val_end=req.val_end,
             purge_days=req.purge_days,
             enforce_isolation=req.enforce_isolation,
+            use_memory=req.use_memory,
+            rollback_on_regress=req.rollback_on_regress,
+            asset_type=req.asset_type,
         )
     except (ValueError, RuntimeError, AIToolProtocolError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1250,6 +1256,42 @@ async def ai_iterate(req: AIIterateRequest, request: Request):
         logger.exception("AI 迭代失败")
         raise HTTPException(status_code=500, detail="AI 迭代失败, 请稍后重试")
     return result
+
+
+@router.get("/ai/memory")
+def list_ai_iteration_memory(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    outcome: str | None = Query(
+        default=None,
+        pattern="^(improved|regressed|invalid|zero_trades|overfit_flag)$",
+    ),
+    asset_type: str | None = Query(default=None, pattern="^(stock|etf)$"),
+):
+    """查询 AI 策略迭代进化记忆 (最新优先)。"""
+    from app.strategy import iteration_memory
+
+    items, total = iteration_memory.list_entries(
+        _data_dir(request),
+        limit=limit,
+        outcome=outcome,
+        asset_type=asset_type,
+    )
+    return {"items": items, "total": total}
+
+
+@router.delete("/ai/memory/{entry_id}")
+def delete_ai_iteration_memory(entry_id: str, request: Request):
+    """删除一条 AI 迭代记忆教训 (误导性教训手动清理)。"""
+    from app.strategy import iteration_memory
+
+    cleaned = entry_id.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="entry_id 不能为空")
+    deleted = iteration_memory.delete_entry(_data_dir(request), cleaned)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"记忆条目不存在: {cleaned}")
+    return {"ok": True, "entry_id": cleaned}
 
 
 @router.post("/code/validate")

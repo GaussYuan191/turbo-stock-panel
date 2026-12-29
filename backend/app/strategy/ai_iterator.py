@@ -7,7 +7,10 @@ services.tool_catalog 做工具目录 + 回测桥。
 """
 from __future__ import annotations
 
+import hashlib
+import re
 import uuid
+from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from pprint import pformat
@@ -16,7 +19,8 @@ from typing import Any
 from app.market_time import cn_today
 from app.services import tool_catalog
 from app.services.ai_provider import generate_ai_text_with_tools
-from app.strategy.ai_generator import AIStrategyGenerator, _SYSTEM_PREFIX, find_meta_assignment
+from app.strategy import iteration_memory
+from app.strategy.ai_generator import _SYSTEM_PREFIX, AIStrategyGenerator, find_meta_assignment
 
 # 每轮 (生成/诊断/修改一次) 内部的工具调用预算: 至少 2 次 LLM 调用
 # (1 次发起 run_backtest, 1 次读结果产出改进版), 留少量检索/换参余量。
@@ -37,9 +41,102 @@ _ITERATION_SUFFIX = """
 2. 一次只改一个主题 (先修一个短板), 改动依据必须来自训练期指标或目录检索结果, 不凭想象调参。
 3. 严控自由度: 核心可调参数 ≤ 4 个，避免为修复个别历史回撤点硬编码特例规则。
 4. run_backtest 是只读操作且已被锁定在训练区间内, 不修改策略文件; 你只能输出改进后的完整策略代码。
-5. 输出改进版前用一行说明改了什么、预期哪些指标变化; 若已无明显改进空间, 原样输出当前代码。
+5. 输出改进版代码块前, 请用以下三行精简标记说明 (每行一句):
+   [HYPOTHESIS] 一句话假设
+   [CHANGE] 本轮唯一改动点
+   [EXPECTED] 预期变动的指标
+   若已无明显改进空间, 原样输出当前代码。
 6. 最终只输出完整策略 Python 文件 (用 ```python 代码块包裹)。
 """
+
+_REGRESS_TOLERANCE = 0.05
+_MARKER_RE = {
+    "hypothesis": re.compile(r"^\s*\[HYPOTHESIS\]\s*(.+)$", re.MULTILINE | re.IGNORECASE),
+    "change": re.compile(r"^\s*\[CHANGE\]\s*(.+)$", re.MULTILINE | re.IGNORECASE),
+    "expected": re.compile(r"^\s*\[EXPECTED\]\s*(.+)$", re.MULTILINE | re.IGNORECASE),
+}
+
+
+@dataclass
+class IterationRoundRecord:
+    round: int
+    hypothesis: str = ""
+    target_change: str = ""
+    stats: dict[str, Any] | None = None
+    backtest_error: str | None = None
+    delta_vs_best: dict[str, float | int | None] | None = None
+    decision: str = "baseline"  # "baseline" | "accept" | "reject" | "error"
+    rolled_back: bool = False
+    negative_knowledge: str = ""
+    code_hash: str = ""
+    change_summary: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _code_hash(code: str) -> str:
+    return hashlib.sha256((code or "").strip().encode("utf-8")).hexdigest()[:12]
+
+
+def _score_train_stats(stats: dict[str, Any] | None) -> float | None:
+    """仅用训练期指标计算复合判定分 (缺 n_trades 键时不误判为 0 笔)."""
+    if not isinstance(stats, dict) or not stats:
+        return None
+    if "n_trades" in stats:
+        raw_trades = _to_float(stats.get("n_trades"))
+        if raw_trades is not None:
+            if raw_trades <= 0:
+                return -1_000_000.0
+            sharpe = _to_float(stats.get("sharpe"))
+            base = sharpe if sharpe is not None else (_to_float(stats.get("total_return")) or 0.0)
+            dd = _to_float(stats.get("max_drawdown"))
+            penalty = 0.5 * max(0.0, abs(dd) - 0.25) if dd is not None else 0.0
+            trade_penalty = (1.5 + (5.0 - raw_trades) * 0.25) if raw_trades < 5 else 0.0
+            return base - penalty - trade_penalty
+
+    sharpe = _to_float(stats.get("sharpe"))
+    base = sharpe if sharpe is not None else _to_float(stats.get("total_return"))
+    if base is None:
+        return None
+    dd = _to_float(stats.get("max_drawdown"))
+    penalty = 0.5 * max(0.0, abs(dd) - 0.25) if dd is not None else 0.0
+    return base - penalty
+
+
+def _compute_delta(
+    stats: dict[str, Any] | None,
+    best_stats: dict[str, Any] | None,
+) -> dict[str, float | int | None] | None:
+    if not isinstance(stats, dict) or not isinstance(best_stats, dict):
+        return None
+    delta: dict[str, float | int | None] = {}
+    for key in ("sharpe", "max_drawdown", "total_return", "win_rate"):
+        cur = _to_float(stats.get(key))
+        ref = _to_float(best_stats.get(key))
+        delta[key] = round(cur - ref, 4) if (cur is not None and ref is not None) else None
+    cur_t = _to_float(stats.get("n_trades"))
+    ref_t = _to_float(best_stats.get("n_trades"))
+    delta["n_trades"] = int(cur_t - ref_t) if (cur_t is not None and ref_t is not None) else None
+    return delta
+
+
+def _parse_structured_markers(text: str) -> tuple[str, str, str, str]:
+    """解析代码块前的 [HYPOTHESIS]/[CHANGE]/[EXPECTED]; 失败自动降级到 _extract_summary."""
+    pre = (text or "").split("```", 1)[0].strip()
+    hyp_m = _MARKER_RE["hypothesis"].search(pre)
+    chg_m = _MARKER_RE["change"].search(pre)
+    exp_m = _MARKER_RE["expected"].search(pre)
+
+    hypothesis = hyp_m.group(1).strip()[:160] if hyp_m else ""
+    target_change = chg_m.group(1).strip()[:160] if chg_m else ""
+    expected = exp_m.group(1).strip()[:160] if exp_m else ""
+
+    if target_change or hypothesis:
+        summary = (target_change or hypothesis)[:120]
+    else:
+        summary = _extract_summary(text)
+    return hypothesis, target_change, expected, summary
 
 
 def _resolve_isolation_windows(
@@ -210,21 +307,18 @@ class AIStrategyIterator:
         val_end: str | None = None,
         purge_days: int = 30,
         enforce_isolation: bool = True,
+        use_memory: bool = True,
+        rollback_on_regress: bool = True,
+        asset_type: str = "stock",
     ) -> dict[str, Any]:
-        """执行有界迭代 (默认开启训练/盲测隔离), 返回:
-        {
-            "draft_strategy_id": str,
-            "rounds": [{"round": int, "stats": dict | None, "backtest_error": str | None, "change_summary": str}, ...],
-            "final_code": str,
-            "final_meta": dict,
-            "holdout_validation": dict | None,
-        }
-        """
+        """执行有界迭代 (默认开启训练/盲测隔离、记忆检索与退化自动回滚)."""
         t_start: str | None = None
         t_end: str | None = None
         v_start: str | None = None
         v_end: str | None = None
         eff_purge = max(0, int(purge_days))
+        data_path = Path(data_dir)
+        eff_backend = execution_backend or "polars_expr"
         if enforce_isolation:
             t_start, t_end, v_start, v_end, eff_purge = _resolve_isolation_windows(
                 train_start=train_start,
@@ -232,10 +326,10 @@ class AIStrategyIterator:
                 val_start=val_start,
                 val_end=val_end,
                 purge_days=eff_purge,
-                data_dir=Path(data_dir),
+                data_dir=data_path,
             )
 
-        generator = AIStrategyGenerator(execution_backend=execution_backend, data_dir=Path(data_dir))
+        generator = AIStrategyGenerator(execution_backend=execution_backend, data_dir=data_path)
         tools = tool_catalog.build_tool_schemas()
 
         # 1. 生成 v1 (复用现有单次生成 + 结构修复)
@@ -250,9 +344,124 @@ class AIStrategyIterator:
         self._save_draft(engine, data_dir, draft_id, code, meta)
         current_code, current_meta = code, {**meta, "id": draft_id}
 
+        # 2. 检索历史进化记忆 (仅注入脱敏/无盲测数值的定性教训)
+        memory_context = (
+            iteration_memory.retrieve_lessons(
+                data_path,
+                prompt=prompt,
+                code=current_code,
+                asset_type=asset_type,
+                execution_backend=eff_backend,
+            )
+            if use_memory
+            else {"hits": [], "negative": [], "positive": [], "prompt_block": ""}
+        )
+        memory_hits: list[dict[str, Any]] = memory_context["hits"]
+        memory_block: str = memory_context["prompt_block"]
+
+        best_code, best_meta = current_code, dict(current_meta)
+        best_stats: dict[str, Any] | None = None
+        best_score: float | None = None
+        best_round = 1
+        rolled_back_rounds: list[int] = []
+        recorded_lessons: list[dict[str, Any]] = []
+        pending_change: dict[str, str] | None = None
+        round_feedback_note = ""
+
         rounds: list[dict[str, Any]] = []
-        final_backtested = False  # final 版(当前 current_code)是否已有回测证据
+        final_backtested = False
+        train_win = (t_start, t_end) if (enforce_isolation and t_start and t_end) else None
+
         for round_no in range(1, self._max_rounds + 1):
+            prefetched_payload: dict | None = None
+            eval_decision = "baseline"
+            eval_rolled_back = False
+            eval_negative = ""
+            eval_delta: dict[str, float | int | None] | None = None
+
+            # 第 k>=2 轮开始前先在训练期评估上一轮提交的候选代码; 若退化则立即回滚至 best_code
+            if round_no > 1 and pending_change is not None:
+                eval_payload = await self._run_backtest(
+                    data_dir,
+                    draft_id,
+                    engine=engine,
+                    repo=repo,
+                    start=t_start if enforce_isolation else None,
+                    end=t_end if enforce_isolation else None,
+                )
+                eval_ev = _backtest_evidence(eval_payload)
+                cand_stats = eval_ev["stats"]
+                cand_score = _score_train_stats(cand_stats)
+                eval_delta = _compute_delta(cand_stats, best_stats)
+                is_zero_trades = (
+                    isinstance(cand_stats, dict)
+                    and "n_trades" in cand_stats
+                    and (_to_float(cand_stats.get("n_trades")) or 0) <= 0
+                )
+                regressed = (
+                    bool(eval_ev["backtest_error"])
+                    or is_zero_trades
+                    or (
+                        best_score is not None
+                        and cand_score is not None
+                        and cand_score < best_score - _REGRESS_TOLERANCE
+                    )
+                )
+                if rollback_on_regress and regressed:
+                    eval_decision = "reject"
+                    eval_rolled_back = True
+                    rolled_back_rounds.append(round_no)
+                    if eval_ev["backtest_error"]:
+                        reason = f"回测报错: {eval_ev['backtest_error']}"
+                        outcome = "invalid"
+                    elif is_zero_trades:
+                        reason = "交易次数为 0, 条件过严"
+                        outcome = "zero_trades"
+                    else:
+                        d_sr = (eval_delta or {}).get("sharpe")
+                        reason = (
+                            f"训练期综合分退化 (Δ夏普={d_sr:+.2f})"
+                            if d_sr is not None
+                            else "训练期综合表现退化"
+                        )
+                        outcome = "regressed"
+                    eval_negative = (
+                        f"改动「{pending_change.get('change') or pending_change.get('summary')}」"
+                        f"导致{reason}，已自动回滚至第 #{best_round} 轮最优版本"
+                    )
+                    round_feedback_note = f"上一轮尝试失败并已回滚: {eval_negative}。请基于当前最优代码换一种改法。"
+                    recorded_lessons.append({
+                        "outcome": outcome,
+                        "hypothesis": pending_change.get("hypothesis", ""),
+                        "change_summary": pending_change.get("change") or pending_change.get("summary", ""),
+                        "train_delta": eval_delta or {},
+                        "lesson": eval_negative,
+                        "factor_refs": iteration_memory.extract_factor_refs(current_code),
+                    })
+                    current_code, current_meta = best_code, dict(best_meta)
+                    self._save_draft(engine, data_dir, draft_id, current_code, current_meta)
+                else:
+                    eval_decision = "accept"
+                    round_feedback_note = ""
+                    if best_score is None or (cand_score is not None and cand_score >= best_score):
+                        improved_flag = best_score is not None and cand_score is not None and cand_score > best_score + 0.01
+                        best_code, best_meta = current_code, dict(current_meta)
+                        best_stats = cand_stats
+                        best_score = cand_score
+                        best_round = round_no
+                        if improved_flag:
+                            d_sr = (eval_delta or {}).get("sharpe")
+                            sr_note = f" (Δ夏普={d_sr:+.2f})" if d_sr is not None else ""
+                            recorded_lessons.append({
+                                "outcome": "improved",
+                                "hypothesis": pending_change.get("hypothesis", ""),
+                                "change_summary": pending_change.get("change") or pending_change.get("summary", ""),
+                                "train_delta": eval_delta or {},
+                                "lesson": f"改动「{pending_change.get('change') or pending_change.get('summary')}」提升训练表现{sr_note}",
+                                "factor_refs": iteration_memory.extract_factor_refs(current_code),
+                            })
+                    prefetched_payload = eval_payload
+
             backtests: list[dict] = []
             full = await generate_ai_text_with_tools(
                 self._iteration_messages(
@@ -260,7 +469,9 @@ class AIStrategyIterator:
                     current_code,
                     prompt,
                     draft_id,
-                    train_window=(t_start, t_end) if (enforce_isolation and t_start and t_end) else None,
+                    train_window=train_win,
+                    memory_block=memory_block,
+                    feedback_note=round_feedback_note,
                 ),
                 tools,
                 execute_tool=self._make_execute_tool(
@@ -269,54 +480,111 @@ class AIStrategyIterator:
                     draft_id,
                     backtests,
                     repo=repo,
-                    train_window=(t_start, t_end) if (enforce_isolation and t_start and t_end) else None,
+                    train_window=train_win,
+                    prefetched_payload=prefetched_payload,
                 ),
                 max_rounds=_CYCLE_TOOL_BUDGET,
                 temperature=0.3,
                 max_tokens=None,
             )
-            # stats 是本轮「改动前」的 current_code 回测基准。
-            # 只接收执行器实际返回的当前草稿结果，模型漏调或回测了其他策略时补测。
-            payload = backtests[-1] if backtests else await self._run_backtest(
-                data_dir,
-                draft_id,
-                engine=engine,
-                repo=repo,
-                start=t_start if enforce_isolation else None,
-                end=t_end if enforce_isolation else None,
+            payload = backtests[-1] if backtests else (
+                prefetched_payload
+                if prefetched_payload is not None
+                else await self._run_backtest(
+                    data_dir,
+                    draft_id,
+                    engine=engine,
+                    repo=repo,
+                    start=t_start if enforce_isolation else None,
+                    end=t_end if enforce_isolation else None,
+                )
             )
             evidence = _backtest_evidence(payload)
+            if round_no == 1 and best_stats is None and evidence["stats"] is not None:
+                best_stats = evidence["stats"]
+                best_score = _score_train_stats(evidence["stats"])
+                best_round = 1
+                eval_delta = _compute_delta(evidence["stats"], best_stats)
+
             final_text = _last_assistant_content(full)
+            hypothesis, target_change, _expected, parsed_summary = _parse_structured_markers(final_text)
             improved = generator.validate_code(final_text)
+
             if not improved.get("valid"):
-                rounds.append({
-                    "round": round_no,
-                    **evidence,
-                    "change_summary": f"改进版校验失败: {improved.get('error')}",
+                err_msg = f"改进版校验失败: {improved.get('error')}"
+                if rollback_on_regress and round_no not in rolled_back_rounds:
+                    rolled_back_rounds.append(round_no)
+                rec = IterationRoundRecord(
+                    round=round_no,
+                    hypothesis=hypothesis,
+                    target_change=target_change,
+                    stats=evidence["stats"],
+                    backtest_error=evidence["backtest_error"],
+                    delta_vs_best=eval_delta,
+                    decision="error",
+                    rolled_back=bool(rollback_on_regress),
+                    negative_knowledge=err_msg,
+                    code_hash=_code_hash(current_code),
+                    change_summary=err_msg,
+                )
+                rounds.append(rec.to_dict())
+                recorded_lessons.append({
+                    "outcome": "invalid",
+                    "hypothesis": hypothesis,
+                    "change_summary": target_change or parsed_summary,
+                    "train_delta": eval_delta or {},
+                    "lesson": err_msg[:180],
+                    "factor_refs": iteration_memory.extract_factor_refs(current_code),
                 })
-                final_backtested = True  # final 仍是 current_code, 已被本轮回测
+                # 确保磁盘保持为最优合法代码
+                current_code, current_meta = best_code, dict(best_meta)
+                final_backtested = True
                 break
 
             new_code, new_meta = improved["code"], improved["meta"]
             if new_code.strip() == current_code.strip():
-                rounds.append({
-                    "round": round_no,
-                    **evidence,
-                    "change_summary": "代码未变化，迭代停止" if evidence["backtest_error"] else "无改动, 视为收敛",
-                })
-                final_backtested = True  # 当前代码已有本轮回测结果，失败原因随证据返回。
+                summary = "代码未变化，迭代停止" if evidence["backtest_error"] else "无改动, 视为收敛"
+                rec = IterationRoundRecord(
+                    round=round_no,
+                    hypothesis=hypothesis,
+                    target_change=target_change,
+                    stats=evidence["stats"],
+                    backtest_error=evidence["backtest_error"],
+                    delta_vs_best=eval_delta,
+                    decision=eval_decision,
+                    rolled_back=eval_rolled_back,
+                    negative_knowledge=eval_negative,
+                    code_hash=_code_hash(current_code),
+                    change_summary=summary,
+                )
+                rounds.append(rec.to_dict())
+                final_backtested = True
                 break
 
             self._save_draft(engine, data_dir, draft_id, new_code, new_meta)
             current_code, current_meta = new_code, {**new_meta, "id": draft_id}
-            rounds.append({
-                "round": round_no,
-                **evidence,
-                "change_summary": _extract_summary(final_text),
-            })
-            final_backtested = False  # 本轮改进了 current_code, 新的 final 尚未回测
+            pending_change = {
+                "hypothesis": hypothesis,
+                "change": target_change,
+                "summary": parsed_summary,
+            }
+            rec = IterationRoundRecord(
+                round=round_no,
+                hypothesis=hypothesis,
+                target_change=target_change,
+                stats=evidence["stats"],
+                backtest_error=evidence["backtest_error"],
+                delta_vs_best=eval_delta,
+                decision=eval_decision,
+                rolled_back=eval_rolled_back,
+                negative_knowledge=eval_negative,
+                code_hash=_code_hash(new_code),
+                change_summary=parsed_summary,
+            )
+            rounds.append(rec.to_dict())
+            final_backtested = False
 
-        # 循环耗尽且末轮是改进版时, final 版从未被回测, 补一次作为末行证据
+        # 循环耗尽且末轮是改进版时, 对末轮候选补跑训练期回测并决定采纳或回滚
         if not final_backtested:
             final_payload = await self._run_backtest(
                 data_dir,
@@ -326,14 +594,96 @@ class AIStrategyIterator:
                 start=t_start if enforce_isolation else None,
                 end=t_end if enforce_isolation else None,
             )
-            rounds.append({
-                "round": len(rounds) + 1,
-                **_backtest_evidence(final_payload),
-                "change_summary": "最终版训练期回测" if enforce_isolation else "最终版回测",
-            })
+            final_ev = _backtest_evidence(final_payload)
+            final_round_no = len(rounds) + 1
+            cand_stats = final_ev["stats"]
+            cand_score = _score_train_stats(cand_stats)
+            final_delta = _compute_delta(cand_stats, best_stats)
+            is_zero_trades = (
+                isinstance(cand_stats, dict)
+                and "n_trades" in cand_stats
+                and (_to_float(cand_stats.get("n_trades")) or 0) <= 0
+            )
+            regressed = (
+                bool(final_ev["backtest_error"])
+                or is_zero_trades
+                or (
+                    best_score is not None
+                    and cand_score is not None
+                    and cand_score < best_score - _REGRESS_TOLERANCE
+                )
+            )
+            final_decision = "accept"
+            final_rolled_back = False
+            final_negative = ""
+            if rollback_on_regress and regressed:
+                final_decision = "reject"
+                final_rolled_back = True
+                rolled_back_rounds.append(final_round_no)
+                if final_ev["backtest_error"]:
+                    reason = f"回测报错: {final_ev['backtest_error']}"
+                    outcome = "invalid"
+                elif is_zero_trades:
+                    reason = "交易次数为 0, 条件过严"
+                    outcome = "zero_trades"
+                else:
+                    d_sr = (final_delta or {}).get("sharpe")
+                    reason = (
+                        f"训练期综合分退化 (Δ夏普={d_sr:+.2f})"
+                        if d_sr is not None
+                        else "训练期综合表现退化"
+                    )
+                    outcome = "regressed"
+                chg_label = (pending_change or {}).get("change") or (pending_change or {}).get("summary") or "末轮修改"
+                final_negative = f"改动「{chg_label}」导致{reason}，已自动回滚至第 #{best_round} 轮最优版本"
+                recorded_lessons.append({
+                    "outcome": outcome,
+                    "hypothesis": (pending_change or {}).get("hypothesis", ""),
+                    "change_summary": chg_label,
+                    "train_delta": final_delta or {},
+                    "lesson": final_negative,
+                    "factor_refs": iteration_memory.extract_factor_refs(current_code),
+                })
+                # 回滚并重落盘最优版
+                current_code, current_meta = best_code, dict(best_meta)
+                self._save_draft(engine, data_dir, draft_id, current_code, current_meta)
+            elif best_score is None or (cand_score is not None and cand_score >= best_score):
+                improved_flag = best_score is not None and cand_score is not None and cand_score > best_score + 0.01
+                best_code, best_meta = current_code, dict(current_meta)
+                best_stats = cand_stats
+                best_score = cand_score
+                best_round = final_round_no
+                if improved_flag and pending_change:
+                    chg_label = pending_change.get("change") or pending_change.get("summary") or "末轮修改"
+                    d_sr = (final_delta or {}).get("sharpe")
+                    sr_note = f" (Δ夏普={d_sr:+.2f})" if d_sr is not None else ""
+                    recorded_lessons.append({
+                        "outcome": "improved",
+                        "hypothesis": pending_change.get("hypothesis", ""),
+                        "change_summary": chg_label,
+                        "train_delta": final_delta or {},
+                        "lesson": f"改动「{chg_label}」提升训练表现{sr_note}",
+                        "factor_refs": iteration_memory.extract_factor_refs(current_code),
+                    })
+
+            rounds.append(
+                IterationRoundRecord(
+                    round=final_round_no,
+                    hypothesis=(pending_change or {}).get("hypothesis", ""),
+                    target_change=(pending_change or {}).get("change", ""),
+                    stats=final_ev["stats"],
+                    backtest_error=final_ev["backtest_error"],
+                    delta_vs_best=final_delta,
+                    decision=final_decision,
+                    rolled_back=final_rolled_back,
+                    negative_knowledge=final_negative,
+                    code_hash=_code_hash(current_code),
+                    change_summary="最终版训练期回测" if enforce_isolation else "最终版回测",
+                ).to_dict()
+            )
 
         holdout_validation: dict[str, Any] | None = None
-        last_train_stats = next(
+        last_train_stats = best_stats or next(
             (r.get("stats") for r in reversed(rounds) if isinstance(r.get("stats"), dict)),
             None,
         )
@@ -356,12 +706,49 @@ class AIStrategyIterator:
                 holdout_payload=holdout_payload,
             )
 
+        # 写入进化记忆 (holdout_verdict 仅定性标记, 严禁写入盲测日期或数值)
+        holdout_verdict_label = (holdout_validation or {}).get("verdict")
+        if holdout_verdict_label == "overfit":
+            recorded_lessons.append({
+                "outcome": "overfit_flag",
+                "hypothesis": "",
+                "change_summary": "样本外验证触发过拟合警示",
+                "train_delta": {},
+                "holdout_verdict": "overfit",
+                "lesson": "历史警示：叠加过多过滤条件或过度收紧阈值曾触发过拟合，请控制自由度。",
+                "factor_refs": iteration_memory.extract_factor_refs(current_code),
+            })
+
+        persisted_lessons: list[dict[str, Any]] = []
+        prompt_tags = sorted(iteration_memory.extract_tokens(prompt))[:20]
+        for lesson_item in recorded_lessons:
+            try:
+                saved_entry = iteration_memory.append_entry(
+                    data_path,
+                    {
+                        "strategy_id": draft_id,
+                        "asset_type": asset_type,
+                        "execution_backend": eff_backend,
+                        "prompt_tags": prompt_tags,
+                        "factor_refs": lesson_item.get("factor_refs") or [],
+                        "hypothesis": lesson_item.get("hypothesis", ""),
+                        "change_summary": lesson_item.get("change_summary", ""),
+                        "outcome": lesson_item.get("outcome", "regressed"),
+                        "train_delta": lesson_item.get("train_delta") or {},
+                        "holdout_verdict": lesson_item.get("holdout_verdict") or holdout_verdict_label,
+                        "lesson": lesson_item.get("lesson", ""),
+                    },
+                )
+                persisted_lessons.append(saved_entry)
+            except Exception:  # noqa: BLE001 — 记忆写入失败不阻断迭代返回
+                pass
+
         try:
             from app.backtest.research_ledger import record_experiment
 
             h_stats = (holdout_validation or {}).get("holdout_stats") or {}
             record_experiment(
-                Path(data_dir),
+                data_path,
                 strategy_id=draft_id,
                 source="ai_iterate",
                 n_trials_added=max(1, len(rounds)),
@@ -383,6 +770,10 @@ class AIStrategyIterator:
             "final_code": current_code,
             "final_meta": current_meta,
             "holdout_validation": holdout_validation,
+            "best_round": best_round,
+            "rolled_back_rounds": rolled_back_rounds,
+            "memory_hits": memory_hits,
+            "recorded_lessons": persisted_lessons,
         }
 
     async def _run_backtest(
@@ -443,6 +834,8 @@ class AIStrategyIterator:
         draft_id: str,
         *,
         train_window: tuple[str, str] | None = None,
+        memory_block: str = "",
+        feedback_note: str = "",
     ) -> list[dict]:
         system = _SYSTEM_PREFIX + generator._get_guide() + _ITERATION_SUFFIX
         window_note = (
@@ -450,10 +843,13 @@ class AIStrategyIterator:
             if train_window
             else ""
         )
+        memory_section = f"{memory_block}\n\n" if memory_block else ""
+        feedback_section = f"{feedback_note}\n\n" if feedback_note else ""
         user = (
             f"策略草稿已保存为 {draft_id}。{window_note}你可以调用 run_backtest 回测它 "
             f"(strategy_id={draft_id}), 或用 list_factors / list_strategies / "
             f"list_data_capabilities 检索目录。\n\n"
+            f"{memory_section}{feedback_section}"
             f"原始需求:\n{prompt}\n\n"
             f"当前策略代码:\n```python\n{current_code}\n```\n\n"
             f"请回测当前草稿, 依据训练期指标诊断, 输出改进后的完整策略代码; "
@@ -473,6 +869,7 @@ class AIStrategyIterator:
         *,
         repo=None,
         train_window: tuple[str, str] | None = None,
+        prefetched_payload: dict | None = None,
     ):
         async def _execute(name: str, args: dict) -> dict:
             eff_args = args
@@ -480,6 +877,14 @@ class AIStrategyIterator:
                 eff_args = _clamp_backtest_args(
                     args, train_start=train_window[0], train_end=train_window[1],
                 )
+            if (
+                prefetched_payload is not None
+                and name == tool_catalog.RUN_BACKTEST
+                and eff_args.get("strategy_id") == draft_id
+                and not eff_args.get("params")
+            ):
+                backtests.append(prefetched_payload)
+                return prefetched_payload
             payload = await tool_catalog.execute_tool(name, eff_args, engine=engine, repo=repo, data_dir=data_dir)
             if name == tool_catalog.RUN_BACKTEST and eff_args.get("strategy_id") == draft_id:
                 backtests.append(payload)

@@ -7,6 +7,7 @@ import { api, type FactorLibraryItem } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { refreshResourceQueries } from '@/lib/importCenter'
 import { GenerateFactorStrategyDialog } from './GenerateFactorStrategyDialog'
+import { FactorFactoryDialog } from './FactorFactoryDialog'
 
 const INPUT_CLS = 'rounded-input border border-border bg-surface px-2.5 py-1.5 text-xs focus:border-accent focus:outline-none'
 
@@ -35,6 +36,7 @@ export function FactorLibrary({ onInspect, onEdit }: { onInspect: (factorId: str
   const [status, setStatus] = useState('all')
   const [view, setView] = useState<'library' | 'archive'>('library')
   const [detail, setDetail] = useState<FactorLibraryItem | null>(null)
+  const [factoryOpen, setFactoryOpen] = useState(false)
 
   const lib = useQuery({
     queryKey: QK.factorLibrary('all'),
@@ -123,6 +125,14 @@ export function FactorLibrary({ onInspect, onEdit }: { onInspect: (factorId: str
           <option value="retired">退役</option>
         </select>
         <span className="ml-auto text-[10px] text-muted">{lib.isLoading ? '加载中…' : `${filtered.length} / ${factors.length} 个因子`}</span>
+        <button
+          type="button"
+          onClick={() => setFactoryOpen(true)}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-btn border border-accent/40 bg-accent/10 px-2.5 text-[11px] font-medium text-accent transition-colors hover:bg-accent/20"
+        >
+          <Sparkles className="h-3 w-3" />
+          AI 因子工厂 / 研报提取
+        </button>
         <div className="flex shrink-0 items-center rounded-btn border border-border p-0.5" role="tablist" aria-label="因子库视图">
           {([['library', '因子库'], ['archive', `档案库 ${archivedCount}`]] as const).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)}
@@ -182,6 +192,7 @@ export function FactorLibrary({ onInspect, onEdit }: { onInspect: (factorId: str
       </div>
 
       {detail && <FactorDetailModal item={detail} onClose={() => setDetail(null)} onInspect={onInspect} onEdit={onEdit} />}
+      <FactorFactoryDialog open={factoryOpen} onClose={() => setFactoryOpen(false)} onInspect={onInspect} />
     </div>
   )
 }

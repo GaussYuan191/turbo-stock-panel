@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from collections.abc import Iterator
+from typing import Any
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from app.factors import store
+from app.factors import ai_factory, store
+from app.factors.ai_factory import _trial_panel_clamped
 from app.factors.dsl import FACTOR_COLUMN, compile_formula
 from app.factors.py_expr import compile_python_expression
 from app.factors.registry import (
@@ -19,9 +22,14 @@ from app.factors.registry import (
     get_factor,
     unregister_factor,
 )
+from app.factors.report_extractor import MAX_PDF_BYTES
 from app.market_time import cn_today
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/factors", tags=["factors"])
+
+# 显式导出供外部调用与测试复用
+__all__ = ["_trial_panel_clamped", "router"]
 
 
 @router.get("")
@@ -50,6 +58,7 @@ def list_factors(request: Request, asset_type: str | None = Query(default=None, 
                 "label": spec.label,
                 "group": spec.group,
                 "kind": spec.kind,
+                "lang": spec.lang,
                 "version": spec.version,
                 "formula": spec.formula_text,
                 "direction": spec.direction,
@@ -536,3 +545,171 @@ def update_factor_group(factor_id: str, req: FactorGroupRequest, request: Reques
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     store.save_one(data_dir, target)
     return {"ok": True, "id": factor_id, "group": group}
+
+
+# ── AI 自由因子工厂 & 研报提取 ──────────────────────────────
+
+
+class FactorAiGenerateRequest(BaseModel):
+    topic: str = Field(..., min_length=1, max_length=500)
+    count: int = Field(default=3, ge=1, le=8)
+    asset_type: str = Field(default="stock", pattern="^(stock|etf)$")
+    days: int = Field(default=40, ge=20, le=120)
+    max_repair_rounds: int = Field(default=3, ge=0, le=5)
+
+
+class FactorAiSaveDraftItem(BaseModel):
+    id: str | None = Field(default=None, max_length=48)
+    suggested_id: str | None = Field(default=None, max_length=48)
+    label: str | None = Field(default=None, max_length=32)
+    name: str | None = Field(default=None, max_length=32)
+    group: str = Field(default="AI工厂", max_length=16)
+    lang: str = Field(default="dsl", pattern="^(dsl|python)$")
+    formula: str = Field(..., min_length=1, max_length=4000)
+    description: str = Field(default="", max_length=500)
+    economic_rationale: str = Field(default="", max_length=500)
+    direction: str | None = Field(default=None, pattern="^(high|low|none)$")
+    direction_hint: str | None = Field(default=None, pattern="^(high|low|none)$")
+    provenance: dict[str, Any] = Field(default_factory=dict)
+
+
+class FactorAiSaveDraftsRequest(BaseModel):
+    items: list[FactorAiSaveDraftItem] = Field(..., min_length=1, max_length=20)
+    asset_type: str = Field(default="stock", pattern="^(stock|etf)$")
+
+
+def _require_ai_configured() -> None:
+    from app.services.ai_provider import ai_configured
+
+    if not ai_configured():
+        raise HTTPException(status_code=400, detail="AI 未配置，请先在设置页配置 API Key 与模型")
+
+
+@router.post("/ai/generate")
+async def ai_generate_factors(req: FactorAiGenerateRequest, request: Request) -> dict:
+    """按研究主题生成候选因子, 执行编译自修复、Holdout 钳制试算与相关性去重。"""
+    from app.api.backtest import _get_engine
+
+    _require_ai_configured()
+    data_dir = _data_dir(request)
+    engine = _get_engine(request)
+    try:
+        return await ai_factory.generate_factors_by_topic(
+            req.topic,
+            engine=engine,
+            data_dir=data_dir,
+            count=req.count,
+            asset_type=req.asset_type,
+            days=req.days,
+            max_repair_rounds=req.max_repair_rounds,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("AI 因子工厂生成失败")
+        raise HTTPException(status_code=500, detail="AI 因子生成失败, 请稍后重试") from exc
+
+
+@router.post("/ai/from-report")
+async def ai_factors_from_report(request: Request) -> dict:
+    """从研报 PDF (multipart/form-data) 或文本 (JSON/form) 提取因子并批量钳制试算。"""
+    from app.api.backtest import _get_engine
+
+    _require_ai_configured()
+    data_dir = _data_dir(request)
+    engine = _get_engine(request)
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    text: str | None = None
+    pdf_bytes: bytes | None = None
+    source_name = ""
+    asset_type = "stock"
+    days = 40
+    max_factors = 6
+    max_repair_rounds = 3
+
+    try:
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            asset_type = str(form.get("asset_type") or "stock")
+            if asset_type not in ("stock", "etf"):
+                raise ValueError("asset_type 必须为 stock 或 etf")
+            days = max(20, min(120, int(form.get("days") or 40)))
+            max_factors = max(1, min(12, int(form.get("max_factors") or 6)))
+            max_repair_rounds = max(0, min(5, int(form.get("max_repair_rounds") or 3)))
+            source_name = str(form.get("source_name") or "").strip()
+
+            upload = form.get("file")
+            if upload is not None and hasattr(upload, "read"):
+                raw = await upload.read(MAX_PDF_BYTES + 1)
+                if len(raw) > MAX_PDF_BYTES:
+                    raise ValueError("PDF 文件超过 20 MB 限制")
+                if raw:
+                    pdf_bytes = raw
+                    if not source_name:
+                        source_name = str(getattr(upload, "filename", "") or "report.pdf")
+            raw_text = form.get("text")
+            if pdf_bytes is None and isinstance(raw_text, str) and raw_text.strip():
+                text = raw_text
+                source_name = source_name or "粘贴文本"
+        else:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("请求体必须是 JSON 对象")
+            raw_text = body.get("text")
+            if isinstance(raw_text, str) and raw_text.strip():
+                text = raw_text
+            source_name = str(body.get("source_name") or "粘贴文本").strip()
+            asset_type = str(body.get("asset_type") or "stock")
+            if asset_type not in ("stock", "etf"):
+                raise ValueError("asset_type 必须为 stock 或 etf")
+            days = max(20, min(120, int(body.get("days") or 40)))
+            max_factors = max(1, min(12, int(body.get("max_factors") or 6)))
+            max_repair_rounds = max(0, min(5, int(body.get("max_repair_rounds") or 3)))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"请求解析失败: {exc}") from exc
+
+    if pdf_bytes is None and not text:
+        raise HTTPException(status_code=400, detail="请提供研报文本或上传 PDF 文件")
+
+    try:
+        return await ai_factory.generate_factors_from_report(
+            text=text,
+            pdf_bytes=pdf_bytes,
+            source_name=source_name,
+            engine=engine,
+            data_dir=data_dir,
+            asset_type=asset_type,
+            days=days,
+            max_factors=max_factors,
+            max_repair_rounds=max_repair_rounds,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("研报因子提取失败")
+        raise HTTPException(status_code=500, detail="研报因子提取失败, 请稍后重试") from exc
+
+
+@router.post("/ai/save-drafts")
+def ai_save_factor_drafts(req: FactorAiSaveDraftsRequest, request: Request) -> dict:
+    """服务端二次校验 (fail-closed) 后批量保存 AI 因子为 uf_* draft 草稿。"""
+    from app.api.backtest import _get_engine
+
+    data_dir = _data_dir(request)
+    engine = _get_engine(request)
+    try:
+        result = ai_factory.save_factory_drafts(
+            [item.model_dump() for item in req.items],
+            engine=engine,
+            data_dir=data_dir,
+            asset_type=req.asset_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not result["saved"]:
+        first_err = result["failed"][0]["error"] if result["failed"] else "保存失败"
+        raise HTTPException(status_code=400, detail={"message": first_err, "failed": result["failed"]})
+    return result

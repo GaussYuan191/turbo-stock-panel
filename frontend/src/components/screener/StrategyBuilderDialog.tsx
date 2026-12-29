@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Modal } from '@/components/Modal'
-import { X, Sparkles, Save, Loader2, ChevronLeft, ChevronRight, AlertTriangle, Settings2, FileText, Copy, Check, Terminal } from 'lucide-react'
+import { X, Sparkles, Save, Loader2, ChevronLeft, ChevronRight, AlertTriangle, Settings2, FileText, Copy, Check, Terminal, Trash2, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react'
 import { api, friendlyStreamError } from '@/lib/api'
-import type { AiIterateRound } from '@/lib/api'
+import type { AiIterateMemoryHit, AiIterateRound, AiIterationMemoryEntry } from '@/lib/api'
 import { storage, type DefaultStrategyBasicFilter } from '@/lib/storage'
 import { cn } from '@/lib/cn'
 import { ALL_BOARDS } from './StrategySettingsDialog'
@@ -263,8 +263,15 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
   const supportsIteration = aiStatus?.supports_tools ?? (aiStatus?.provider !== 'codex_cli')
   const [loaded, setLoaded] = useState(false)
   const [iterateEnabled, setIterateEnabled] = useState(false)
+  const [useMemory, setUseMemory] = useState(true)
+  const [rollbackOnRegress, setRollbackOnRegress] = useState(true)
   const [iterateRounds, setIterateRounds] = useState<AiIterateRound[]>([])
   const [iterateDraftId, setIterateDraftId] = useState('')
+  const [iterateBestRound, setIterateBestRound] = useState<number | null>(null)
+  const [iterateRolledBackRounds, setIterateRolledBackRounds] = useState<number[]>([])
+  const [iterateMemoryHits, setIterateMemoryHits] = useState<AiIterateMemoryHit[]>([])
+  const [memoryEntries, setMemoryEntries] = useState<AiIterationMemoryEntry[]>([])
+  const [memoryExpanded, setMemoryExpanded] = useState(false)
   const suppressPersistRef = useRef(false)
   // 迭代落盘的代码基准 (检测用户在编辑器是否改过, 见 handleSave)
   const iterateSavedCodeRef = useRef('')
@@ -273,7 +280,10 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
     setStep(1); setTab('ai'); setName(''); setDescription(''); setDirection('long')
     setExecutionBackend('polars_expr'); setRules(''); setCode(''); setInstruction('')
     setPreviewTab('params'); setStrategyId(''); setSource('ai'); setValidated(false); setError('')
-    setIterateEnabled(false); setIterateRounds([]); setIterateDraftId('')
+    setIterateEnabled(false); setUseMemory(true); setRollbackOnRegress(true)
+    setIterateRounds([]); setIterateDraftId('')
+    setIterateBestRound(null); setIterateRolledBackRounds([]); setIterateMemoryHits([])
+    setMemoryEntries([]); setMemoryExpanded(false)
     iterateSavedCodeRef.current = ''
   }, [])
 
@@ -354,11 +364,33 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
     }
   }
 
+  // 打开 AI 迭代时拉取已存进化记忆 (供折叠栏预览与删除误导性教训)
+  useEffect(() => {
+    if (!open || !iterateEnabled || !useMemory) return
+    let active = true
+    api.strategyAiMemoryList({ limit: 30 })
+      .then(res => { if (active) setMemoryEntries(res.items ?? []) })
+      .catch(() => { if (active) setMemoryEntries([]) })
+    return () => { active = false }
+  }, [open, iterateEnabled, useMemory])
+
+  const handleDeleteMemory = async (entryId: string) => {
+    try {
+      await api.strategyAiMemoryDelete(entryId)
+      setMemoryEntries(prev => prev.filter(item => item.entry_id !== entryId))
+      setIterateMemoryHits(prev => prev.filter(item => item.entry_id !== entryId))
+    } catch (e: any) {
+      setError(String(e?.message ?? '删除教训失败'))
+    }
+  }
+
   // Step 1: 生成
   const handleGenerate = async () => {
     if (!name.trim() || !rules.trim()) return
     if (!aiStatus?.configured) { setError('AI 未配置，请在设置页面配置 API Key'); return }
-    setLoading(true); setError(''); setCode(''); setValidated(false); setIterateRounds([]); setIterateDraftId('')
+    setLoading(true); setError(''); setCode(''); setValidated(false)
+    setIterateRounds([]); setIterateDraftId('')
+    setIterateBestRound(null); setIterateRolledBackRounds([]); setIterateMemoryHits([])
     try {
       if (iterateEnabled) {
         if (!supportsIteration) throw new Error('当前 AI 接入暂不支持自动迭代，可关闭迭代使用普通生成。')
@@ -366,11 +398,15 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
         const result = await api.strategyAiIterate({
           name: name.trim(), description: description.trim(), direction,
           execution_backend: executionBackend, rules: rules.trim(), max_rounds: 4,
+          use_memory: useMemory, rollback_on_regress: rollbackOnRegress,
         })
         setCode(result.final_code)
         iterateSavedCodeRef.current = result.final_code
         setStrategyId(result.draft_strategy_id); setSource('ai')
         setIterateDraftId(result.draft_strategy_id); setIterateRounds(result.rounds ?? [])
+        setIterateBestRound(result.best_round ?? null)
+        setIterateRolledBackRounds(result.rolled_back_rounds ?? [])
+        setIterateMemoryHits(result.memory_hits ?? [])
         setStep(2); setValidated(true)
         const genDesc = parseMetaField(result.final_code, 'description')
         const genRules = parseRules(result.final_code)
@@ -637,7 +673,66 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
                   <div role="status" className="text-[11px] text-muted">当前 AI 接入暂不支持自动迭代，仍可使用普通生成。</div>
                 )}
                 {iterateEnabled && (
-                  <div className="text-[10px] text-muted/60 leading-relaxed">开启后 AI 会先回测再诊断修改，最多迭代 4 轮，耗时更长；结果保存为草稿，仍需你点「保存策略」加入策略池。</div>
+                  <div className="space-y-2 rounded-lg border border-border/40 bg-elevated/30 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-4 text-[11px]">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-secondary select-none">
+                        <input
+                          type="checkbox"
+                          checked={useMemory}
+                          onChange={e => setUseMemory(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-border accent-accent"
+                        />
+                        复用历史教训
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-secondary select-none">
+                        <input
+                          type="checkbox"
+                          checked={rollbackOnRegress}
+                          onChange={e => setRollbackOnRegress(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-border accent-accent"
+                        />
+                        退化自动回滚
+                      </label>
+                    </div>
+                    <div className="text-[10px] text-muted/70 leading-relaxed">
+                      开启后 AI 会先回测再诊断修改，最多迭代 4 轮；若某轮退化/0成交将自动回滚至最优版本；结果保存为草稿，仍需你点「保存策略」。
+                    </div>
+                    {useMemory && memoryEntries.length > 0 && (
+                      <div className="rounded border border-border/50 bg-base/60">
+                        <button
+                          type="button"
+                          onClick={() => setMemoryExpanded(v => !v)}
+                          className="flex w-full items-center justify-between px-2.5 py-1.5 text-[10px] text-secondary hover:text-foreground"
+                        >
+                          <span>已积累 {memoryEntries.length} 条历史正/负知识（迭代时自动检索注入，不含盲测数值）</span>
+                          {memoryExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                        </button>
+                        {memoryExpanded && (
+                          <div className="max-h-36 divide-y divide-border/30 overflow-y-auto border-t border-border/30">
+                            {memoryEntries.map(entry => (
+                              <div key={entry.entry_id} className="flex items-start gap-2 px-2.5 py-1.5 text-[10px]">
+                                <span className={cn(
+                                  'shrink-0 rounded px-1 py-0.5 font-mono text-[9px]',
+                                  entry.outcome === 'improved' ? 'bg-success/10 text-success' : 'bg-danger/10 text-danger',
+                                )}>
+                                  {entry.outcome === 'improved' ? '正知识' : '负知识'}
+                                </span>
+                                <span className="min-w-0 flex-1 break-words text-muted">{entry.lesson || entry.change_summary}</span>
+                                <button
+                                  type="button"
+                                  aria-label="删除该教训"
+                                  onClick={() => void handleDeleteMemory(entry.entry_id)}
+                                  className="shrink-0 rounded p-0.5 text-muted/60 hover:bg-danger/10 hover:text-danger"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
                 {error && <div role="alert" className="text-[11px] text-danger bg-danger/10 border border-danger/20 rounded-lg px-3 py-2">{error}</div>}
                 <button onClick={handleGenerate} disabled={loading || !aiStatus?.configured || (iterateEnabled && !supportsIteration) || !name.trim() || !rules.trim()}
@@ -657,40 +752,117 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
                 </div>
 
                 {iterateRounds.length > 0 && (
-                  <div className="rounded-xl border border-border bg-surface/30 px-3 py-2.5 space-y-1.5">
-                    <div className={`flex items-center gap-1.5 text-[11px] ${iterateRounds.some(r => r.backtest_error || !r.stats) ? 'text-amber-400' : 'text-emerald-400'}`}>
-                      <Terminal className="h-3.5 w-3.5" />
-                      迭代证据（共 {iterateRounds.length} 轮，草稿已保存为 {iterateDraftId}）
+                  <div className="rounded-xl border border-border bg-surface/30 px-3 py-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className={`flex items-center gap-1.5 text-[11px] ${iterateRounds.some(r => r.backtest_error || !r.stats) ? 'text-amber-400' : 'text-emerald-400'}`}>
+                        <Terminal className="h-3.5 w-3.5" />
+                        迭代证据（共 {iterateRounds.length} 轮，草稿已保存为 {iterateDraftId}）
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {iterateBestRound != null && (
+                          <span className="rounded bg-success/15 px-1.5 py-0.5 font-medium text-success">
+                            最优落盘：第 #{iterateBestRound} 轮
+                          </span>
+                        )}
+                        {iterateRolledBackRounds.length > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-500">
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            已回滚 {iterateRolledBackRounds.length} 轮
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[10px] text-muted/50">每轮指标为该轮「改动前」基准回测；末行「最终版回测」为最终代码回测结果</div>
+
+                    {iterateMemoryHits.length > 0 && (
+                      <div className="rounded-lg border border-border/50 bg-base/50">
+                        <button
+                          type="button"
+                          onClick={() => setMemoryExpanded(v => !v)}
+                          className="flex w-full items-center justify-between px-2.5 py-1.5 text-[10px] text-secondary hover:text-foreground"
+                        >
+                          <span>已参考 {iterateMemoryHits.length} 条历史正/负知识</span>
+                          {memoryExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                        </button>
+                        {memoryExpanded && (
+                          <div className="max-h-32 divide-y divide-border/30 overflow-y-auto border-t border-border/30">
+                            {iterateMemoryHits.map(hit => (
+                              <div key={hit.entry_id} className="flex items-start gap-2 px-2.5 py-1.5 text-[10px]">
+                                <span className={cn(
+                                  'shrink-0 rounded px-1 py-0.5 font-mono text-[9px]',
+                                  hit.outcome === 'improved' ? 'bg-success/10 text-success' : 'bg-danger/10 text-danger',
+                                )}>
+                                  {hit.outcome === 'improved' ? '正' : '负'}
+                                </span>
+                                <span className="min-w-0 flex-1 break-words text-muted">{hit.lesson}</span>
+                                <button
+                                  type="button"
+                                  aria-label="删除该教训"
+                                  onClick={() => void handleDeleteMemory(hit.entry_id)}
+                                  className="shrink-0 rounded p-0.5 text-muted/60 hover:bg-danger/10 hover:text-danger"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="text-[10px] text-muted/50">每轮指标为训练期评估；若某轮退化/0成交自动回滚至最优版本</div>
                     <div className="table-scroll">
                       <table className="w-full text-[10px]">
                         <thead className="whitespace-nowrap">
                           <tr className="text-muted/50">
-                            <th className="text-left font-medium py-1 pr-2">轮次</th>
+                            <th className="text-left font-medium py-1 pr-2">轮次 / 状态</th>
                             <th className="text-right font-medium py-1 pr-2">总收益</th>
                             <th className="text-right font-medium py-1 pr-2">最大回撤</th>
                             <th className="text-right font-medium py-1 pr-2">夏普</th>
                             <th className="text-right font-medium py-1 pr-2">胜率</th>
-                            <th className="text-left font-medium py-1">变更说明</th>
+                            <th className="text-left font-medium py-1">假设 / 改动 / 负知识</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {iterateRounds.map(r => (
-                            <tr key={r.round} className="border-t border-border/20">
-                              <td className="py-1 pr-2 text-secondary">#{r.round}</td>
-                              <td className="text-right py-1 pr-2 font-mono">{fmtStat('total_return', r.stats?.total_return)}</td>
-                              <td className="text-right py-1 pr-2 font-mono">{fmtStat('max_drawdown', r.stats?.max_drawdown)}</td>
-                              <td className="text-right py-1 pr-2 font-mono">{fmtStat('sharpe', r.stats?.sharpe)}</td>
-                              <td className="text-right py-1 pr-2 font-mono">{fmtStat('win_rate', r.stats?.win_rate)}</td>
-                              <td className="max-w-xs break-words py-1 text-muted">
-                                <div>{r.change_summary}</div>
-                                {(r.backtest_error || !r.stats) && <div role="alert" className="mt-1 text-danger">
-                                  {r.backtest_error ? `回测失败：${r.backtest_error}` : '未取得回测指标，请重新迭代'}
-                                </div>}
-                              </td>
-                            </tr>
-                          ))}
+                          {iterateRounds.map(r => {
+                            const decision = r.rolled_back ? 'reject' : (r.decision ?? 'baseline')
+                            const badgeMeta = decision === 'accept'
+                              ? { label: '已采纳', cls: 'bg-success/15 text-success' }
+                              : decision === 'reject'
+                                ? { label: '已回滚', cls: 'bg-amber-500/15 text-amber-500' }
+                                : decision === 'error'
+                                  ? { label: '校验失败', cls: 'bg-danger/15 text-danger' }
+                                  : { label: '基线', cls: 'bg-elevated text-secondary' }
+                            const isBest = iterateBestRound === r.round
+                            const d = r.delta_vs_best
+                            const deltaParts: string[] = []
+                            if (d?.sharpe != null) deltaParts.push(`Δ夏普 ${d.sharpe >= 0 ? '+' : ''}${d.sharpe.toFixed(2)}`)
+                            if (d?.max_drawdown != null) deltaParts.push(`Δ回撤 ${d.max_drawdown >= 0 ? '+' : ''}${(d.max_drawdown * 100).toFixed(1)}%`)
+                            if (d?.n_trades != null) deltaParts.push(`Δ交易 ${d.n_trades >= 0 ? '+' : ''}${d.n_trades}`)
+                            return (
+                              <tr key={r.round} className={cn('border-t border-border/20', isBest && 'bg-success/5')}>
+                                <td className="py-1.5 pr-2 align-top whitespace-nowrap">
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-secondary font-mono">#{r.round}</span>
+                                    <span className={cn('rounded px-1 py-0.5 text-[9px] font-medium', badgeMeta.cls)}>{badgeMeta.label}</span>
+                                    {isBest && <span className="rounded bg-success/20 px-1 py-0.5 text-[9px] font-medium text-success">最优</span>}
+                                  </div>
+                                </td>
+                                <td className="text-right py-1.5 pr-2 align-top font-mono">{fmtStat('total_return', r.stats?.total_return)}</td>
+                                <td className="text-right py-1.5 pr-2 align-top font-mono">{fmtStat('max_drawdown', r.stats?.max_drawdown)}</td>
+                                <td className="text-right py-1.5 pr-2 align-top font-mono">{fmtStat('sharpe', r.stats?.sharpe)}</td>
+                                <td className="text-right py-1.5 pr-2 align-top font-mono">{fmtStat('win_rate', r.stats?.win_rate)}</td>
+                                <td className="max-w-xs break-words py-1.5 align-top text-muted space-y-0.5">
+                                  {r.hypothesis && <div><span className="text-secondary">假设：</span>{r.hypothesis}</div>}
+                                  <div><span className="text-secondary">改动：</span>{r.target_change || r.change_summary}</div>
+                                  {deltaParts.length > 0 && <div className="font-mono text-[9px] text-secondary">{deltaParts.join(' · ')}</div>}
+                                  {r.negative_knowledge && <div className="text-amber-500">教训：{r.negative_knowledge}</div>}
+                                  {(r.backtest_error || !r.stats) && <div role="alert" className="text-danger">
+                                    {r.backtest_error ? `回测失败：${r.backtest_error}` : '未取得回测指标，请重新迭代'}
+                                  </div>}
+                                </td>
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>

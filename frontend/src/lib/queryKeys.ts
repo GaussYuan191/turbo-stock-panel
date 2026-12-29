@@ -172,6 +172,7 @@ export const QK = {
     ? ['strategy-link-options', assetType] as const
     : ['strategy-link-options'] as const,
   strategyDetail:       (id: string) => ['strategy-detail', id] as const,
+  strategyAiMemory:     (outcome: string = 'all') => ['strategy-ai-memory', outcome] as const,
 
   // Data / Pipeline
   dataStatus:           ['data-status'] as const,

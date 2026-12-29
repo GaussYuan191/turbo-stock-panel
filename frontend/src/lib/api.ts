@@ -2122,9 +2122,40 @@ export interface StrategyCodeSaveResult {
 /** AI 迭代每一轮的回测证据 (stats 为比率, 0.15 = 15%) */
 export interface AiIterateRound {
   round: number
+  hypothesis?: string
+  target_change?: string
   stats: Record<string, number> | null
   backtest_error?: string | null
+  delta_vs_best?: Partial<Record<'sharpe' | 'max_drawdown' | 'total_return' | 'win_rate' | 'n_trades', number | null>> | null
+  decision?: 'baseline' | 'accept' | 'reject' | 'error'
+  rolled_back?: boolean
+  negative_knowledge?: string
+  code_hash?: string
   change_summary: string
+}
+
+export interface AiIterationMemoryEntry {
+  entry_id: string
+  created_at: string
+  strategy_id: string
+  asset_type: string
+  execution_backend: string
+  prompt_tags: string[]
+  factor_refs: string[]
+  hypothesis: string
+  change_summary: string
+  outcome: 'improved' | 'regressed' | 'invalid' | 'zero_trades' | 'overfit_flag'
+  train_delta: Record<string, number | null>
+  holdout_verdict?: 'passed' | 'warning' | 'overfit' | 'error' | null
+  lesson: string
+}
+
+export interface AiIterateMemoryHit {
+  entry_id: string
+  outcome: string
+  lesson: string
+  holdout_verdict?: string | null
+  score?: number
 }
 
 export interface AiIterateResult {
@@ -2132,6 +2163,10 @@ export interface AiIterateResult {
   rounds: AiIterateRound[]
   final_code: string
   final_meta: Record<string, any>
+  best_round?: number
+  rolled_back_rounds?: number[]
+  memory_hits?: AiIterateMemoryHit[]
+  recorded_lessons?: AiIterationMemoryEntry[]
 }
 
 // ===== Custom Signals (自定义信号) =====
@@ -2850,6 +2885,7 @@ export interface FactorLibraryItem {
   label: string
   group: string
   kind: FactorKind
+  lang?: 'dsl' | 'python'
   version: number
   formula: string
   direction: 'high' | 'low' | 'none'
@@ -2893,6 +2929,76 @@ export interface FactorTrialResponse {
   t_newey_west?: number | null
   ic_series: { date: string; ic: number; n_symbols: number }[]
   message?: string
+}
+
+export interface FactorRepairStep {
+  round: number
+  lang: 'dsl' | 'python'
+  formula: string
+  errors: FactorDslError[]
+  fix_summary: string
+}
+
+export interface FactorFactoryMetrics {
+  ok: boolean
+  n_dates?: number
+  null_ratio?: number | null
+  ic_mean?: number | null
+  ic_std?: number | null
+  ir?: number | null
+  ic_win_rate?: number | null
+  t_newey_west?: number | null
+  message?: string
+  error?: string
+}
+
+export interface FactorFactoryCandidate {
+  suggested_id: string
+  name: string
+  economic_rationale: string
+  math_formula: string
+  direction_hint: 'high' | 'low' | 'none'
+  required_fields: string[]
+  feasible: boolean
+  missing_fields: string[]
+  source_excerpt: string
+  lang: 'dsl' | 'python'
+  formula: string
+  compiled_ok: boolean
+  errors: FactorDslError[]
+  repair_trace: FactorRepairStep[]
+  metrics: FactorFactoryMetrics | null
+  max_corr_with_existing: number | null
+  most_similar_factor: string | null
+  passed_screen: boolean
+  screen_status: 'passed' | 'high_corr' | 'weak_signal' | 'high_null' | 'infeasible' | 'compile_failed' | 'trial_failed'
+  screen_reasons: string[]
+}
+
+export interface FactorFactoryResponse {
+  ok: boolean
+  mode: 'topic' | 'report'
+  source_type?: 'text' | 'pdf'
+  source_name: string
+  page_count?: number | null
+  chunks_total?: number
+  chunks_relevant?: number
+  skipped_reason?: string | null
+  asset_type: 'stock' | 'etf'
+  days: number
+  effective_end: string
+  vault_clamped: boolean
+  cutoff_date?: string | null
+  vault_warning?: string | null
+  n_trialed: number
+  n_passed: number
+  candidates: FactorFactoryCandidate[]
+}
+
+export interface FactorSaveDraftsResponse {
+  ok: boolean
+  saved: { id: string; label: string; lang: 'dsl' | 'python'; status: string; version: number }[]
+  failed: { index: number; id: string; error: string }[]
 }
 
 export interface GroupStat {
@@ -5922,6 +6028,59 @@ export const api = {
       { method: 'POST' },
     ),
 
+  factorAiGenerate: (payload: {
+    topic: string
+    count?: number
+    asset_type?: 'stock' | 'etf'
+    days?: number
+    max_repair_rounds?: number
+  }) =>
+    request<FactorFactoryResponse>('/api/factors/ai/generate', {
+      method: 'POST',
+      timeoutMs: null,
+      body: JSON.stringify(payload),
+    }),
+
+  factorAiFromReportText: (payload: {
+    text: string
+    source_name?: string
+    asset_type?: 'stock' | 'etf'
+    days?: number
+    max_factors?: number
+    max_repair_rounds?: number
+  }) =>
+    request<FactorFactoryResponse>('/api/factors/ai/from-report', {
+      method: 'POST',
+      timeoutMs: null,
+      body: JSON.stringify(payload),
+    }),
+
+  factorAiFromReportPdf: (formData: FormData) =>
+    request<FactorFactoryResponse>('/api/factors/ai/from-report', {
+      method: 'POST',
+      timeoutMs: null,
+      body: formData,
+    }),
+
+  factorAiSaveDrafts: (payload: {
+    items: {
+      id?: string
+      suggested_id?: string
+      label: string
+      group?: string
+      lang: 'dsl' | 'python'
+      formula: string
+      description?: string
+      direction?: 'high' | 'low' | 'none'
+      provenance?: Record<string, unknown>
+    }[]
+    asset_type?: 'stock' | 'etf'
+  }) =>
+    request<FactorSaveDraftsResponse>('/api/factors/ai/save-drafts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   factorRun: (payload: {
     factor_name: string
     symbols?: string[] | null
@@ -7830,12 +7989,32 @@ export const api = {
     rules?: string
     execution_backend?: 'polars_expr' | 'matrix_native' | 'minute_filter'
     max_rounds?: number
+    use_memory?: boolean
+    rollback_on_regress?: boolean
+    asset_type?: 'stock' | 'etf'
   }) =>
     request<AiIterateResult>('/api/strategies/ai/iterate', {
       method: 'POST',
       timeoutMs: null,
       body: JSON.stringify(payload),
     }),
+
+  strategyAiMemoryList: (params?: { limit?: number; outcome?: string; asset_type?: 'stock' | 'etf' }) => {
+    const qs = new URLSearchParams()
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.outcome && params.outcome !== 'all') qs.set('outcome', params.outcome)
+    if (params?.asset_type) qs.set('asset_type', params.asset_type)
+    const suffix = qs.toString()
+    return request<{ items: AiIterationMemoryEntry[]; total: number }>(
+      `/api/strategies/ai/memory${suffix ? `?${suffix}` : ''}`,
+    )
+  },
+
+  strategyAiMemoryDelete: (entryId: string) =>
+    request<{ ok: boolean; entry_id: string }>(
+      `/api/strategies/ai/memory/${encodeURIComponent(entryId)}`,
+      { method: 'DELETE' },
+    ),
 }
 
 // ===== Pipeline =====
