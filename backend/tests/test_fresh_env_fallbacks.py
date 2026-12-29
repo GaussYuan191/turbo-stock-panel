@@ -440,3 +440,17 @@ def test_daily_data_signature_tracks_instruments_and_financials(tmp_path):
     metrics.write_bytes(b"metrics-v2-with-ratios-and-more")
     sig3 = daily_data_signature(tmp_path, "stock")
     assert sig3 != sig2
+
+
+def test_automatic_bootstrap_policy_respects_default_explicit_off_and_test_process(monkeypatch):
+    from app.services.auto_bootstrap import automatic_bootstrap_enabled
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("TSP_AUTO_BOOTSTRAP", raising=False)
+    assert automatic_bootstrap_enabled()
+    monkeypatch.setenv("TSP_AUTO_BOOTSTRAP", "0")
+    assert not automatic_bootstrap_enabled()
+    monkeypatch.setenv("TSP_AUTO_BOOTSTRAP", "1")
+    assert automatic_bootstrap_enabled()
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "offline test")
+    assert not automatic_bootstrap_enabled()

@@ -298,11 +298,16 @@ async def _application_lifespan(app: FastAPI):
             for future in futures:
                 future.result()
 
-    threading.Thread(
-        target=_bootstrap_instruments_if_empty,
-        name="instruments-bootstrap",
-        daemon=True,
-    ).start()
+    from app.services.auto_bootstrap import automatic_bootstrap_enabled
+
+    # Respect the same offline/test setting as the delayed bootstrap below.
+    # Otherwise first-launch HTTP workers can outlive an otherwise clean exit.
+    if automatic_bootstrap_enabled():
+        threading.Thread(
+            target=_bootstrap_instruments_if_empty,
+            name="instruments-bootstrap",
+            daemon=True,
+        ).start()
 
     # 发布完整冻结快照后再启动行情与监控线程，避免首批事件使用未完成的注册表。
     from app.extensions.packages import start_managed_extensions

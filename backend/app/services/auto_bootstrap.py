@@ -243,10 +243,15 @@ def _run_tracked_pipeline(app_state, repo, capset) -> bool:
         invalidate_storage_cache()
 
 
+def automatic_bootstrap_enabled() -> bool:
+    """Shared opt-out for both startup stages; explicit on-demand sync stays available."""
+    return not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("TSP_AUTO_BOOTSTRAP", "1") != "0"
+
+
 def start_auto_bootstrap(app_state) -> threading.Event:
     """在后台 daemon 线程启动新环境缺失数据自动补齐；pytest 或显式关闭时跳过。"""
     stop_event = threading.Event()
-    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("TSP_AUTO_BOOTSTRAP", "1") == "0":
+    if not automatic_bootstrap_enabled():
         return stop_event
 
     def _runner() -> None:

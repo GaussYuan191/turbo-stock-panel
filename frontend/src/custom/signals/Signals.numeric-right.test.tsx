@@ -81,7 +81,8 @@ it('信号库页: 数字右值条件不再触发错误边界, 正常渲染', asy
       <Signals />
     </ExtensionBoundary>,
   )
-  await new Promise(r => setTimeout(r, 120))
+  // React Query notifies asynchronously; wait for the observable loaded row, not a fixed sleep.
+  await vi.waitFor(() => expect(container!.textContent).toContain('残月入场'), { timeout: 3000 })
   expect(container!.textContent).not.toContain('暂时不可用')
   expect(container!.textContent).toContain('信号库')
   // 数字右值条件正常显示 (不再因 .startsWith 崩溃)
@@ -96,7 +97,7 @@ it('条件编辑器: 数字右值不抛错, 常量输入正常挂载', async () 
       options={fixtures.options as any}
     />,
   )
-  await new Promise(r => setTimeout(r, 50))
+  await vi.waitFor(() => expect(container!.querySelector('input[type="number"]')).not.toBeNull(), { timeout: 3000 })
   const input = container!.querySelector('input[type="number"]') as HTMLInputElement
   expect(input).not.toBeNull()
   expect(input.value).toBe('0.6')

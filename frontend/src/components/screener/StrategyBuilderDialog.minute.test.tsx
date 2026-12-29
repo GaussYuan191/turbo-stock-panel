@@ -13,6 +13,7 @@ vi.mock('@/lib/api', () => ({
     strategyAiStatus: vi.fn(async () => ({ configured: true })),
     strategyBuildStream: vi.fn(),
     strategyAiIterate: vi.fn(),
+    strategyAiMemoryList: vi.fn(async () => ({ items: [], total: 0 })),
   },
 }))
 
@@ -85,7 +86,9 @@ it('passes the selected backend through automatic iteration', async () => {
   })
   await render()
   await click('一分钟策略')
+  expect(api.strategyAiMemoryList).not.toHaveBeenCalled()
   await click('AI 迭代（')
+  expect(api.strategyAiMemoryList).toHaveBeenCalledWith({ limit: 30 })
   await click('AI 迭代生成')
   expect(api.strategyAiIterate).toHaveBeenCalledWith(expect.objectContaining({ execution_backend: 'minute_filter' }))
 })

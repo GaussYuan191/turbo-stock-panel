@@ -13,16 +13,30 @@ from app.plugins.public_cn import provider as module
 def make_provider():
     providers = []
 
-    def make(handler):
+    def make(handler, *, realtime_handler=None):
         provider = module.PublicChinaProvider()
         provider.close()
         provider._client = httpx.Client(transport=httpx.MockTransport(handler))
+        provider._realtime_client = httpx.Client(transport=httpx.MockTransport(realtime_handler or handler))
         providers.append(provider)
         return provider
 
     yield make
     for provider in providers:
         provider.close()
+
+
+def test_priority_and_bulk_queries_stay_on_distinct_connection_pools(make_provider):
+    calls = []
+    def answer(label):
+        def handler(_request):
+            calls.append(label)
+            return httpx.Response(200, text=label)
+        return handler
+    provider = make_provider(answer("bulk"), realtime_handler=answer("realtime"))
+    assert provider._get("https://example.test/data", "", priority=True).text == "realtime"
+    assert provider._get("https://example.test/data", "").text == "bulk"
+    assert calls == ["realtime", "bulk"]
 
 
 def test_realtime_and_depth_preserve_quote_units_and_time(make_provider):

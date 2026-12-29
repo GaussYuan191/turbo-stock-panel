@@ -13,6 +13,8 @@ vi.mock('@/lib/api', () => ({
     strategyAiStatus: vi.fn(),
     strategyBuildStream: vi.fn(),
     strategyAiIterate: vi.fn(),
+    strategyAiMemoryList: vi.fn(),
+    strategyAiMemoryDelete: vi.fn(),
   },
 }))
 
@@ -23,6 +25,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   localStorage.clear()
   vi.resetAllMocks()
+  vi.mocked(api.strategyAiMemoryList).mockResolvedValue({ items: [], total: 0 })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -103,4 +106,33 @@ it('does not advertise Codex iteration against an older backend without capabili
     has_model: true, provider: 'codex_cli' })
   await render()
   expect(button('AI 迭代（').disabled).toBe(true)
+})
+
+it('previews and deletes stored lessons and respects opting out of iteration memory', async () => {
+  const entry = {
+    entry_id: 'lesson_1', created_at: '2026-01-05T10:00:00Z', strategy_id: 'ai_tools',
+    asset_type: 'stock', execution_backend: 'minute_filter', prompt_tags: [], factor_refs: [],
+    hypothesis: '', change_summary: '', outcome: 'zero_trades' as const, train_delta: {},
+    lesson: '过窄的过滤条件会排除全部样本',
+  }
+  vi.mocked(api.strategyAiMemoryList).mockResolvedValueOnce({ items: [entry], total: 1 })
+  vi.mocked(api.strategyAiMemoryDelete).mockResolvedValueOnce({ ok: true, entry_id: entry.entry_id })
+  await render()
+  expect(api.strategyAiMemoryList).not.toHaveBeenCalled()
+  await act(async () => button('AI 迭代（').click())
+  expect(api.strategyAiMemoryList).toHaveBeenCalledWith({ limit: 30 })
+  await act(async () => button('已积累 1 条').click())
+  expect(container.textContent).toContain(entry.lesson)
+  const remove = container.querySelector<HTMLButtonElement>('button[aria-label="删除该教训"]')
+  expect(remove).not.toBeNull()
+  await act(async () => remove!.click())
+  expect(api.strategyAiMemoryDelete).toHaveBeenCalledWith(entry.entry_id)
+  expect(container.textContent).not.toContain(entry.lesson)
+  const label = [...container.querySelectorAll('label')].find(el => el.textContent?.includes('复用历史教训'))
+  const toggle = label?.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  expect(toggle?.checked).toBe(true)
+  await act(async () => toggle!.click())
+  expect(api.strategyAiMemoryList).toHaveBeenCalledTimes(1)
+  await act(async () => button('AI 迭代生成').click())
+  expect(api.strategyAiIterate).toHaveBeenCalledWith(expect.objectContaining({ use_memory: false }))
 })
