@@ -122,7 +122,10 @@ def test_persist_paused_refcount_and_keeps_live_cache_and_sse(monkeypatch):
     monkeypatch.setattr(qs, "_broadcast_quote_updated", lambda: broadcasts.append(1))
     monkeypatch.setattr("app.services.quote_service._persist_last_fetch", lambda _ts: None)
 
-    ts_ms = int(datetime(2026, 12, 29, 10, 30, tzinfo=CN_TZ).timestamp() * 1000)
+    now = datetime(2026, 12, 29, 10, 30, tzinfo=CN_TZ)
+    # Persist only quotes from today's Shanghai session, even when CI runs on a later day.
+    monkeypatch.setattr("app.services.quote_service.cn_today", lambda: now.date())
+    ts_ms = int(now.timestamp() * 1000)
     records = [
         {"symbol": "600519.SH", "name": "贵州茅台", "last_price": 1500.0, "prev_close": 1480.0, "volume": 1000.0, "amount": 1.5e8, "change_pct": 0.0135, "change_amount": 20.0, "timestamp": ts_ms},
         {"symbol": "510300.SH", "name": "沪深300ETF", "last_price": 4.2, "prev_close": 4.1, "volume": 5000.0, "amount": 2.1e7, "change_pct": 0.0244, "change_amount": 0.1, "timestamp": ts_ms},
