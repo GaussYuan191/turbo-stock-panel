@@ -287,6 +287,34 @@ def test_full_app_registers_managed_packages_before_quote_service_starts(tmp_pat
 from fastapi.testclient import TestClient
 from app.main import app, QuoteService
 from app.services import data_publish
+import json
+import threading
+import httpx
+from app.plugins.public_cn.provider import PublicChinaProvider
+from app.plugins.public_cn.sectors import _CATALOGS, _MEMBERS_URL
+from app.services.ext_pull import pull_scheduler
+# Replace only the remote transport: both real schedulers and both nested
+# provider pools run. Hold the first batch until shutdown has started.
+entered = threading.Event()
+release = threading.Event()
+member_calls = []
+def fixture_get(self, url, referer, params=None, **kwargs):
+    for catalog, _, prefix in _CATALOGS.values():
+        if url == catalog:
+            data = {f"{prefix}{i}": f"{prefix}{i},test{i},1" for i in range(18)}
+            return httpx.Response(200, content=json.dumps(data).encode())
+    if url == _MEMBERS_URL:
+        member_calls.append(params["node"])
+        entered.set()
+        assert release.wait(10), "scheduler did not begin shutdown"
+        return httpx.Response(200, json=[{"symbol": "sh600000", "name": "fixture"}])
+    return httpx.Response(200, json=[])
+PublicChinaProvider._get = fixture_get
+original_stop = pull_scheduler.stop
+def release_after_stop():
+    original_stop()
+    threading.Timer(0.25, release.set).start()
+pull_scheduler.stop = release_after_stop
 bootstrap_calls = []
 def offline_probe(_repo, asset, **_kwargs):
     bootstrap_calls.append(asset)
@@ -302,6 +330,8 @@ QuoteService.boot_check = check_ready
 with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 12345)) as client:
     assert "frontend shell" in client.get("/").text
     assert client.get("/api/extensions/demo.research/status").json() == {"version": "1.0.0"}
+    assert entered.wait(5), "real sector collector never started"
+assert 1 <= len(member_calls) <= 6, f"requested additional boards after shutdown: {member_calls}"
 assert not bootstrap_calls, f"offline mode unexpectedly started auto downloads: {bootstrap_calls}"
 """
     env = {**os.environ, "DATA_DIR": str(tmp_path), "STATIC_DIR": str(static_dir), "TICKFLOW_API_KEY": "", "AI_API_KEY": "",

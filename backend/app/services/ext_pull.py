@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from app.extensions.collector_cancellation import collector_run_scope
 from app.extensions.contracts import (
     BACKEND_EXTENSION_API_VERSION,
     ExtCollectorContext,
@@ -518,10 +519,11 @@ async def run_collector(
         market=CoreMarketAccess(Path(data_dir), repo),
     )
     timeout = pull.timeout_seconds or 30
-    result = await asyncio.wait_for(
-        asyncio.to_thread(registered.implementation.collect, ctx),
-        timeout=timeout,
-    )
+    with collector_run_scope():
+        result = await asyncio.wait_for(
+            asyncio.to_thread(registered.implementation.collect, ctx),
+            timeout=timeout,
+        )
     if not isinstance(result, ExtCollectorResult):
         raise TypeError(
             f"采集器 '{pull.collector}' 返回类型错误: 期望 ExtCollectorResult, 实际 {type(result).__name__}"

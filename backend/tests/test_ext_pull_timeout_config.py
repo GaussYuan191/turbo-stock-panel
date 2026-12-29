@@ -110,3 +110,39 @@ async def test_detect_url_timeout_defaults_to_30(monkeypatch):
 
     await ext_api.detect_url(ext_api.DetectUrlReq(url="https://x", response_path="items"))
     assert _FakeClient.last_timeout == 30
+
+
+@pytest.mark.parametrize("end", ["timeout", "cancel"])
+async def test_cooperative_collector_is_stopped_and_no_result_escapes(tmp_path, end):
+    import asyncio
+    import threading
+    from datetime import date
+
+    from app.extensions.collector_cancellation import current_collector_stop
+    from app.extensions.contracts import ExtCollectorResult
+
+    started, stopped = threading.Event(), threading.Event()
+
+    def collect(_context):
+        stop = current_collector_stop.get()
+        assert stop is not None
+        started.set()
+        if stop.wait(5):
+            stopped.set()
+        return ExtCollectorResult(rows=({"not_for_publication": True},))
+
+    registry = SimpleNamespace(get_ext_collector=lambda _id: SimpleNamespace(
+        implementation=SimpleNamespace(collect=collect),
+    ))
+    pull = SimpleNamespace(collector="test", collector_params={}, timeout_seconds=1 if end == "timeout" else 30)
+    task = asyncio.create_task(ext_pull.run_collector(
+        SimpleNamespace(id="test", pull=pull), date(2026, 1, 1), tmp_path,
+        app_state=SimpleNamespace(extension_registry=registry),
+    ))
+    assert await asyncio.to_thread(started.wait, 3)
+    if end == "cancel":
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if end == "cancel" else TimeoutError):
+        await task
+    assert await asyncio.to_thread(stopped.wait, 2)
+    assert current_collector_stop.get() is None

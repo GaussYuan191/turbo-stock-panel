@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 from app.data_providers.base import ProviderRequestError
+from app.extensions.collector_cancellation import current_collector_stop
 
 _REFERER = "https://finance.sina.com.cn/"
 _CATALOGS = {
@@ -87,19 +88,31 @@ def _members(get, code: str, *, ascending: bool = True) -> dict[str, str]:
 
 def get_memberships(get, kind: str) -> list[dict]:
     """Return one row per listed stock, with all memberships of the requested kind."""
-    boards = _catalog(get, kind)
+    stop = current_collector_stop.get()
+
+    def active_get(url, referer, params):
+        # The HTTP client already bounds individual requests. Do not start the
+        # next page or board after a pull timeout or application shutdown.
+        if stop is not None and stop.is_set():
+            raise CancelledError("Sector membership pull cancelled")
+        response = get(url, referer, params)
+        if stop is not None and stop.is_set():
+            raise CancelledError("Sector membership pull cancelled")
+        return response
+
+    boards = _catalog(active_get, kind)
     names = {}
     memberships = defaultdict(set)
 
     def load_board(board: tuple[str, str]) -> dict[str, str]:
         code, _ = board
         try:
-            return _members(get, code)
+            return _members(active_get, code)
         except _OverlappingPagesError:
             # 分页重叠可能同时漏标的，反向重新取该板块，而不是对缺损结果去重。
             # Partial snapshots carry no coverage metadata. Propagate failures so
             # the collector cannot publish an incomplete board list as complete.
-            return _members(get, code, ascending=False)
+            return _members(active_get, code, ascending=False)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = pool.map(load_board, boards)
