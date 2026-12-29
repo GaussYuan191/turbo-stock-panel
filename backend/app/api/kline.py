@@ -2118,7 +2118,8 @@ async def repair_daily(request: Request):
             def _run() -> dict:
                 # 修正运行期间暂停实时行情, 防止覆写同一批 parquet 竞态
                 if qs:
-                    with qs.paused():
+                    pause_ctx = qs.persist_paused(("stock",)) if hasattr(qs, "persist_paused") else qs.paused()
+                    with pause_ctx:
                         return run_repair_daily(repo, capset, start_date, on_progress=progress)
                 return run_repair_daily(repo, capset, start_date, on_progress=progress)
 

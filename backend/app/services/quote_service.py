@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -285,6 +286,8 @@ class QuoteService:
     DEFAULT_INTERVAL = 6.0
     MAX_INTERVAL = 60.0
 
+    _PERSIST_ASSETS = ("stock", "etf", "index")
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         # 生命周期锁: 串行化 start/stop/enable 的 check-then-act。两个并发开关
@@ -307,6 +310,8 @@ class QuoteService:
         # 与 _enabled 不同 — pause 不改 preferences、不 stop 线程, 仅让轮询循环跳过取数;
         # 进程重启后 _paused 归零, 从 preferences 恢复真实开关态, 无"假关闭"副作用。
         self._paused = False
+        self._persist_pause_counts: dict[str, int] = {a: 0 for a in self._PERSIST_ASSETS}
+        self._live_quotes_cache: dict[str, dict] = {}
         self._interval = self.DEFAULT_INTERVAL
         self._thread: threading.Thread | None = None
         self._repo = None          # 延迟注入, 避免循环导入
@@ -460,6 +465,182 @@ class QuoteService:
             yield
         finally:
             self.resume()
+
+    def _get_lock(self) -> threading.Lock:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._lock = lock
+        return lock
+
+    def _get_persist_pause_counts(self) -> dict[str, int]:
+        counts = getattr(self, "_persist_pause_counts", None)
+        if counts is None:
+            counts = {a: 0 for a in self._PERSIST_ASSETS}
+            self._persist_pause_counts = counts
+        return counts
+
+    def _normalize_persist_assets(self, assets=None) -> tuple[str, ...]:
+        if assets is None:
+            return self._PERSIST_ASSETS
+        valid = tuple(dict.fromkeys(a for a in assets if a in self._PERSIST_ASSETS))
+        return valid or self._PERSIST_ASSETS
+
+    def pause_persist(self, assets=None) -> None:
+        """仅暂停指定资产的历史分区落盘; 轮询拉取、内存快照与 SSE 广播继续运行。"""
+        targets = self._normalize_persist_assets(assets)
+        entered: list[str] = []
+        with self._get_lock():
+            counts = self._get_persist_pause_counts()
+            for asset in targets:
+                prev = counts.get(asset, 0)
+                counts[asset] = prev + 1
+                if prev == 0:
+                    entered.append(asset)
+        if entered:
+            logger.info("行情落盘已临时暂停 (%s), 实时展示与 SSE 保持运行", ", ".join(entered))
+
+    def resume_persist(self, assets=None) -> None:
+        """恢复指定资产的历史分区落盘 (与 pause_persist 成对使用, 引用计数)。"""
+        targets = self._normalize_persist_assets(assets)
+        resumed: list[str] = []
+        with self._get_lock():
+            counts = self._get_persist_pause_counts()
+            for asset in targets:
+                prev = counts.get(asset, 0)
+                if prev <= 0:
+                    counts[asset] = 0
+                    continue
+                counts[asset] = prev - 1
+                if prev == 1:
+                    resumed.append(asset)
+        if resumed:
+            logger.info("行情落盘已恢复 (%s)", ", ".join(resumed))
+
+    def is_persist_paused(self, asset: str | None = None) -> bool:
+        """判断指定资产 (或任一资产) 是否处于临时暂停落盘状态。"""
+        with self._get_lock():
+            counts = self._get_persist_pause_counts()
+            if asset is not None:
+                return counts.get(asset, 0) > 0
+            return any(v > 0 for v in counts.values())
+
+    @contextmanager
+    def persist_paused(self, assets=None):
+        """上下文管理器: 同步/修补期间仅挂起落盘, 不中断自选/看板实时行情。"""
+        targets = self._normalize_persist_assets(assets)
+        self.pause_persist(targets)
+        try:
+            yield
+        finally:
+            self.resume_persist(targets)
+
+    def clear_live_cache(self) -> None:
+        """清空内存实时快照缓存 (仅用于 clear_data 等彻底清库场景)。"""
+        with self._get_lock():
+            self._live_quotes_cache = {}
+            self._index_quotes_cache = None
+
+    @staticmethod
+    def _normalize_live_quote_record(record: dict, asset_type: str, fallback_date: str) -> dict | None:
+        symbol = record.get("symbol")
+        if not symbol:
+            return None
+        try:
+            price = float(record.get("last_price"))
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(price) or price <= 0:
+            return None
+
+        def _opt_float(val):
+            if val is None:
+                return None
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return None
+            return f if math.isfinite(f) else None
+
+        ts_val = _opt_float(record.get("timestamp"))
+        if ts_val is not None and ts_val > 0:
+            try:
+                quote_date = datetime.fromtimestamp(ts_val / 1000, CN_TZ).date().isoformat()
+            except (OverflowError, OSError, ValueError):
+                quote_date = fallback_date
+                ts_val = None
+        else:
+            quote_date = fallback_date
+            ts_val = None
+
+        return {
+            "symbol": str(symbol),
+            "name": record.get("name"),
+            "asset_type": asset_type,
+            "close": price,
+            "last_price": price,
+            "raw_close": price,
+            "prev_close": _opt_float(record.get("prev_close")),
+            "open": _opt_float(record.get("open")),
+            "high": _opt_float(record.get("high")),
+            "low": _opt_float(record.get("low")),
+            "volume": _opt_float(record.get("volume")),
+            "amount": _opt_float(record.get("amount")),
+            "change_pct": _opt_float(record.get("change_pct")),
+            "change_amount": _opt_float(record.get("change_amount")),
+            "amplitude": _opt_float(record.get("amplitude")),
+            "turnover_rate": _opt_float(record.get("turnover_rate")),
+            "quote_ts": ts_val,
+            "timestamp": ts_val,
+            "date": quote_date,
+        }
+
+    def _update_live_quotes_cache(self, records_by_asset: dict[str, list[dict]], fetched_at_ms: float) -> None:
+        fallback_date = cn_today().isoformat()
+        updates: dict[str, dict] = {}
+        for asset_type, records in records_by_asset.items():
+            for rec in records:
+                item = self._normalize_live_quote_record(rec, asset_type, fallback_date)
+                if item is None:
+                    continue
+                if item["timestamp"] is None and fetched_at_ms > 0:
+                    item["timestamp"] = fetched_at_ms
+                    item["quote_ts"] = fetched_at_ms
+                updates[item["symbol"]] = item
+        if not updates:
+            return
+        with self._get_lock():
+            cache = getattr(self, "_live_quotes_cache", None)
+            if cache is None:
+                cache = {}
+                self._live_quotes_cache = cache
+            cache.update(updates)
+
+    def get_live_quotes(self, symbols=None, *, asset_type: str | None = None) -> dict[str, dict]:
+        """读取内存实时报价快照 (change_pct 保持小数口径)。"""
+        with self._get_lock():
+            cache = getattr(self, "_live_quotes_cache", None)
+            if not cache:
+                return {}
+            if symbols is not None:
+                wanted = [s for s in symbols if s]
+                return {
+                    s: row.copy()
+                    for s in wanted
+                    if (row := cache.get(s)) is not None and (asset_type is None or row.get("asset_type") == asset_type)
+                }
+            return {
+                s: row.copy()
+                for s, row in cache.items()
+                if asset_type is None or row.get("asset_type") == asset_type
+            }
+
+    def get_live_quotes_frame(self, asset_type: str = "stock") -> pl.DataFrame:
+        """以 DataFrame 形态返回指定资产的内存实时报价快照 (供看板冷启动兜底)。"""
+        rows = list(self.get_live_quotes(asset_type=asset_type).values())
+        if not rows:
+            return pl.DataFrame()
+        return pl.DataFrame(rows, infer_schema_length=None)
 
     def boot_check(self) -> None:
         """启动时检查 preferences，若 enabled 则自动启动。
@@ -725,6 +906,10 @@ class QuoteService:
             "enabled": self._enabled,
             "running": self._running,
             "paused": self._paused,
+            "persist_paused": self.is_persist_paused(),
+            "persist_paused_assets": sorted(
+                a for a, c in self._get_persist_pause_counts().items() if c > 0
+            ),
             "mode": mode,
             "realtime_allowed": mode != "none",
             "interval_s": self._interval,
@@ -1207,6 +1392,11 @@ class QuoteService:
             else:
                 logger.info("指数本轮获取失败,沿用上轮缓存: %d 只", self._index_symbol_count)
 
+        self._update_live_quotes_cache(
+            {"stock": stock_records, "etf": etf_records, "index": index_records},
+            fetched_at,
+        )
+
         _persist_last_fetch(fetched_at)
         logger.info("行情刷新: %d 只股票, %d 只ETF, %d 只指数, 耗时 %.0fms", len(stock_records), len(etf_records), len(index_records), fetch_ms)
 
@@ -1223,9 +1413,22 @@ class QuoteService:
         # 轮询放量状态更新 (volume_delta 规则的差值来源)
         self._update_volume_delta(stock_records, fetched_at)
 
+        stock_persist = not self.is_persist_paused("stock")
+        etf_persist = not self.is_persist_paused("etf")
+        index_persist = not self.is_persist_paused("index")
+        skipped_assets = [
+            name
+            for name, allow in (("stock", stock_persist), ("etf", etf_persist), ("index", index_persist))
+            if not allow
+        ]
+        if skipped_assets:
+            logger.debug("行情落盘暂停中 (%s), 仅更新内存快照并推送 SSE", ", ".join(skipped_assets))
+
+        daily_df = self._build_daily(stock_records) if stock_persist else pl.DataFrame()
+        etf_daily_df = self._build_daily(etf_records) if etf_persist else pl.DataFrame()
+
         # ---- 写 kline_daily (不复权原始价格, 只有 OHLCV) ----
-        daily_df = self._build_daily(stock_records)
-        if not daily_df.is_empty() and self._repo:
+        if stock_persist and not daily_df.is_empty() and self._repo:
             try:
                 if partial_assets and "stock" in partial_assets:
                     self._repo.merge_live_daily_asset("stock", daily_df)
@@ -1234,8 +1437,7 @@ class QuoteService:
             except Exception as e:  # noqa: BLE001
                 logger.warning("日K写盘失败: %s", e)
 
-        etf_daily_df = self._build_daily(etf_records)
-        if not etf_daily_df.is_empty() and self._repo:
+        if etf_persist and not etf_daily_df.is_empty() and self._repo:
             try:
                 if partial_assets and "etf" in partial_assets:
                     self._repo.merge_live_daily_asset("etf", etf_daily_df)
@@ -1245,21 +1447,22 @@ class QuoteService:
                 logger.warning("ETF 日K写盘失败: %s", e)
 
         # ---- 构建 API 直接值的补充表 (不写 daily, 只用于 enriched 计算) ----
-        quote_extra = self._build_quote_extra(stock_records)
-        etf_quote_extra = self._build_quote_extra(etf_records)
+        quote_extra = self._build_quote_extra(stock_records) if stock_persist else None
+        etf_quote_extra = self._build_quote_extra(etf_records) if etf_persist else None
 
         # ---- 增量计算 enriched + 写盘 + 更新缓存 ----
-        if not daily_df.is_empty() and self._repo:
+        if stock_persist and not daily_df.is_empty() and self._repo:
             self._flush_live_enriched(daily_df, quote_extra, asset_type="stock",
                                       merge=bool(partial_assets and "stock" in partial_assets))
-        if not etf_daily_df.is_empty() and self._repo:
+        if etf_persist and not etf_daily_df.is_empty() and self._repo:
             self._flush_live_enriched(etf_daily_df, etf_quote_extra, asset_type="etf",
                                       merge=bool(partial_assets and "etf" in partial_assets))
+
         # ---- 指数: 核心四只每轮已显式拉取, 与股票/ETF 同口径 merge 写盘 ----
         # 不能再门控 has_asset_rules("index"): 默认配置无指数监控规则, 否则
         # 盘中 kline_index_enriched 停在上一交易日, 读侧守卫直接跳过不注入。
         # 指数为按码显式拉取 (部分标的) → merge 不截断分区。
-        if self._repo:
+        if index_persist and self._repo:
             index_daily_df = self._build_daily(index_records)
             if not index_daily_df.is_empty():
                 try:
@@ -1268,12 +1471,14 @@ class QuoteService:
                     logger.warning("指数日K写盘失败: %s", e)
                 self._flush_live_enriched(index_daily_df, self._build_quote_extra(index_records), asset_type="index", merge=True)
 
-        # ---- 通知 SSE ----
+        # ---- 通知 SSE (无论是否暂停落盘都推送, 保证前端自选/看板不断流) ----
         self._broadcast_quote_updated()
 
         # ---- 策略监控 + 告警评估 ----
         # 由调用方 (_fetch_quotes) 持 _evaluate_lock 在取数锁外执行;
-        # 返回本轮快照 (daily_df, quote_extra) 作为评估输入
+        # 返回本轮快照 (daily_df, quote_extra) 作为评估输入; 股票落盘暂停期间跳过。
+        if not stock_persist or daily_df.is_empty():
+            return None
         return daily_df, quote_extra
 
     # ================================================================

@@ -876,16 +876,23 @@ def watchlist_enriched(
     df = df.sort("_sort_order").drop("_sort_order")
 
     rows = df.to_dicts()
+    from app.services.page_quotes import is_newer
     from app.services.quote_freshness import QuoteFreshness
 
     freshness = QuoteFreshness.for_request(request)
+    qs = getattr(request.app.state, "quote_service", None)
+    live_map = (
+        qs.get_live_quotes(symbols)
+        if qs is not None and callable(getattr(qs, "get_live_quotes", None))
+        else {}
+    )
     preparation = None
     cached = {}
     quotes = getattr(request.app.state, "page_quotes", None)
     if background and quotes is not None:
         from app.services import preferences
 
-        missing = {row["symbol"] for row in rows if row.get("close") is None}
+        missing = {row["symbol"] for row in rows if row.get("close") is None and row["symbol"] not in live_map}
         statuses = [
             quotes.prepare(request.app.state, asset, group, missing=missing)
             for asset, group in (("stock", stock_symbols), ("etf", etf_symbols), ("index", index_symbols))
@@ -894,10 +901,20 @@ def watchlist_enriched(
         cached = quotes.read(symbols, preferences.get_realtime_data_provider())
     for row in rows:
         row["quote_freshness"] = freshness.describe(row)
-        if quote := cached.get(row["symbol"]):
-            from app.services.page_quotes import is_newer
-
-            if row.get("close") is None or is_newer(quote, row.get("date"), row.get("quote_ts")):
+        sym = row["symbol"]
+        if live := live_map.get(sym):
+            if row.get("close") is None or is_newer(live, row.get("date"), row.get("quote_ts")):
+                row["rt_price"] = live["last_price"]
+                row["rt_pct"] = live["change_pct"]
+                if row.get("close") is None:
+                    for key in ("close", "change_pct", "open", "high", "low", "volume", "amount", "turnover_rate", "date", "quote_ts"):
+                        if live.get(key) is not None:
+                            row[key] = live[key]
+                row["quote_freshness"] = QuoteFreshness(now=freshness.now, trading=freshness.trading).describe(live)
+        if quote := cached.get(sym):
+            current_date = row.get("quote_freshness", {}).get("data_date") or row.get("date")
+            current_ts = row.get("quote_freshness", {}).get("quote_ts") or row.get("quote_ts")
+            if row.get("close") is None or is_newer(quote, current_date, current_ts):
                 row["rt_price"] = quote["last_price"]
                 row["rt_pct"] = quote["change_pct"]
                 row["quote_freshness"] = QuoteFreshness(now=freshness.now, trading=freshness.trading).describe(quote)

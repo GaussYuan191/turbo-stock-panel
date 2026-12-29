@@ -156,13 +156,30 @@ function SidebarIndexQuotes({ rows, items }: { rows: IndexQuote[] | undefined; i
 
 // ===== 头部快捷行: 数据同步入口 (描边分段按钮, 与扩展快捷方式并排成组) =====
 // 点击直达 /data; 同步中转圈 / 刚完成绿勾, 空闲无角标保持安静。
-function QuickDataEntry({ syncing, justDone }: { syncing: boolean; justDone: boolean }) {
+function QuickDataEntry({
+  syncing,
+  progress,
+  stage,
+  justDone,
+}: {
+  syncing: boolean
+  progress: number | null
+  stage?: string
+  justDone: boolean
+}) {
+  const pct = typeof progress === 'number' && Number.isFinite(progress)
+    ? Math.max(0, Math.min(100, Math.round(progress)))
+    : null
+  const label = syncing ? (pct != null && pct > 0 ? `同步中 ${pct}%` : '同步中') : '数据同步'
+  const tooltip = syncing
+    ? `${stage ? `${stage} · ` : ''}后台运行中，实时行情不受影响`
+    : '数据同步与画像'
   return (
     <Link
       to="/data"
-      title={syncing ? '数据同步中…' : '数据同步与画像'}
+      title={tooltip}
       className={cn(
-        'tsp-sidebar-shortcut',
+        'tsp-sidebar-shortcut relative overflow-hidden',
         syncing
           ? 'tsp-sidebar-shortcut-sync'
           : 'text-secondary',
@@ -171,8 +188,22 @@ function QuickDataEntry({ syncing, justDone }: { syncing: boolean; justDone: boo
       {syncing
         ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
         : <HardDriveDownload className="h-3.5 w-3.5 shrink-0" />}
-      <span className="truncate">{syncing ? '同步中' : '数据同步'}</span>
+      <span className="truncate">{label}</span>
       {!syncing && justDone && <CheckCircle2 className="tsp-sidebar-success h-3 w-3 shrink-0" aria-label="同步完成" />}
+      {syncing && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-accent/15"
+        >
+          <span
+            className={cn(
+              'block h-full bg-accent transition-all duration-300',
+              pct == null && 'w-2/5 animate-pulse',
+            )}
+            style={pct != null ? { width: `${pct}%` } : undefined}
+          />
+        </span>
+      )}
     </Link>
   )
 }
@@ -539,6 +570,11 @@ export function Layout() {
     refetchInterval: (query) => (query.state.data?.active_id ? 2000 : 60_000),
   })
   const isDataSyncing = !!pipelineJobs?.active_id
+  const activeDataJob = pipelineJobs?.active_id
+    ? pipelineJobs.jobs?.find(j => j.id === pipelineJobs.active_id) ?? pipelineJobs.jobs?.[0]
+    : undefined
+  const activeSyncProgress = typeof activeDataJob?.progress === 'number' ? activeDataJob.progress : null
+  const activeSyncStage = typeof activeDataJob?.stage === 'string' ? activeDataJob.stage : undefined
 
   // 数据同步完成的"瞬时反馈": isDataSyncing 从 true→false 时显示绿色对勾,
   // 闪烁约 3 秒后自动消失。
@@ -880,7 +916,12 @@ export function Layout() {
                 model={settingsState?.ai_model}
               />
               <div className="tsp-sidebar-quick">
-                <QuickDataEntry syncing={isDataSyncing} justDone={dataSyncJustDone} />
+                <QuickDataEntry
+                  syncing={isDataSyncing}
+                  progress={activeSyncProgress}
+                  stage={activeSyncStage}
+                  justDone={dataSyncJustDone}
+                />
                 <ExtensionSlot name="layout.header.quick" context={{}} compact />
               </div>
             </div>

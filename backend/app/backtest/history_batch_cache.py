@@ -52,11 +52,42 @@ def _is_valid_cache_key(cache_key: str) -> bool:
 
 # Bump for changes to signal, execution, or evidence semantics. Old files remain
 # in history, but a fresh run must not hit a result computed by the old rules.
-_HISTORY_BATCH_PROTOCOL = "research-v3"
+_HISTORY_BATCH_PROTOCOL = "research-v4"
+_UNAVAILABLE_EGEN_TOKEN = "unavailable"
 
 
-def history_data_signature(data_dir: Path, asset_type: str) -> str:
+def _enriched_generation_token(
+    data_dir: Path,
+    asset_type: str,
+    *,
+    end: date | None = None,
+) -> str:
+    """Resolve the range-scoped enriched publication generation token (fail-closed)."""
+    from app.enriched_generation import (
+        EnrichedGenerationUnavailableError,
+        enriched_publication_incomplete,
+        get_enriched_generation_snapshot,
+    )
+
+    if enriched_publication_incomplete(data_dir, asset_type):
+        raise EnrichedGenerationUnavailableError(
+            "enriched publication is incomplete; refusing cached reuse"
+        )
+    snap = get_enriched_generation_snapshot(data_dir, asset_type, initialize=False)
+    if end is not None:
+        return f"through:{end.isoformat()}:{snap.through(end)}"
+    return f"gen:{snap.generation}"
+
+
+def history_data_signature(
+    data_dir: Path,
+    asset_type: str,
+    *,
+    end: date | None = None,
+) -> str:
     """Strategy defaults can also enable the market filter without a request flag."""
+    from app.enriched_generation import EnrichedGenerationUnavailableError
+    from app.services.daily_health import DailyIntegrityError
     from app.services.regime_builder import regime_path
     from app.services.strategy_fingerprint import daily_data_signature
 
@@ -65,7 +96,24 @@ def history_data_signature(data_dir: Path, asset_type: str) -> str:
         regime = f"{st.st_mtime_ns}:{st.st_size}"
     except OSError:
         regime = "missing"
-    return f"{daily_data_signature(data_dir, asset_type)}:regime:{regime}"
+    try:
+        egen = _enriched_generation_token(data_dir, asset_type, end=end)
+    except (EnrichedGenerationUnavailableError, DailyIntegrityError, OSError):
+        egen = _UNAVAILABLE_EGEN_TOKEN
+    return f"{daily_data_signature(data_dir, asset_type)}:regime:{regime}:egen:{egen}"
+
+
+def resolve_cache_data_signature(
+    data_dir: Path,
+    asset_type: str,
+    *,
+    end: date | None = None,
+) -> str | None:
+    """Return a cache-eligible signature, or None when enriched generation is unavailable/incomplete."""
+    sig = history_data_signature(data_dir, asset_type, end=end)
+    if f":egen:{_UNAVAILABLE_EGEN_TOKEN}" in sig:
+        return None
+    return sig
 
 
 def history_batch_config_hash(config: Any) -> str:
@@ -140,6 +188,8 @@ def read_cache(
     data_signature: str,
 ) -> dict[str, Any] | None:
     """Return cached batch result if date, config, strategies, and data all match."""
+    if not data_signature or f":egen:{_UNAVAILABLE_EGEN_TOKEN}" in data_signature:
+        return None
     cache_key = make_cache_key(cache_date, config_hash)
     path = _cache_path(data_dir, cache_key)
     with _lock:
@@ -156,13 +206,16 @@ def read_cache(
     result = entry.get("result")
     if not isinstance(result, dict):
         return None
-    return {
+    payload = {
         **result,
         "cached": True,
         "cache_key": cache_key,
         "cache_date": cache_date,
         "cached_at": entry.get("cached_at"),
     }
+    if "daily_data_revisions" not in payload and isinstance(entry.get("daily_data_revisions"), dict):
+        payload["daily_data_revisions"] = entry["daily_data_revisions"]
+    return payload
 
 
 def _prune_old_caches_unlocked(base: Path, *, today: date, retention_days: int) -> None:
@@ -191,6 +244,7 @@ def write_cache(
     strategy_fingerprint: str,
     data_signature: str,
     result: dict[str, Any],
+    daily_data_revisions: dict[str, str] | None = None,
     retention_days: int = CACHE_RETENTION_DAYS,
     today: date | None = None,
 ) -> tuple[str, int]:
@@ -229,6 +283,7 @@ def write_cache(
         "config_hash": config_hash,
         "strategy_fingerprint": strategy_fingerprint,
         "data_signature": data_signature,
+        "daily_data_revisions": daily_data_revisions,
         "summary_meta": {
             "start": config.get("start"),
             "end": config.get("end"),
@@ -345,13 +400,16 @@ def load_cache_by_key(data_dir: Path, cache_key: str) -> dict[str, Any] | None:
     result = entry.get("result")
     if not isinstance(result, dict):
         return None
-    return {
+    payload = {
         **result,
         "cached": True,
         "cache_key": cache_key,
         "cache_date": entry.get("cache_date"),
         "cached_at": entry.get("cached_at"),
     }
+    if "daily_data_revisions" not in payload and isinstance(entry.get("daily_data_revisions"), dict):
+        payload["daily_data_revisions"] = entry["daily_data_revisions"]
+    return payload
 
 
 def delete_cache_by_key(data_dir: Path, cache_key: str) -> bool:

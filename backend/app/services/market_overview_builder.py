@@ -474,9 +474,28 @@ def build_market_overview(
     status = _quote_status(quote_service)
     indices = _index_quotes(repo, quote_service, None if not explicit_as_of else as_of)
 
+    live_df = pl.DataFrame()
+    if (
+        not explicit_as_of
+        and not as_of
+        and quote_service is not None
+        and callable(getattr(quote_service, "get_live_quotes_frame", None))
+    ):
+        live_df = quote_service.get_live_quotes_frame("stock")
+        if not live_df.is_empty():
+            if "date" in live_df.columns:
+                raw_date = str(live_df["date"].drop_nulls().max() or "")[:10]
+                try:
+                    as_of = date.fromisoformat(raw_date)
+                except ValueError:
+                    as_of = cn_today()
+            else:
+                as_of = cn_today()
+
     if not as_of:
         return {
             "as_of": None,
+            "data_state": "empty",
             "quote_status": status,
             "indices": indices,
             "breadth": {"total": 0, "up": 0, "down": 0, "flat": 0, "up_pct": 0, "down_pct": 0},
@@ -496,7 +515,7 @@ def build_market_overview(
             "industry_rank": {"leading": [], "lagging": []},
         }
 
-    df = svc._load_enriched_for_date(as_of)
+    df = live_df if not live_df.is_empty() else svc._load_enriched_for_date(as_of)
     if df.is_empty():
         rows: list[dict] = []
     else:
@@ -697,4 +716,5 @@ def build_market_overview(
         "active_leaders": _top_rows(rows, "turnover_rate", True),
         "concept_rank": concept_rank,
         "industry_rank": industry_rank,
+        "data_state": "partial" if not live_df.is_empty() else "ready",
     })

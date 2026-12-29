@@ -64,20 +64,25 @@ def read_symbol_quotes(repo, quote_service, symbols: list[str], freshness: Quote
             frame, _ = repo.get_enriched_latest_asset(asset, refresh=False)
         prices = _prices(frame, selected_symbols)
         live_indices = _prices(quote_service.get_index_quotes(selected_symbols), selected_symbols, raw_index=True) \
-            if asset == "index" and quote_service else {}
-        missing = [symbol for symbol in selected_symbols if symbol not in prices and symbol not in live_indices]
+            if asset == "index" and quote_service and callable(getattr(quote_service, "get_index_quotes", None)) else {}
+        live_map = quote_service.get_live_quotes(selected_symbols, asset_type=asset) \
+            if quote_service and callable(getattr(quote_service, "get_live_quotes", None)) else {}
+        missing = [
+            symbol for symbol in selected_symbols
+            if symbol not in prices and symbol not in live_indices and symbol not in live_map
+        ]
         if missing:
             prices.update(_prices(repo.get_prepared_daily(asset, missing), missing))
         for symbol in selected_symbols:
             row = prices.get(symbol, {})
             state = freshness.describe(row, historical=symbol in missing and bool(row))
-            live = live_indices.get(symbol)
-            if live:
-                live_state = freshness.describe(live)
-                if not row or (live_state["data_date"] or "", live_state["quote_ts"] or 0) >= (
-                    state["data_date"] or "", state["quote_ts"] or 0,
-                ):
-                    row, state = live, live_state
+            for live in (live_indices.get(symbol), live_map.get(symbol)):
+                if live:
+                    live_state = freshness.describe(live)
+                    if not row or (live_state["data_date"] or "", live_state["quote_ts"] or 0) >= (
+                        state["data_date"] or "", state["quote_ts"] or 0,
+                    ):
+                        row, state = live, live_state
             price, ratio = row.get("close"), row.get("change_pct")
             # Enriched change_amount can be in adjusted-price units. Convert the
             # comparable return to a price move on the original quote's scale.

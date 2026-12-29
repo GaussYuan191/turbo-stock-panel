@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import random
 import re
+import threading
 import time
 from bisect import bisect_left
 from collections.abc import Iterator
@@ -13,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from itertools import pairwise
 from types import SimpleNamespace
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -39,10 +43,55 @@ _INSTRUMENT_FILTERS = {
     "index": "m:1+t:1,m:0+t:5",
 }
 _FRAME_BATCH = 20
+_DAILY_STREAM_CHUNK = 40
+_DAILY_KLINE_WORKERS = min(6, max(2, os.cpu_count() or 4))
 _LISTING_BATCH = 100
 _LISTING_WORKERS = 4
 _STOCK_FACTOR_WORKERS = 6
 _STOCK_FACTOR_RETRY_SECONDS = 30 * 60
+
+
+class _AdaptiveConcurrency:
+    """线程安全的 AIMD 并发与按域名请求统计器。"""
+
+    def __init__(self, *, max_workers: int = 4, min_workers: int = 2) -> None:
+        self._lock = threading.Lock()
+        self.min_workers = max(1, min_workers)
+        self.max_workers = max(self.min_workers, max_workers)
+        self.current_workers = min(4, self.max_workers)
+        self._success_streak = 0
+        self._domains: dict[str, dict[str, float | int]] = {}
+
+    def record_success(self, domain: str, elapsed_ms: float) -> None:
+        with self._lock:
+            stat = self._domains.setdefault(domain, {"requests": 0, "errors": 0, "total_ms": 0.0})
+            stat["requests"] = int(stat["requests"]) + 1
+            stat["total_ms"] = float(stat["total_ms"]) + max(0.0, elapsed_ms)
+            self._success_streak += 1
+            if self._success_streak >= 10 and self.current_workers < self.max_workers:
+                self.current_workers += 1
+                self._success_streak = 0
+
+    def record_error(self, domain: str, elapsed_ms: float, *, rate_limited: bool = False) -> float:
+        with self._lock:
+            stat = self._domains.setdefault(domain, {"requests": 0, "errors": 0, "total_ms": 0.0})
+            stat["requests"] = int(stat["requests"]) + 1
+            stat["errors"] = int(stat["errors"]) + 1
+            stat["total_ms"] = float(stat["total_ms"]) + max(0.0, elapsed_ms)
+            self._success_streak = 0
+            self.current_workers = max(self.min_workers, self.current_workers // 2)
+        if rate_limited:
+            return random.uniform(0.2, 0.5)
+        return 0.0
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "current_workers": self.current_workers,
+                "min_workers": self.min_workers,
+                "max_workers": self.max_workers,
+                "domains": {k: dict(v) for k, v in self._domains.items()},
+            }
 _TENCENT_DAILY_LIMIT = 640
 # 腾讯单次最多 640 根交易日K线; 分片按 600 自然日 (~420 交易日) 拉取以留出安全余量。
 _TENCENT_CHUNK_CALENDAR_DAYS = 600
@@ -247,17 +296,46 @@ class PublicChinaProvider:
 
     def __init__(self) -> None:
         self.config = SimpleNamespace(datasets=dict.fromkeys(_DATASETS), path=None)
-        self._client = httpx.Client(timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+        self._client = httpx.Client(
+            timeout=8,
+            headers={"User-Agent": "Mozilla/5.0"},
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+        # P0/P1 实时行情独立连接池，与批量日K同步物理隔离，避免被批量任务占满。
+        self._realtime_client = httpx.Client(
+            timeout=8,
+            headers={"User-Agent": "Mozilla/5.0"},
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+        )
         self._market: tuple[float, list[dict]] = (0, [])
+        self._market_meta: dict = {"fallback": False, "source": "unknown", "as_of": None}
+        self._instruments_meta: dict[str, dict] = {}
         self._stock_factor_retry: tuple[date | None, float, dict[str, list[dict]]] = (None, 0, {})
-        # 东财连接级失败后的冷却截止时间 (monotonic 秒); 0 = 正常。
-        # 行情/列表 (push2) 与财务 (datacenter-web) 独立熔断，避免单一财务批次抖动拖垮全局。
+        # 三域独立熔断: push2(行情/列表)、push2his(历史K线)、datacenter-web(财务/股本)
         self._em_down_until = 0.0
+        self._em_kline_down_until = 0.0
+        self._em_kline_failures = 0
         self._em_finance_down_until = 0.0
         self._em_finance_failures = 0
+        self._kline_aimd = _AdaptiveConcurrency(max_workers=_DAILY_KLINE_WORKERS)
 
     def close(self) -> None:
         self._client.close()
+        rt_client = getattr(self, "_realtime_client", None)
+        if rt_client is not None:
+            rt_client.close()
+
+    def network_stats(self) -> dict:
+        aimd = getattr(self, "_kline_aimd", None)
+        now = time.monotonic()
+        return {
+            "aimd": aimd.snapshot() if aimd is not None else {},
+            "breakers": {
+                "push2_open": now < getattr(self, "_em_down_until", 0.0),
+                "push2his_open": now < getattr(self, "_em_kline_down_until", 0.0),
+                "datacenter_open": now < getattr(self, "_em_finance_down_until", 0.0),
+            },
+        }
 
     def get_sector_memberships(self, kind: str) -> list[dict]:
         return get_memberships(self._get, kind)
@@ -266,18 +344,49 @@ class PublicChinaProvider:
         from app.plugins.public_cn.stock_messages import fetch_stock_messages
         return fetch_stock_messages(self._get, symbol, kind, name)
 
-    def _get(self, url: str, referer: str, params: dict | None = None) -> httpx.Response:
+    def _get(
+        self,
+        url: str,
+        referer: str,
+        params: dict | None = None,
+        *,
+        priority: bool = False,
+    ) -> httpx.Response:
+        client = (getattr(self, "_realtime_client", None) if priority else None) or self._client
+        aimd = getattr(self, "_kline_aimd", None)
+        domain = urlparse(url).hostname or "unknown"
+        t0 = time.perf_counter()
         try:
-            response = self._client.get(url, params=params, headers={"Referer": referer})
+            response = client.get(url, params=params, headers={"Referer": referer})
             response.raise_for_status()
         except httpx.HTTPError as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            if aimd is not None:
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                aimd.record_error(
+                    domain,
+                    elapsed_ms,
+                    rate_limited=(status_code in (429, 503) or isinstance(exc, httpx.TransportError)),
+                )
             raise ProviderRequestError(f"公开接口请求失败 ({exc})") from exc
+        if aimd is not None:
+            aimd.record_success(domain, (time.perf_counter() - t0) * 1000)
         return response
 
-    def _eastmoney(self, url: str, params: dict, *, finance: bool = False) -> dict:
+    def _eastmoney(
+        self,
+        url: str,
+        params: dict,
+        *,
+        finance: bool = False,
+        channel: str | None = None,
+    ) -> dict:
         if finance:
             if time.monotonic() < self._em_finance_down_until:
                 raise ProviderRequestError("东方财富财务接口连接失败，冷却中")
+        elif channel == "kline":
+            if time.monotonic() < getattr(self, "_em_kline_down_until", 0.0):
+                raise ProviderRequestError("东方财富 K 线接口连接失败，冷却中")
         elif time.monotonic() < self._em_down_until:
             raise ProviderRequestError("东方财富连接失败，冷却中")
         referer = "https://data.eastmoney.com/" if finance else "https://quote.eastmoney.com/"
@@ -288,6 +397,11 @@ class PublicChinaProvider:
                 self._em_finance_failures += 1
                 if self._em_finance_failures >= 3:
                     self._em_finance_down_until = time.monotonic() + 60.0
+            elif channel == "kline":
+                failures = getattr(self, "_em_kline_failures", 0) + 1
+                self._em_kline_failures = failures
+                if failures >= 3:
+                    self._em_kline_down_until = time.monotonic() + _EM_COOLDOWN_SECONDS
             else:
                 # 连接级失败 (断连/超时/封禁): 熔断 10 分钟, 期间直接用免费源。
                 self._em_down_until = time.monotonic() + _EM_COOLDOWN_SECONDS
@@ -299,6 +413,9 @@ class PublicChinaProvider:
         if finance:
             self._em_finance_failures = 0
             self._em_finance_down_until = 0.0
+        elif channel == "kline":
+            self._em_kline_failures = 0
+            self._em_kline_down_until = 0.0
         return payload
 
     def _fetch_instruments(self, asset_type: str) -> list[dict]:
@@ -475,6 +592,7 @@ class PublicChinaProvider:
         return [by_symbol[symbol] for symbol in sorted(by_symbol)]
 
     def _eastmoney_instruments(self, asset_type: str) -> list[dict]:
+        started = time.monotonic()
         instruments = {}
         seen = set()
         page = 1
@@ -535,21 +653,48 @@ class PublicChinaProvider:
             page += 1
         if len(seen) != total or not instruments:
             raise ProviderRequestError("东方财富标的列表分页不完整")
+        logger.info(
+            "instruments via 东方财富 %s: %d 只 (%d 页, %.0f ms)",
+            asset_type,
+            len(instruments),
+            page,
+            (time.monotonic() - started) * 1000.0,
+        )
         return [instruments[symbol] for symbol in sorted(instruments)]
+
+    def last_instruments_meta(self, asset_type: str = "stock") -> dict:
+        """返回最近一次 get_instruments 的来源元信息 (供同步服务判断是否本地回退)。"""
+        if asset_type == "stock":
+            return dict(self._market_meta)
+        return dict(self._instruments_meta.get(asset_type) or {"fallback": False, "source": "unknown", "as_of": None})
 
     def get_instruments(self, asset_type: str = "stock") -> list[dict]:
         """标的维表: 东财列表为主, 限流/断连时回退本地 parquet (短 TTL 后重试)。"""
         if asset_type != "stock":
             try:
-                return self._fetch_instruments(asset_type)
+                result = self._fetch_instruments(asset_type)
             except ProviderRequestError as exc:
-                local = self._local_instruments(asset_type)
+                local, local_as_of = self._local_instruments_with_meta(asset_type)
                 if not local:
                     raise
+                self._instruments_meta[asset_type] = {
+                    "fallback": True,
+                    "source": "local_fallback",
+                    "as_of": local_as_of,
+                }
                 logger.warning(
-                    "东方财富标的列表不可用, 回退本地维表 (%s): %s", asset_type, exc
+                    "东方财富标的列表不可用, 回退本地维表 (%s, as_of=%s): %s",
+                    asset_type,
+                    local_as_of or "未知",
+                    exc,
                 )
                 return local
+            self._instruments_meta[asset_type] = {
+                "fallback": False,
+                "source": "upstream",
+                "as_of": None,
+            }
+            return result
         # Both the quote poll and the daily pipeline can refresh the universe.
         # Publish the complete new list in one assignment after all pages validate.
         expires, cached = self._market
@@ -558,70 +703,126 @@ class PublicChinaProvider:
         try:
             result = self._fetch_instruments(asset_type)
         except ProviderRequestError as exc:
-            local = self._local_instruments(asset_type)
+            local, local_as_of = self._local_instruments_with_meta(asset_type)
             if not local:
                 raise
-            logger.warning("东方财富标的列表不可用, 回退本地维表 (stock): %s", exc)
+            meta = {
+                "fallback": True,
+                "source": "local_fallback",
+                "as_of": local_as_of,
+            }
+            self._market_meta = meta
+            self._instruments_meta[asset_type] = meta
+            logger.warning(
+                "东方财富标的列表不可用, 回退本地维表 (stock, as_of=%s): %s",
+                local_as_of or "未知",
+                exc,
+            )
             # 东财熔断期间用本地维表 30 分钟: 宇宙变动低频, 避免每轮行情都重试撞墙。
             self._market = (time.monotonic() + 1800, local)
             return local
+        meta = {
+            "fallback": False,
+            "source": "upstream",
+            "as_of": None,
+        }
+        self._market_meta = meta
+        self._instruments_meta[asset_type] = meta
         self._market = (time.monotonic() + _MARKET_CACHE_SECONDS, result)
         return result
 
     @staticmethod
-    def _local_instruments(asset_type: str) -> list[dict]:
-        """本地 parquet 维表 → provider 标准行 (东财不可用时的只读兜底)。"""
+    def _local_instruments_candidates(data_dir, asset_type: str) -> tuple:
+        if asset_type == "stock":
+            return (
+                data_dir / "instruments" / "instruments.parquet",
+                data_dir / "instruments" / "part.parquet",
+            )
+        paths = {
+            "index": data_dir / "instruments_index" / "instruments_index.parquet",
+            "etf": data_dir / "instruments_etf" / "instruments_etf.parquet",
+        }
+        target = paths.get(asset_type)
+        return (target,) if target is not None else ()
+
+    @classmethod
+    def _local_instruments_with_meta(cls, asset_type: str) -> tuple[list[dict], str | None]:
+        """本地 parquet 维表 → (provider 标准行, 原快照 as_of 日期字符串)。"""
         from app.config import settings
 
-        paths = {
-            "stock": settings.data_dir / "instruments" / "instruments.parquet",
-            "index": settings.data_dir / "instruments_index" / "instruments_index.parquet",
-            "etf": settings.data_dir / "instruments_etf" / "instruments_etf.parquet",
-        }
-        path = paths.get(asset_type)
-        if path is None or not path.exists():
-            return []
-        frame = pl.read_parquet(path)
-        if not {"symbol", "name", "code"}.issubset(frame.columns):
-            return []
-        rows = []
-        for row in frame.iter_rows(named=True):
-            symbol = str(row.get("symbol") or "")
-            if not _SYMBOL.fullmatch(symbol):
+        for path in cls._local_instruments_candidates(settings.data_dir, asset_type):
+            if not path.is_file():
                 continue
-            listing = row.get("listing_date")
-            ext: dict = {"listing_date": str(listing) if listing else None}
-            if row.get("total_shares") is not None:
-                ext["total_shares"] = row.get("total_shares")
-            if row.get("float_shares") is not None:
-                ext["float_shares"] = row.get("float_shares")
-            rows.append(
-                {
-                    "symbol": symbol,
-                    "code": str(row.get("code") or symbol[:6]),
-                    "exchange": row.get("exchange") or symbol[-2:],
-                    "region": row.get("region") or "CN",
-                    "name": row.get("name"),
-                    "type": row.get("type") or asset_type,
-                    "ext": ext,
-                }
-            )
+            try:
+                frame = pl.read_parquet(path)
+            except Exception:  # noqa: BLE001 — 单文件损坏时继续尝试兼容文件
+                continue
+            if not {"symbol", "name", "code"}.issubset(frame.columns):
+                continue
+            local_as_of: str | None = None
+            if "as_of" in frame.columns:
+                as_of_vals = frame["as_of"].drop_nulls()
+                if not as_of_vals.is_empty():
+                    raw_as_of = as_of_vals.max()
+                    local_as_of = raw_as_of.isoformat() if isinstance(raw_as_of, date) else str(raw_as_of)[:10]
+            rows = []
+            for row in frame.iter_rows(named=True):
+                symbol = str(row.get("symbol") or "")
+                if not _SYMBOL.fullmatch(symbol):
+                    continue
+                listing = row.get("listing_date")
+                ext: dict = {"listing_date": str(listing) if listing else None}
+                if row.get("total_shares") is not None:
+                    ext["total_shares"] = row.get("total_shares")
+                if row.get("float_shares") is not None:
+                    ext["float_shares"] = row.get("float_shares")
+                rows.append(
+                    {
+                        "symbol": symbol,
+                        "code": str(row.get("code") or symbol[:6]),
+                        "exchange": row.get("exchange") or symbol[-2:],
+                        "region": row.get("region") or "CN",
+                        "name": row.get("name"),
+                        "type": row.get("type") or asset_type,
+                        "ext": ext,
+                    }
+                )
+            if rows:
+                return rows, local_as_of
+        return [], None
+
+    @classmethod
+    def _local_instruments(cls, asset_type: str) -> list[dict]:
+        """本地 parquet 维表 → provider 标准行 (东财不可用时的只读兜底)。"""
+        rows, _as_of = cls._local_instruments_with_meta(asset_type)
         return rows
 
     def _market_symbols(self) -> list[str]:
-        # 优先读取本地新鲜的维表 (24h 内), 避免启动首轮触发 54 次串行东财分页请求。
+        # 优先读取现行 instruments.parquet; 仅当现行文件不存在或损坏/为空时才兼容旧 part.parquet。
         now = time.time()
         try:
             from app.config import settings
 
-            inst_path = settings.data_dir / "instruments" / "part.parquet"
-            if inst_path.is_file() and (now - inst_path.stat().st_mtime) < 86400:
-                import polars as pl
-
-                df = pl.read_parquet(inst_path, columns=["symbol"])
-                syms = [str(s) for s in df["symbol"].to_list() if s]
-                if syms:
-                    return syms
+            candidates = self._local_instruments_candidates(settings.data_dir, "stock")
+            for idx, inst_path in enumerate(candidates):
+                if not inst_path.is_file():
+                    continue
+                try:
+                    age_s = now - inst_path.stat().st_mtime
+                except OSError:
+                    continue
+                if age_s >= 86400:
+                    # 现行文件已过期时直接走在线刷新, 不再退回读旧 part.parquet。
+                    if idx == 0:
+                        break
+                    continue
+                try:
+                    df = pl.read_parquet(inst_path, columns=["symbol"])
+                    syms = [str(s) for s in df["symbol"].to_list() if s and _SYMBOL.fullmatch(str(s))]
+                    if syms:
+                        return list(dict.fromkeys(syms))
+                except Exception:  # noqa: BLE001 — 现行文件损坏时允许尝试兼容文件
+                    continue
         except Exception:  # noqa: BLE001 — 本地读取失败时回退原在线逻辑
             pass
         return [item["symbol"] for item in self.get_instruments()]
@@ -673,7 +874,11 @@ class PublicChinaProvider:
         for index in range(0, len(tickers), _QUOTE_BATCH):
             batch = tickers[index : index + _QUOTE_BATCH]
             url = "https://qt.gtimg.cn/q=" + ",".join(batch)
-            response = self._get(url, "https://gu.qq.com/")
+            try:
+                response = self._get(url, "https://gu.qq.com/", priority=True)
+            except TypeError:
+                # 兼容单测 monkeypatch 旧签名的 _get(url, referer)
+                response = self._get(url, "https://gu.qq.com/")
             if not response.content.strip().startswith((b"v_", b"v_pv_none_match=")):
                 raise ProviderRequestError("腾讯行情返回了无法识别的快照")
             for ticker, row in _QUOTE_ROW.findall(
@@ -729,9 +934,14 @@ class PublicChinaProvider:
         rows = []
         for index in range(0, len(tickers), _SINA_QUOTE_BATCH):
             batch = tickers[index : index + _SINA_QUOTE_BATCH]
-            response = self._get(
-                _SINA_QUOTE_URL + ",".join(batch), "https://finance.sina.com.cn/"
-            )
+            try:
+                response = self._get(
+                    _SINA_QUOTE_URL + ",".join(batch), "https://finance.sina.com.cn/", priority=True
+                )
+            except TypeError:
+                response = self._get(
+                    _SINA_QUOTE_URL + ",".join(batch), "https://finance.sina.com.cn/"
+                )
             text = response.content.decode("gb18030", errors="replace")
             for ticker, raw in _SINA_QUOTE_ROW.findall(text):
                 fields = raw.split(",")
@@ -868,6 +1078,7 @@ class PublicChinaProvider:
                 "ndays": 1,
                 "iscr": 0,
             },
+            channel="kline",
         ).get("data") or {}
         if not isinstance(payload, dict) or payload.get("code") != symbol[:6]:
             return pl.DataFrame()
@@ -1170,6 +1381,7 @@ class PublicChinaProvider:
                 # A one-minute request returns the latest session regardless of beg/end.
                 "lmt": 100000,
             },
+            channel="kline",
         ).get("data")
         if payload is None:
             return []
@@ -1204,19 +1416,79 @@ class PublicChinaProvider:
             raise ProviderRequestError(f"东方财富 {symbol} K 线结构异常") from exc
         return rows
 
+    def _fetch_bar_with_retry(
+        self, symbol: str, period: int, start: datetime | None, end: datetime | None
+    ) -> list[dict] | ProviderRequestError:
+        aimd = getattr(self, "_kline_aimd", None)
+        t0 = time.perf_counter()
+        try:
+            rows = self._bars(symbol, period, start, end)
+            if aimd is not None:
+                aimd.record_success("kline_batch", (time.perf_counter() - t0) * 1000)
+            return rows
+        except ProviderRequestError as exc:
+            delay = 0.0
+            if aimd is not None:
+                delay = aimd.record_error(
+                    "kline_batch", (time.perf_counter() - t0) * 1000, rate_limited=True
+                )
+            if delay > 0:
+                time.sleep(min(delay, 0.25))
+            try:
+                rows = self._bars(symbol, period, start, end)
+                if aimd is not None:
+                    aimd.record_success("kline_batch", (time.perf_counter() - t0) * 1000)
+                return rows
+            except ProviderRequestError:
+                return exc
+
     def _iter_bars(
         self, symbols, period, start_time, end_time, on_chunk_done
     ) -> Iterator[pl.DataFrame]:
         start, end = _wall_clock(start_time), _wall_clock(end_time)
         targets = _symbols(symbols)
-        rows = []
-        for index, symbol in enumerate(targets, 1):
-            rows.extend(self._bars(symbol, period, start, end))
-            if on_chunk_done:
-                on_chunk_done(index, len(targets))
-            if index % _FRAME_BATCH == 0 or index == len(targets):
+        if len(targets) <= 1:
+            rows = []
+            for index, symbol in enumerate(targets, 1):
+                rows.extend(self._bars(symbol, period, start, end))
+                if on_chunk_done:
+                    on_chunk_done(index, len(targets))
                 yield pl.DataFrame(rows, infer_schema_length=None)
                 rows = []
+            return
+
+        completed = 0
+        aimd = getattr(self, "_kline_aimd", None)
+        for offset in range(0, len(targets), _DAILY_STREAM_CHUNK):
+            chunk = targets[offset : offset + _DAILY_STREAM_CHUNK]
+            workers = max(1, min(len(chunk), aimd.current_workers if aimd is not None else _DAILY_KLINE_WORKERS))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(
+                    pool.map(lambda sym: self._fetch_bar_with_retry(sym, period, start, end), chunk)
+                )
+            rows: list[dict] = []
+            first_error: ProviderRequestError | None = None
+            failed_syms: list[str] = []
+            for symbol, result in zip(chunk, results, strict=True):
+                completed += 1
+                if isinstance(result, ProviderRequestError):
+                    if first_error is None:
+                        first_error = result
+                    failed_syms.append(symbol)
+                else:
+                    rows.extend(result)
+                if on_chunk_done:
+                    on_chunk_done(completed, len(targets))
+            if failed_syms:
+                if len(failed_syms) == len(chunk) and first_error is not None:
+                    raise first_error
+                logger.warning(
+                    "并发K线分块部分失败 (%d/%d), 跳过失败标的: %s",
+                    len(failed_syms),
+                    len(chunk),
+                    failed_syms[:5],
+                )
+            yield pl.DataFrame(rows, infer_schema_length=None)
 
     def iter_daily(self, symbols, start_time, end_time, asset_type="stock", on_chunk_done=None):
         yield from self._iter_bars(symbols, 101, start_time, end_time, on_chunk_done)
@@ -1273,6 +1545,21 @@ class PublicChinaProvider:
         targets = _symbols(symbols)
         if asset_type == "stock" and len(targets) > 1:
             return self._bulk_stock_factors(targets, start, end, on_chunk_done)
+        if asset_type == "etf" and len(targets) > 1:
+            def _fetch_etf(symbol: str) -> list[dict]:
+                events = self._fetch_factor_data(symbol)
+                try:
+                    return self._etf_factors(symbol, events, start, end)
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise ProviderRequestError(f"新浪 {symbol} 除权因子结构异常") from exc
+
+            rows: list[dict] = []
+            with ThreadPoolExecutor(max_workers=min(len(targets), _STOCK_FACTOR_WORKERS)) as pool:
+                for index, chunk_rows in enumerate(pool.map(_fetch_etf, targets), 1):
+                    rows.extend(chunk_rows)
+                    if on_chunk_done:
+                        on_chunk_done(index, len(targets))
+            return pl.DataFrame(rows)
         rows = []
         for index, symbol in enumerate(targets, 1):
             events = self._fetch_factor_data(symbol)

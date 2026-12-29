@@ -39,7 +39,12 @@ class PageQuotes:
         if not symbols or not custom.provider_has_dataset(source, "realtime"):
             return "ready"
         qs = getattr(state, "quote_service", None)
-        if qs is not None and qs.realtime_mode() != "none":
+        if (
+            qs is not None
+            and qs.realtime_mode() != "none"
+            and bool(getattr(qs, "_running", False))
+            and not (callable(getattr(qs, "is_paused", None)) and qs.is_paused())
+        ):
             return "ready"
         now = cn_now()
         today = now.date()

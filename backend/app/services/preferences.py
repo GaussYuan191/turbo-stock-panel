@@ -497,8 +497,8 @@ def get_pipeline_pull_a_share() -> bool:
 
 
 def get_pipeline_pull_etf() -> bool:
-    """是否拉取 ETF 日K。默认 False(标的多,首次较慢)。"""
-    return load().get("pipeline_pull_etf", False)
+    """是否拉取 ETF 日K。默认 True (范围默认全选, 冷启动不主动拉全量历史)。"""
+    return load().get("pipeline_pull_etf", True)
 
 
 def get_pipeline_pull_index() -> bool:
@@ -1169,8 +1169,8 @@ def get_realtime_pull_stock() -> bool:
 
 
 def get_realtime_pull_etf() -> bool:
-    # 老用户兼容: ETF 实时默认关闭，避免升级后请求量/写盘量突然增加。
-    return load().get("realtime_pull_etf", False)
+    """盘中实时行情是否拉取 ETF (默认 True, 与数据范围默认全选保持一致)。"""
+    return load().get("realtime_pull_etf", True)
 
 
 def set_realtime_quote_scope(cfg: dict) -> dict:

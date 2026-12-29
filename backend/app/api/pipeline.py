@@ -83,7 +83,8 @@ async def _submit_job(repo, quote_service, make_run) -> dict:
             def _run() -> dict:
                 try:
                     if qs:
-                        with qs.paused():
+                        pause_ctx = qs.persist_paused() if hasattr(qs, "persist_paused") else qs.paused()
+                        with pause_ctx:
                             return run()
                     return run()
                 finally:

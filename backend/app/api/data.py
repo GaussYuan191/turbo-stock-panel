@@ -69,7 +69,12 @@ def _start_integrity_job(request: Request, operation: Callable, *, repair: bool)
 
     def run():
         qs = getattr(request.app.state, "quote_service", None)
-        with qs.paused() if repair and qs else contextlib.nullcontext():
+        pause_ctx = (
+            qs.persist_paused()
+            if hasattr(qs, "persist_paused")
+            else qs.paused()
+        ) if repair and qs else contextlib.nullcontext()
+        with pause_ctx:
             return operation(progress)
 
     def execute():
@@ -726,7 +731,10 @@ def clear_data(request: Request):
                 mrs.stop()
         if qs is not None:
             with qs.paused():
-                return _clear_data_impl(request)
+                result = _clear_data_impl(request)
+                if hasattr(qs, "clear_live_cache"):
+                    qs.clear_live_cache()
+                return result
         return _clear_data_impl(request)
     finally:
         if mrs is not None and mrs_was_running:

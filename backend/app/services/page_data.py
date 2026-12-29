@@ -48,8 +48,8 @@ class PageDataJobs:
         self.stopping = threading.Event()
         self._lock = threading.Lock()
         self._jobs: OrderedDict[Hashable, Preparation] = OrderedDict()
-        self._foreground = ThreadPoolExecutor(max_workers=2, thread_name_prefix="page-data")
-        self._history = ThreadPoolExecutor(max_workers=1, thread_name_prefix="page-history")
+        self._foreground = ThreadPoolExecutor(max_workers=4, thread_name_prefix="page-data")
+        self._history = ThreadPoolExecutor(max_workers=2, thread_name_prefix="page-history")
         self._market = ThreadPoolExecutor(max_workers=1, thread_name_prefix="page-market")
 
     def request(self, key: Hashable, work: Callable[[], bool], *,
@@ -154,17 +154,13 @@ class PageDataJobs:
 
 
 def _publish_daily(state, asset: str) -> None:
-    from app.api.data import invalidate_data_cache, invalidate_storage_cache
-    from app.api.overview import invalidate_overview_cache
-    from app.services.screener import ScreenerService
+    from app.services.data_publish import publish_daily_updated
 
-    invalidate_data_cache()
-    invalidate_storage_cache()
-    invalidate_overview_cache()
-    ScreenerService.clear_history_cache(asset)
-    qs = getattr(state, "quote_service", None)
-    if qs:
-        qs.notify_data_updated("daily")
+    publish_daily_updated(
+        getattr(state, "repo", None),
+        asset,
+        quote_service=getattr(state, "quote_service", None),
+    )
 
 
 def _fallback_progress(status: str, stage: str = "") -> dict:
@@ -438,7 +434,8 @@ def _try_batch_prepare_screener(
                 emit(pct, 100, msg)
 
             if qs:
-                with qs.paused():
+                pause_ctx = qs.persist_paused(("stock",)) if hasattr(qs, "persist_paused") else qs.paused()
+                with pause_ctx:
                     result = pipeline_jobs.run_with_capacity(
                         job_id, lambda: daily_pipeline.run_now(repo, capset, on_progress=_progress),
                     )

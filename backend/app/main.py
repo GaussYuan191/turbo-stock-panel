@@ -88,6 +88,9 @@ logging.basicConfig(
     level=settings.log_level,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+from app.logfile import configure_third_party_logging  # noqa: E402
+
+configure_third_party_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 
 # 追加文件日志: uvicorn (含 --reload 开发模式) 默认只有 StreamHandler, 同步/管道等
@@ -255,20 +258,45 @@ async def _application_lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — 仅日志, 失败不影响启动
         logger.warning("能力路由日志输出失败: %s", e)
 
-    # 首次启动/旧安装可能没有个股维表: 空维表会让「搜索标的、加自选」直接不可用。
-    # 放到后台线程补一次, 不阻塞 ready; 东财列表不可用时 sync 会回退新浪名单。
+    # 首次启动/旧安装可能缺少股票/指数/ETF维表: 空维表会让搜索标的、加自选不可用。
+    # 三张轻量维表并行补齐, 不阻塞 ready; 单个失败不影响其他维表。
     def _bootstrap_instruments_if_empty() -> None:
-        try:
-            if not repo.get_instruments().is_empty():
-                return
-            from app.services import instrument_sync
+        from concurrent.futures import ThreadPoolExecutor
 
-            rows = instrument_sync.sync_instruments(store.data_dir)
-            if rows:
-                repo.reload_instruments()
-                logger.info("首次启动补全个股维表: %d 只", rows)
-        except Exception as e:  # noqa: BLE001 — 补全失败不阻塞启动
-            logger.warning("首次启动补全个股维表失败: %s", e)
+        from app.services import data_publish, preferences
+
+        def _sync_stock() -> None:
+            try:
+                rows = data_publish.ensure_instruments_synced(repo, "stock")
+                if rows:
+                    logger.info("首次启动补全个股维表: %d 只", rows)
+            except Exception as e:  # noqa: BLE001 — 补全失败不阻塞启动
+                logger.warning("首次启动补全个股维表失败: %s", e)
+
+        def _sync_index() -> None:
+            try:
+                if not preferences.get_pipeline_pull_index():
+                    return
+                rows = data_publish.ensure_instruments_synced(repo, "index")
+                if rows:
+                    logger.info("首次启动补全指数维表: %d 只", rows)
+            except Exception as e:  # noqa: BLE001 — 补全失败不阻塞启动
+                logger.warning("首次启动补全指数维表失败: %s", e)
+
+        def _sync_etf() -> None:
+            try:
+                if not preferences.get_pipeline_pull_etf():
+                    return
+                rows = data_publish.ensure_instruments_synced(repo, "etf")
+                if rows:
+                    logger.info("首次启动补全 ETF 维表: %d 只", rows)
+            except Exception as e:  # noqa: BLE001 — 补全失败不阻塞启动
+                logger.warning("首次启动补全 ETF 维表失败: %s", e)
+
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="inst-bootstrap") as pool:
+            futures = [pool.submit(fn) for fn in (_sync_stock, _sync_index, _sync_etf)]
+            for future in futures:
+                future.result()
 
     threading.Thread(
         target=_bootstrap_instruments_if_empty,

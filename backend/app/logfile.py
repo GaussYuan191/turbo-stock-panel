@@ -91,6 +91,21 @@ def _migrate_legacy(log_dir, filename: str) -> None:
             pass
 
 
+def configure_third_party_logging(root_level: int | str | None = None) -> None:
+    """在非 DEBUG 模式下抑制 httpx/httpcore 逐页请求 URL 刷屏, 避免挤占诊断日志。"""
+    if root_level is None:
+        effective_level = logging.getLogger().level
+    elif isinstance(root_level, int):
+        effective_level = root_level
+    else:
+        effective_level = logging.getLevelName(str(root_level).upper())
+        if not isinstance(effective_level, int):
+            effective_level = logging.INFO
+    if effective_level > logging.DEBUG:
+        for name in ("httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def attach_rotating_log(filename: str, *, max_mb: int, backup_count: int) -> None:
     """给 root logger 追加一个写 data/logs/<filename> 的轮转文件 handler。
 

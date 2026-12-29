@@ -262,6 +262,87 @@ def test_instruments_fall_back_to_local_parquet(tmp_path, monkeypatch):
 
     assert [row["symbol"] for row in rows] == ["600519.SH", "000001.SZ"]
     assert rows[0]["ext"]["listing_date"] == "2001-08-27"
+    assert provider.last_instruments_meta("stock")["fallback"] is True
+
+
+def test_market_symbols_prefers_current_instruments_file(tmp_path, monkeypatch):
+    """P2 回归: 现行 instruments.parquet 优先于旧 part.parquet, 避免重复拉取与漏标的。"""
+    monkeypatch.setattr(config.settings, "data_dir", tmp_path)
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    pl.DataFrame({"symbol": ["600519.SH", "000001.SZ"]}).write_parquet(folder / "instruments.parquet")
+
+    provider = PublicChinaProvider()
+    called = []
+    monkeypatch.setattr(provider, "get_instruments", lambda *a, **k: called.append(1) or [])
+    assert provider._market_symbols() == ["600519.SH", "000001.SZ"]
+    assert called == []
+
+    # 新旧文件共存 (均在 24h 内) -> 仅返回现行文件标的
+    pl.DataFrame({"symbol": ["300750.SZ"]}).write_parquet(folder / "part.parquet")
+    assert provider._market_symbols() == ["600519.SH", "000001.SZ"]
+    assert called == []
+
+
+def test_market_symbols_legacy_part_parquet_compatible(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.settings, "data_dir", tmp_path)
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    pl.DataFrame({"symbol": ["300750.SZ"]}).write_parquet(folder / "part.parquet")
+
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(provider, "get_instruments", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not fetch")))
+    assert provider._market_symbols() == ["300750.SZ"]
+
+
+def test_instrument_sync_preserves_as_of_on_public_cn_fallback(tmp_path, monkeypatch):
+    """P2 回归: public_cn 远端失败回退本地旧表时, sync_instruments 不得覆写 as_of 为当天。"""
+    from app.data_providers import custom as custom_sources
+    from app.services import instrument_sync as isync
+    from app.services import preferences
+
+    monkeypatch.setattr(config.settings, "data_dir", tmp_path)
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    old_day = date(2026, 12, 21)
+    pl.DataFrame({
+        "symbol": ["600519.SH"],
+        "name": ["贵州茅台"],
+        "code": ["600519"],
+        "exchange": ["SH"],
+        "region": ["CN"],
+        "type": ["stock"],
+        "as_of": [old_day],
+    }).write_parquet(folder / "instruments.parquet")
+
+    provider = PublicChinaProvider()
+    monkeypatch.setattr(provider, "_fetch_instruments", lambda *a, **k: (_ for _ in ()).throw(ProviderRequestError("upstream down")))
+    monkeypatch.setattr(preferences, "get_daily_data_provider", lambda: "public_cn")
+    monkeypatch.setattr(custom_sources, "is_custom_provider", lambda name: name == "public_cn")
+    monkeypatch.setattr(custom_sources, "get_provider", lambda name: provider)
+
+    assert isync.sync_instruments(tmp_path) == 0
+    df = pl.read_parquet(folder / "instruments.parquet")
+    assert df["as_of"][0] == old_day
+    assert isync.get_last_sync_status()["status"] == "local_fallback_preserved"
+    assert isync.get_last_sync_status()["snapshot_as_of"] == "2026-12-21"
+
+
+def test_configure_third_party_logging_suppresses_httpx_at_info():
+    import logging
+
+    from app.logfile import configure_third_party_logging
+
+    httpx_logger = logging.getLogger("httpx")
+    httpcore_logger = logging.getLogger("httpcore")
+    prev_httpx, prev_core = httpx_logger.level, httpcore_logger.level
+    try:
+        configure_third_party_logging(logging.INFO)
+        assert httpx_logger.level == logging.WARNING
+        assert httpcore_logger.level == logging.WARNING
+    finally:
+        httpx_logger.setLevel(prev_httpx)
+        httpcore_logger.setLevel(prev_core)
 
 
 def test_tencent_cover_windows():

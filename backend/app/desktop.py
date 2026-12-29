@@ -426,6 +426,9 @@ def main() -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    from app.logfile import configure_third_party_logging
+
+    configure_third_party_logging(logging.INFO)
     # 追加文件日志: console=False 下 stderr 被吞, 必须落盘否则查无对证。
     # 放在 basicConfig 之后 (它先建好 root logger 的格式), 这里只追加 handler。
     _setup_logging()

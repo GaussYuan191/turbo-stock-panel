@@ -169,3 +169,83 @@ def test_only_paid_metadata_can_supply_todays_price_limits(tmp_path, monkeypatch
     assert row["limit_up"] == (6.50 if current_limits else None)
     assert row["limit_down"] == (5.32 if current_limits else None)
     assert row["float_shares"] == 765140730.0
+
+
+def test_tickflow_partial_exchange_failure_preserves_full_snapshot(tmp_path, monkeypatch):
+    """P1 回归: TickFlow 直连单市场超时或返回空列表时, 保留完整旧维表且不写残缺数据。"""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.tickflow import client
+
+    data_by_ex = {
+        "SH": [{"symbol": "600000.SH", "name": "浦发银行", "code": "600000", "exchange": "SH", "region": "CN", "type": "stock", "ext": {}}],
+        "SZ": [{"symbol": "000001.SZ", "name": "平安银行", "code": "000001", "exchange": "SZ", "region": "CN", "type": "stock", "ext": {}}],
+        "BJ": [{"symbol": "830001.BJ", "name": "北交测试", "code": "830001", "exchange": "BJ", "region": "CN", "type": "stock", "ext": {}}],
+    }
+    monkeypatch.setattr(isync, "_fetch_instruments_via_provider", lambda: None)
+    monkeypatch.setattr(client, "current_mode", lambda: "free")
+
+    # 1. 三市场全成功 -> 写入 3 行
+    monkeypatch.setattr(isync, "get_client", lambda: SimpleNamespace(
+        exchanges=SimpleNamespace(get_instruments=lambda ex, instrument_type="stock": data_by_ex[ex]),
+    ))
+    assert isync.sync_instruments(tmp_path) == 3
+    status = isync.get_last_sync_status()
+    assert status["status"] == "ok"
+
+    # 2. 深圳超时 -> 返回 0, 保留原 3 行
+    def _sz_timeout(ex, instrument_type="stock"):
+        if ex == "SZ":
+            raise TimeoutError("SZ timeout")
+        return data_by_ex[ex]
+
+    monkeypatch.setattr(isync, "get_client", lambda: SimpleNamespace(
+        exchanges=SimpleNamespace(get_instruments=_sz_timeout),
+    ))
+    assert isync.sync_instruments(tmp_path) == 0
+    df = pl.read_parquet(tmp_path / "instruments" / "instruments.parquet")
+    assert df.height == 3
+    assert isync.get_last_sync_status()["status"] == "incomplete_preserved"
+    assert isync.get_last_sync_status()["missing_exchanges"] == ["SZ"]
+
+    # 3. 北交所返回空列表 -> 返回 0, 保留原 3 行
+    monkeypatch.setattr(isync, "get_client", lambda: SimpleNamespace(
+        exchanges=SimpleNamespace(get_instruments=lambda ex, instrument_type="stock": [] if ex == "BJ" else data_by_ex[ex]),
+    ))
+    assert isync.sync_instruments(tmp_path) == 0
+    assert pl.read_parquet(tmp_path / "instruments" / "instruments.parquet").height == 3
+    assert isync.get_last_sync_status()["missing_exchanges"] == ["BJ"]
+
+    # 4. 恢复并存在合法退市 (2 只) + 重复标的去重 -> 写入 2 行
+    recovered = {
+        "SH": data_by_ex["SH"] + data_by_ex["SH"],
+        "SZ": data_by_ex["SZ"],
+        "BJ": [{"symbol": "830001.BJ", "name": "北交测试", "code": "830001", "exchange": "BJ", "region": "CN", "type": "stock", "ext": {}}],
+    }
+    monkeypatch.setattr(isync, "get_client", lambda: SimpleNamespace(
+        exchanges=SimpleNamespace(get_instruments=lambda ex, instrument_type="stock": recovered[ex]),
+    ))
+    assert isync.sync_instruments(tmp_path) == 3
+    assert isinstance(pl.read_parquet(tmp_path / "instruments" / "instruments.parquet")["as_of"][0], date)
+
+
+def test_tickflow_first_sync_incomplete_writes_nothing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.tickflow import client
+
+    monkeypatch.setattr(isync, "_fetch_instruments_via_provider", lambda: None)
+    monkeypatch.setattr(client, "current_mode", lambda: "free")
+
+    def _fail_bj(ex, instrument_type="stock"):
+        if ex == "BJ":
+            raise RuntimeError("BJ unavailable")
+        return [{"symbol": f"60000{'1' if ex == 'SZ' else '0'}.{ex}", "ext": {}}]
+
+    monkeypatch.setattr(isync, "get_client", lambda: SimpleNamespace(
+        exchanges=SimpleNamespace(get_instruments=_fail_bj),
+    ))
+    assert isync.sync_instruments(tmp_path) == 0
+    assert not (tmp_path / "instruments" / "instruments.parquet").exists()
+    assert isync.get_last_sync_status()["status"] == "incomplete_no_snapshot"

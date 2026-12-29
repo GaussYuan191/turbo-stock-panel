@@ -95,24 +95,10 @@ def _trigger_missing_financials(state, engine, strategy_ids: list[str], params_m
     if not callable(ensure):
         return
     try:
-        from app.backtest.fundamentals import _FACTOR_REQUIRED_TABLES
+        from app.services.data_requirements import required_financial_tables
         from app.services.financial_sync import incomplete_financial_tables
 
-        required: set[str] = set()
-        for sid in strategy_ids:
-            st = engine.get(sid)
-            required.update(getattr(st, "required_features", ()) or ())
-            ms = getattr(st, "matrix_strategy", None)
-            if ms is not None:
-                rf = getattr(ms, "required_fields", None)
-                if callable(rf):
-                    required.update(rf() or ())
-                rfp = getattr(ms, "required_fields_for_params", None)
-                if callable(rfp):
-                    required.update(rfp(params_map.get(sid) or {}) or ())
-        needed_tables = sorted({
-            tbl for name in required for tbl in _FACTOR_REQUIRED_TABLES.get(str(name), ())
-        })
+        needed_tables = required_financial_tables(engine, strategy_ids, params_map)
         if not needed_tables:
             return
         missing = incomplete_financial_tables(state.repo.store.data_dir, needed_tables)

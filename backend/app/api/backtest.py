@@ -87,6 +87,46 @@ def status():
     return {"available": True}
 
 
+class BacktestRequirementsRequest(BaseModel):
+    asset_type: Literal["stock", "etf"] = "stock"
+    strategy_ids: list[str] = Field(default_factory=list, max_length=512)
+    start: date | None = None
+    end: date | None = None
+    symbols: list[str] | None = None
+
+
+@router.post("/requirements")
+def backtest_requirements(req: BacktestRequirementsRequest, request: Request):
+    """毫秒级评估回测/历史回测所需本地数据覆盖与缺口，不触网。"""
+    from app.services.data_requirements import assess_requirements
+
+    state = request.app.state
+    return assess_requirements(
+        state.repo,
+        getattr(state, "strategy_engine", None),
+        asset_type=req.asset_type,
+        strategy_ids=req.strategy_ids,
+        start=req.start,
+        end=req.end,
+        symbols=req.symbols,
+    )
+
+
+@router.post("/prepare")
+def backtest_prepare(req: BacktestRequirementsRequest, request: Request):
+    """按回测实际需求范围在后台异步补齐日K与可选财务表。"""
+    from app.services.data_requirements import prepare_requirements
+
+    return prepare_requirements(
+        request.app.state,
+        asset_type=req.asset_type,
+        strategy_ids=req.strategy_ids,
+        start=req.start,
+        end=req.end,
+        symbols=req.symbols,
+    )
+
+
 # ================================================================
 # 信号回测 (现有接口，保持不变)
 # ================================================================
@@ -1859,6 +1899,42 @@ def history_batch_caches(days: int = Query(default=7, ge=0, le=30)):
     }
 
 
+def _capture_history_batch_input_version(
+    data_dir: Path,
+    asset_type: str,
+    *,
+    end: date,
+) -> tuple[str | None, dict[str, str]]:
+    """Capture the cache signature (with enriched range generation) and daily revisions."""
+    from app.backtest.history_batch_cache import resolve_cache_data_signature
+
+    return (
+        resolve_cache_data_signature(data_dir, asset_type, end=end),
+        _daily_data_revisions(),
+    )
+
+
+def _history_batch_input_unchanged(
+    data_dir: Path,
+    asset_type: str,
+    *,
+    end: date,
+    start_sig: str | None,
+    start_revisions: dict[str, str],
+) -> bool:
+    """Verify neither daily health revisions nor enriched range generation changed mid-run."""
+    from app.backtest.history_batch_cache import resolve_cache_data_signature
+    from app.enriched_generation import enriched_publication_incomplete
+
+    if start_revisions and _daily_data_revisions() != start_revisions:
+        return False
+    if enriched_publication_incomplete(data_dir, asset_type):
+        return False
+    if start_sig is not None:
+        return resolve_cache_data_signature(data_dir, asset_type, end=end) == start_sig
+    return True
+
+
 @router.get("/history-batch/caches/{cache_key}")
 def history_batch_cache_load(cache_key: str):
     """读取指定的历史回测缓存快照。"""
@@ -1867,7 +1943,9 @@ def history_batch_cache_load(cache_key: str):
     loaded = load_cache_by_key(settings.data_dir, cache_key)
     if loaded is None:
         raise HTTPException(status_code=404, detail="缓存记录不存在或已过期")
-    return _stamp_daily_data(_json_safe(loaded), None)
+    safe = _json_safe(loaded)
+    saved_revs = safe.get("daily_data_revisions") if isinstance(safe.get("daily_data_revisions"), dict) else None
+    return _stamp_daily_data(safe, saved_revs)
 
 
 @router.delete("/history-batch/caches/{cache_key}")
@@ -1886,7 +1964,6 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
     """同步运行全部（或指定）日线策略的批量历史回测（默认命中今日缓存）。"""
     from app.backtest.history_batch_cache import (
         history_batch_config_hash,
-        history_data_signature,
         read_cache,
         write_cache,
     )
@@ -1926,8 +2003,10 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
         getattr(request.app.state, "strategy_engine", None),
         settings.data_dir,
     )
-    data_sig = history_data_signature(settings.data_dir, cfg.asset_type)
-    if not req.force:
+    data_sig, start_revisions = _capture_history_batch_input_version(
+        settings.data_dir, cfg.asset_type, end=end,
+    )
+    if not req.force and data_sig is not None:
         cached = read_cache(
             settings.data_dir,
             cache_date=cache_date,
@@ -1936,7 +2015,13 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
             data_signature=data_sig,
         )
         if cached is not None:
-            return _stamp_daily_data(_json_safe(cached), None)
+            safe_cached = _json_safe(cached)
+            cached_revs = (
+                safe_cached.get("daily_data_revisions")
+                if isinstance(safe_cached.get("daily_data_revisions"), dict)
+                else start_revisions
+            )
+            return _stamp_daily_data(safe_cached, cached_revs)
 
     task = make_worker_task("history_batch", settings.data_dir, cfg)
     admit_request(request, COOKIE_NAME)
@@ -1944,23 +2029,33 @@ def history_batch_run(req: HistoryBatchRequest, request: Request):
         workload.record("backtest.history_batch", "executed")
         result = run_worker_task(task)
     if isinstance(result, dict) and not result.get("error"):
-        safe_res = _json_safe(result)
-        cache_key, cached_at = write_cache(
+        if not _history_batch_input_unchanged(
             settings.data_dir,
-            cache_date=cache_date,
-            config_hash=cfg_hash,
-            strategy_fingerprint=strat_fp,
-            data_signature=data_sig,
-            result=safe_res,
-        )
-        safe_res.update({
-            "cached": False,
-            "cache_key": cache_key,
-            "cache_date": cache_date,
-            "cached_at": cached_at,
-        })
-        return _stamp_daily_data(safe_res, None)
-    return _stamp_daily_data(_json_safe(result), None)
+            cfg.asset_type,
+            end=end,
+            start_sig=data_sig,
+            start_revisions=start_revisions,
+        ):
+            raise HTTPException(status_code=409, detail="日K数据已修正, 请重新运行计算")
+        safe_res = _json_safe(result)
+        if data_sig is not None:
+            cache_key, cached_at = write_cache(
+                settings.data_dir,
+                cache_date=cache_date,
+                config_hash=cfg_hash,
+                strategy_fingerprint=strat_fp,
+                data_signature=data_sig,
+                daily_data_revisions=start_revisions,
+                result=safe_res,
+            )
+            safe_res.update({
+                "cached": False,
+                "cache_key": cache_key,
+                "cache_date": cache_date,
+                "cached_at": cached_at,
+            })
+        return _stamp_daily_data(safe_res, start_revisions)
+    return _stamp_daily_data(_json_safe(result), start_revisions)
 
 
 # ── Holdout Vault（锁定盲测仓） & 点时 ST / 退市样本池治理 API ─────────────────
@@ -2101,7 +2196,6 @@ async def history_batch_stream(
     """SSE 流式批量历史回测: 默认命中今日缓存秒返, 未命中每完成一个策略实时推送 progress(含 item)。"""
     from app.backtest.history_batch_cache import (
         history_batch_config_hash,
-        history_data_signature,
         read_cache,
         write_cache,
     )
@@ -2157,9 +2251,11 @@ async def history_batch_stream(
         getattr(request.app.state, "strategy_engine", None),
         settings.data_dir,
     )
-    data_sig = history_data_signature(settings.data_dir, cfg.asset_type)
+    data_sig, start_revisions = _capture_history_batch_input_version(
+        settings.data_dir, cfg.asset_type, end=end_date,
+    )
 
-    if not force and not guard_violated:
+    if not force and not guard_violated and data_sig is not None:
         cached = read_cache(
             settings.data_dir,
             cache_date=cache_date,
@@ -2168,7 +2264,13 @@ async def history_batch_stream(
             data_signature=data_sig,
         )
         if cached is not None:
-            payload = _stamp_daily_data(_json_safe(cached), None)
+            safe_cached = _json_safe(cached)
+            cached_revs = (
+                safe_cached.get("daily_data_revisions")
+                if isinstance(safe_cached.get("daily_data_revisions"), dict)
+                else start_revisions
+            )
+            payload = _stamp_daily_data(safe_cached, cached_revs)
             total = len(payload.get("items") or [])
 
             async def _cached_events():
@@ -2238,6 +2340,10 @@ async def history_batch_stream(
                 )
 
                 try:
+                    run_sig, run_revisions = _capture_history_batch_input_version(
+                        settings.data_dir, cfg.asset_type, end=end_date,
+                    )
+                    job.daily_data_revisions = run_revisions
                     with shared_heavy_job_limiter.slot("normal", cancel_event=job.cancel_event):
                         task = make_worker_task("history_batch", settings.data_dir, cfg)
                         workload.record("backtest.history_batch", "executed")
@@ -2247,21 +2353,32 @@ async def history_batch_stream(
                             job.cancel_event,
                         )
                     if isinstance(result, dict) and not result.get("error"):
-                        safe_res = _json_safe(result)
-                        cache_key, cached_at = write_cache(
+                        if not _history_batch_input_unchanged(
                             settings.data_dir,
-                            cache_date=cache_date,
-                            config_hash=cfg_hash,
-                            strategy_fingerprint=strat_fp,
-                            data_signature=data_sig,
-                            result=safe_res,
-                        )
-                        safe_res.update({
-                            "cached": False,
-                            "cache_key": cache_key,
-                            "cache_date": cache_date,
-                            "cached_at": cached_at,
-                        })
+                            cfg.asset_type,
+                            end=end_date,
+                            start_sig=run_sig,
+                            start_revisions=run_revisions,
+                        ):
+                            _finish_job(job, error="日K数据已修正, 请重新运行计算")
+                            return
+                        safe_res = _json_safe(result)
+                        if run_sig is not None:
+                            cache_key, cached_at = write_cache(
+                                settings.data_dir,
+                                cache_date=cache_date,
+                                config_hash=cfg_hash,
+                                strategy_fingerprint=strat_fp,
+                                data_signature=run_sig,
+                                daily_data_revisions=run_revisions,
+                                result=safe_res,
+                            )
+                            safe_res.update({
+                                "cached": False,
+                                "cache_key": cache_key,
+                                "cache_date": cache_date,
+                                "cached_at": cached_at,
+                            })
                         result = safe_res
                     _finish_job(job, result=result)
                 except HeavyJobCancelledError:

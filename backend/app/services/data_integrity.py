@@ -737,7 +737,12 @@ def launch_integrity_repair(
         from app.services.integrity_check import run_check, run_repair
 
         assets = [TABLE_FAMILY[t] for t in active_daily_tables()]
-        with qs.paused() if qs else contextlib.nullcontext():
+        pause_ctx = (
+            qs.persist_paused(assets)
+            if hasattr(qs, "persist_paused")
+            else qs.paused()
+        ) if qs else contextlib.nullcontext()
+        with pause_ctx:
             report = run_check(repo.store.data_dir, asset_types=assets, on_progress=progress)
             if report["repairable_count"]:
                 report = run_repair(repo, capset, report["id"], on_progress=progress)

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
   ArrowUp,
@@ -22,11 +22,14 @@ import {
 import {
   api,
   REGIME_STATE_LABELS,
+  type BacktestPrepareProgress,
+  type BacktestRequirementAssessment,
   type HistoryBacktestCacheEntry,
   type HistoryBacktestStockItem,
   type HistoryBacktestStrategyItem,
   type StrategyBacktestTrade,
 } from '@/lib/api'
+import { DataPrepareConfirmDialog } from '@/components/backtest/DataPrepareConfirmDialog'
 import { QK } from '@/lib/queryKeys'
 import { PageHeader } from '@/components/PageHeader'
 import { DatePicker } from '@/components/DatePicker'
@@ -407,9 +410,150 @@ export function BacktestHistory() {
     }
   }
 
-  const handleRun = (force = false) => {
+  const qc = useQueryClient()
+  const [prepareDialogOpen, setPrepareDialogOpen] = useState(false)
+  const [prepareAssessment, setPrepareAssessment] = useState<BacktestRequirementAssessment | null>(null)
+  const [prepareProgress, setPrepareProgress] = useState<BacktestPrepareProgress | null>(null)
+  const [preparingData, setPreparingData] = useState(false)
+  const [pendingForce, setPendingForce] = useState(false)
+  const [watchlistSymbols, setWatchlistSymbols] = useState<string[]>([])
+  const prepareTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (prepareTimerRef.current != null) window.clearTimeout(prepareTimerRef.current)
+    }
+  }, [])
+
+  const stopPreparePolling = () => {
+    if (prepareTimerRef.current != null) {
+      window.clearTimeout(prepareTimerRef.current)
+      prepareTimerRef.current = null
+    }
+  }
+
+  const runWithPreparedData = async (force: boolean, overrideSymbols?: string[]) => {
+    const params = buildParams(force)
+    if (overrideSymbols && overrideSymbols.length > 0) {
+      params.symbols = overrideSymbols
+    }
+    setPrepareDialogOpen(false)
+    setPreparingData(false)
+    stopPreparePolling()
+    await Promise.allSettled([
+      qc.invalidateQueries({ queryKey: QK.dataStatus }),
+      qc.invalidateQueries({ queryKey: QK.backtestStatus }),
+    ])
+    startHistoryBacktest(params)
+  }
+
+  const pollPrepare = async (payload: {
+    asset_type: 'stock' | 'etf'
+    strategy_ids: string[]
+    start: string
+    end: string
+    symbols: string[] | null
+  }, force: boolean, overrideSymbols?: string[]) => {
+    if (typeof api.backtestPrepare !== 'function') return
+    try {
+      const res = await api.backtestPrepare(payload)
+      setPrepareProgress(res.progress)
+      setPrepareAssessment(res.assessment)
+      if (res.status === 'ready') {
+        void runWithPreparedData(force, overrideSymbols)
+        return
+      }
+      if (res.status === 'retrying') {
+        setPreparingData(false)
+        toast('部分数据暂未就绪，请稍后重试或前往「数据」页查看', 'error')
+        return
+      }
+      prepareTimerRef.current = window.setTimeout(() => {
+        void pollPrepare(payload, force, overrideSymbols)
+      }, 1500)
+    } catch (err) {
+      setPreparingData(false)
+      toast(`按需补齐失败：${err instanceof Error ? err.message : '请重试'}`, 'error')
+    }
+  }
+
+  const handleConfirmPrepareFull = () => {
+    const params = buildParams(pendingForce)
+    setPreparingData(true)
+    void pollPrepare(
+      {
+        asset_type: params.asset_type,
+        strategy_ids: params.strategy_ids,
+        start: params.start,
+        end: params.end,
+        symbols: params.symbols,
+      },
+      pendingForce,
+    )
+  }
+
+  const handleConfirmPrepareWatchlist = () => {
+    if (watchlistSymbols.length === 0) return
+    const params = buildParams(pendingForce)
+    setPreparingData(true)
+    void pollPrepare(
+      {
+        asset_type: params.asset_type,
+        strategy_ids: params.strategy_ids,
+        start: params.start,
+        end: params.end,
+        symbols: watchlistSymbols,
+      },
+      pendingForce,
+      watchlistSymbols,
+    )
+  }
+
+  const handleRun = async (force = false) => {
     if (rangeIssue) return
-    startHistoryBacktest(buildParams(force))
+    const params = buildParams(force)
+    if (typeof api.backtestRequirements === 'function') {
+      try {
+        const assessment = await api.backtestRequirements({
+          asset_type: params.asset_type,
+          strategy_ids: params.strategy_ids,
+          start: params.start,
+          end: params.end,
+          symbols: params.symbols,
+        })
+        if (assessment.status !== 'ready') {
+          setPendingForce(force)
+          setPrepareAssessment(assessment)
+          setPrepareProgress(null)
+          setPreparingData(assessment.status === 'preparing')
+          if (typeof api.watchlistList === 'function') {
+            try {
+              const wl = await api.watchlistList()
+              setWatchlistSymbols((wl?.symbols ?? []).map((r) => String(r.symbol)).filter(Boolean))
+            } catch {
+              setWatchlistSymbols([])
+            }
+          }
+          setPrepareDialogOpen(true)
+          if (assessment.status === 'preparing') {
+            void pollPrepare(
+              {
+                asset_type: params.asset_type,
+                strategy_ids: params.strategy_ids,
+                start: params.start,
+                end: params.end,
+                symbols: params.symbols,
+              },
+              force,
+            )
+          }
+          return
+        }
+      } catch {
+        // 需求预检异常时不阻断主流程
+      }
+    }
+    startHistoryBacktest(params)
   }
 
   const handleResetDefaults = () => {
@@ -1788,6 +1932,20 @@ export function BacktestHistory() {
           </>
         )
       })()}
+      <DataPrepareConfirmDialog
+        open={prepareDialogOpen}
+        title="历史回测数据按需补齐"
+        assessment={prepareAssessment}
+        preparing={preparingData}
+        progress={prepareProgress}
+        watchlistSymbols={watchlistSymbols}
+        onConfirmFull={handleConfirmPrepareFull}
+        onConfirmWatchlist={handleConfirmPrepareWatchlist}
+        onClose={() => {
+          stopPreparePolling()
+          setPrepareDialogOpen(false)
+        }}
+      />
     </div>
   )
 }

@@ -366,6 +366,8 @@ def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkey
 
     repo = _empty_repo(tmp_path)
     repo.get_instruments = lambda: pl.DataFrame({"symbol": ["000001.SZ"]})
+    repo.get_index_instruments = lambda: pl.DataFrame({"symbol": ["000001.SH"]})
+    repo.get_etf_instruments = lambda: pl.DataFrame({"symbol": ["510300.SH"]})
     repo.refresh_index_views = lambda: None
     repo.refresh_cache = lambda: refresh_called.append(True)
     abnormal_moves._hist_cache["data"] = {"_ts": 9e12, "rows": {}, "cache_date": None}
@@ -373,7 +375,7 @@ def test_auto_bootstrap_backfills_index_and_triggers_financials(tmp_path, monkey
     fs.ensure_missing_tables.return_value = {"started": True, "tables": ["metrics"]}
     state = SimpleNamespace(repo=repo, capabilities=SimpleNamespace(), financial_scheduler=fs)
 
-    actions = auto_bootstrap.run_auto_bootstrap(state)
+    actions = auto_bootstrap.run_auto_bootstrap(state, full_market=True)
     assert actions["pipeline"] is False
     assert actions["index"] is True
     assert actions["financials"] is True
@@ -402,6 +404,8 @@ def test_auto_bootstrap_self_heals_instruments_missing_listing_date(tmp_path, mo
     })
     repo = _empty_repo(tmp_path)
     repo.get_instruments = lambda: bad_inst
+    repo.get_index_instruments = lambda: pl.DataFrame({"symbol": ["000001.SH"]})
+    repo.get_etf_instruments = lambda: pl.DataFrame({"symbol": ["510300.SH"]})
     repo.reload_instruments = lambda: None
     state = SimpleNamespace(repo=repo, capabilities=SimpleNamespace(), financial_scheduler=None)
 

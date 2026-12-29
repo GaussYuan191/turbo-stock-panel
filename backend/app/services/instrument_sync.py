@@ -8,7 +8,10 @@ Starter+ 盘后可用 quotes.get(universes) 顺便补充 name。
 from __future__ import annotations
 
 import logging
+import threading
+from datetime import date
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 
@@ -20,6 +23,43 @@ from app.tickflow.client import get_client
 logger = logging.getLogger(__name__)
 
 _EXCHANGES = ["SH", "SZ", "BJ"]
+_status_lock = threading.Lock()
+_last_sync_status: dict[str, Any] = {
+    "status": "idle",
+    "rows": 0,
+    "snapshot_as_of": None,
+    "missing_exchanges": [],
+    "failed_exchanges": [],
+    "empty_exchanges": [],
+}
+
+
+def get_last_sync_status() -> dict[str, Any]:
+    """返回最近一次 sync_instruments 的状态快照 (用于诊断缺失市场/本地回退)。"""
+    with _status_lock:
+        return dict(_last_sync_status)
+
+
+def _set_last_sync_status(**kwargs: Any) -> None:
+    with _status_lock:
+        _last_sync_status.update(kwargs)
+
+
+def _existing_snapshot_info(data_dir: Path) -> tuple[int, str | None]:
+    path = data_dir / "instruments" / "instruments.parquet"
+    if not path.is_file():
+        return 0, None
+    try:
+        df = pl.read_parquet(path)
+    except Exception:  # noqa: BLE001 — 读取旧表失败按无可用快照处理
+        return 0, None
+    as_of: str | None = None
+    if "as_of" in df.columns:
+        vals = df["as_of"].drop_nulls()
+        if not vals.is_empty():
+            raw = vals.max()
+            as_of = raw.isoformat() if isinstance(raw, date) else str(raw)[:10]
+    return df.height, as_of
 
 
 def _flatten_instruments(items: list[dict], *, current_limits: bool = True) -> list[dict]:
@@ -67,7 +107,33 @@ def _fetch_instruments_via_provider() -> list[dict] | None:
         items = provider.get_instruments("stock") or []
     except Exception as e:  # noqa: BLE001
         logger.warning("provider %s get_instruments 失败: %s", provider_name, e)
+        _set_last_sync_status(
+            status="provider_error_preserved",
+            rows=0,
+            missing_exchanges=[],
+            failed_exchanges=[],
+            empty_exchanges=[],
+        )
         return []  # 已选源失败时保留原维表，不跨源刷新。
+    meta_getter = getattr(provider, "last_instruments_meta", None)
+    if callable(meta_getter):
+        meta = meta_getter("stock") or {}
+        if meta.get("fallback"):
+            orig_as_of = meta.get("as_of")
+            logger.warning(
+                "provider %s 返回本地回退维表 (as_of=%s), 保留原快照且不推进同步日期",
+                provider_name,
+                orig_as_of or "未知",
+            )
+            _set_last_sync_status(
+                status="local_fallback_preserved",
+                rows=0,
+                snapshot_as_of=orig_as_of,
+                missing_exchanges=[],
+                failed_exchanges=[],
+                empty_exchanges=[],
+            )
+            return []
     rows = _flatten_instruments(items)
     logger.info("instruments via %s: %d stocks", provider_name, len(rows))
     return rows
@@ -85,26 +151,75 @@ def sync_instruments(data_dir: Path) -> int:
         # 免费接口的限价来自历史行情，不能盖上同步日期当作当日权威价。
         current_limits = tf_client.current_mode() == "api_key"
         all_rows = []
+        failed_exchanges: list[str] = []
+        empty_exchanges: list[str] = []
         for ex in _EXCHANGES:
             try:
                 items = tf.exchanges.get_instruments(ex, instrument_type="stock")
                 if items:
                     all_rows.extend(_flatten_instruments(items, current_limits=current_limits))
                     logger.info("instruments %s: %d stocks", ex, len(items))
-            except Exception as e:
+                else:
+                    empty_exchanges.append(ex)
+                    logger.warning("get_instruments(%s) 返回空列表", ex)
+            except Exception as e:  # noqa: BLE001 — 记录失败市场, 统一在写入前 fail-closed
+                failed_exchanges.append(ex)
                 logger.warning("get_instruments(%s) failed: %s", ex, e)
+
+        missing_exchanges = failed_exchanges + [ex for ex in empty_exchanges if ex not in failed_exchanges]
+        if missing_exchanges:
+            prev_rows, prev_as_of = _existing_snapshot_info(data_dir)
+            if prev_rows > 0:
+                logger.warning(
+                    "标的维表同步不完整 (缺失市场: %s), 保留原快照 %d 行 (as_of=%s)",
+                    ", ".join(missing_exchanges),
+                    prev_rows,
+                    prev_as_of or "未知",
+                )
+                status = "incomplete_preserved"
+            else:
+                logger.warning(
+                    "标的维表同步不完整 (缺失市场: %s) 且无可用历史快照, 无法进行全市场计算",
+                    ", ".join(missing_exchanges),
+                )
+                status = "incomplete_no_snapshot"
+            _set_last_sync_status(
+                status=status,
+                rows=0,
+                snapshot_as_of=prev_as_of,
+                missing_exchanges=missing_exchanges,
+                failed_exchanges=failed_exchanges,
+                empty_exchanges=empty_exchanges,
+            )
+            return 0
 
     if not all_rows:
         return 0
 
     df = pl.DataFrame(all_rows)
+    if "symbol" in df.columns:
+        df = df.with_columns(pl.col("symbol").cast(pl.Utf8).str.strip_chars())
+        df = df.filter(pl.col("symbol").is_not_null() & (pl.col("symbol") != ""))
+        df = df.unique(subset=["symbol"], keep="last", maintain_order=True)
+    if df.is_empty():
+        return 0
+
     df = _preserve_instrument_fields(df, data_dir)
-    df = df.with_columns(pl.lit(cn_today()).alias("as_of"))
+    today = cn_today()
+    df = df.with_columns(pl.lit(today).alias("as_of"))
 
     out = data_dir / "instruments" / "instruments.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_parquet(df, out)
 
+    _set_last_sync_status(
+        status="ok",
+        rows=df.height,
+        snapshot_as_of=today.isoformat(),
+        missing_exchanges=[],
+        failed_exchanges=[],
+        empty_exchanges=[],
+    )
     logger.info("instruments synced: %d rows → %s", df.height, out)
     return df.height
 

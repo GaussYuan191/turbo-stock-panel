@@ -1465,7 +1465,8 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         qs = getattr(app_state, "quote_service", None)
         try:
             if qs:
-                with qs.paused():
+                pause_ctx = qs.persist_paused() if hasattr(qs, "persist_paused") else qs.paused()
+                with pause_ctx:
                     result = run_now(repo, capset_live, on_progress=on_progress)
             else:
                 result = run_now(repo, capset_live, on_progress=on_progress)

@@ -44,13 +44,34 @@ def _instruments_need_enrichment(df) -> bool:
     return False
 
 
-def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> dict[str, bool]:
+def run_auto_bootstrap(
+    app_state,
+    stop_event: threading.Event | None = None,
+    *,
+    full_market: bool | None = None,
+) -> dict[str, bool]:
     """执行一次启动期缺失数据检测与后台补齐。
+
+    默认 (full_market=False, 可通过 TSP_AUTO_BOOTSTRAP_FULL=1 恢复全量启动补齐)
+    仅做轻量秒开补齐: 股票/指数/ETF 三张维表 + 核心指数近 35 日K, 不在冷启动阶段
+    抢占带宽拉取全市场 400 天日K或财务表, 全市场历史留给按需触发或盘后调度。
 
     返回各分支是否触发了同步动作，便于单元测试断言。
     """
     stop = stop_event or threading.Event()
-    actions = {"instruments": False, "pipeline": False, "index": False, "financials": False}
+    run_full = (
+        os.environ.get("TSP_AUTO_BOOTSTRAP_FULL", "0") == "1"
+        if full_market is None
+        else bool(full_market)
+    )
+    actions = {
+        "instruments": False,
+        "index_instruments": False,
+        "etf_instruments": False,
+        "pipeline": False,
+        "index": False,
+        "financials": False,
+    }
 
     repo = getattr(app_state, "repo", None)
     capset = getattr(app_state, "capabilities", None)
@@ -58,8 +79,8 @@ def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> 
         return actions
     data_dir = repo.store.data_dir
 
-    # 1. 等待或补齐个股维表（最多等待 30s，让启动期已派发的维表线程先完成）
-    deadline_steps = 60
+    # 1. 等待启动期并行维表线程完成（最多等待 15s）
+    deadline_steps = 30
     for _ in range(deadline_steps):
         if stop.is_set():
             return actions
@@ -68,18 +89,15 @@ def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> 
         stop.wait(0.5)
     if stop.is_set():
         return actions
+
+    from app.api.data import invalidate_data_cache
+    from app.services import data_publish, index_sync, preferences
+    from app.services.screener import enriched_history_days
+
     if _instruments_need_enrichment(repo.get_instruments()):
         try:
-            from app.api.data import invalidate_data_cache
-            from app.services import instrument_sync, strategy_cache
-            from app.services.screener import ScreenerService
-
-            rows = instrument_sync.sync_instruments(data_dir)
+            rows = data_publish.ensure_instruments_synced(repo, "stock", force=True)
             if rows:
-                repo.reload_instruments()
-                invalidate_data_cache("instruments")
-                ScreenerService.clear_history_cache("stock")
-                strategy_cache.clear_cache(data_dir)
                 actions["instruments"] = True
                 logger.info("auto_bootstrap: 补齐/修复个股维表 %d 只", rows)
         except Exception as exc:  # noqa: BLE001
@@ -88,25 +106,72 @@ def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> 
     if stop.is_set():
         return actions
 
-    # 2. 日K/指标缺失自动拉取
-    from app.api.data import invalidate_data_cache
-    from app.services import preferences
-    from app.services.screener import enriched_history_days
+    if preferences.get_pipeline_pull_index():
+        try:
+            rows = data_publish.ensure_instruments_synced(repo, "index")
+            if rows:
+                actions["index_instruments"] = True
+                logger.info("auto_bootstrap: 补齐指数维表 %d 只", rows)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("auto_bootstrap: 补齐指数维表失败: %s", exc)
 
+    if stop.is_set():
+        return actions
+
+    if preferences.get_pipeline_pull_etf():
+        try:
+            rows = data_publish.ensure_instruments_synced(repo, "etf")
+            if rows:
+                actions["etf_instruments"] = True
+                logger.info("auto_bootstrap: 补齐 ETF 维表 %d 只", rows)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("auto_bootstrap: 补齐 ETF 维表失败: %s", exc)
+
+    if stop.is_set():
+        return actions
+
+    # 2. 日K/指标缺失自动拉取
     if _daily_source_usable(capset):
         stock_days = enriched_history_days(data_dir, "stock")
         index_days = enriched_history_days(data_dir, "index")
-        if stock_days < 60 and preferences.get_pipeline_pull_a_share():
-            actions["pipeline"] = _run_tracked_pipeline(app_state, repo, capset)
-        elif index_days < 60 and preferences.get_pipeline_pull_index():
+        if run_full:
+            if stock_days < 60 and preferences.get_pipeline_pull_a_share():
+                actions["pipeline"] = _run_tracked_pipeline(app_state, repo, capset)
+            elif index_days < 60 and preferences.get_pipeline_pull_index():
+                try:
+                    today = cn_today()
+                    start_dt = datetime.combine(today - timedelta(days=400), datetime.min.time())
+                    end_dt = datetime.combine(today, datetime.min.time())
+                    rows = index_sync.sync_and_persist_index_daily(
+                        repo, capset, start_date=start_dt, end_date=end_dt,
+                    )
+                    repo.refresh_index_views()
+                    invalidate_data_cache("index_instruments")
+                    invalidate_data_cache("index_daily")
+                    invalidate_data_cache("index_enriched")
+                    if rows > 0:
+                        from app.services import abnormal_moves
+
+                        repo.refresh_cache()
+                        abnormal_moves.invalidate_cache()
+                        actions["index"] = True
+                        logger.info("auto_bootstrap: 补齐核心指数日K %d 行", rows)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("auto_bootstrap: 补齐指数日K失败: %s", exc)
+        elif index_days < 5 and preferences.get_pipeline_pull_index():
+            # 轻量冷启动: 只补看板核心指数近 35 日K, 不触发全市场 400 天扫盘。
             try:
-                from app.services import index_sync
+                from app.services.index_const import CORE_INDEX_SYMBOLS
 
                 today = cn_today()
-                start_dt = datetime.combine(today - timedelta(days=400), datetime.min.time())
+                start_dt = datetime.combine(today - timedelta(days=35), datetime.min.time())
                 end_dt = datetime.combine(today, datetime.min.time())
                 rows = index_sync.sync_and_persist_index_daily(
-                    repo, capset, start_date=start_dt, end_date=end_dt,
+                    repo,
+                    capset,
+                    start_date=start_dt,
+                    end_date=end_dt,
+                    symbols_override=list(CORE_INDEX_SYMBOLS),
                 )
                 repo.refresh_index_views()
                 invalidate_data_cache("index_instruments")
@@ -118,16 +183,16 @@ def run_auto_bootstrap(app_state, stop_event: threading.Event | None = None) -> 
                     repo.refresh_cache()
                     abnormal_moves.invalidate_cache()
                     actions["index"] = True
-                    logger.info("auto_bootstrap: 补齐核心指数日K %d 行", rows)
+                    logger.info("auto_bootstrap: 轻量补齐核心指数近 35 日K %d 行", rows)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("auto_bootstrap: 补齐指数日K失败: %s", exc)
+                logger.warning("auto_bootstrap: 轻量补齐核心指数日K失败: %s", exc)
 
     if stop.is_set():
         return actions
 
-    # 3. 财务/分红表缺失或严重残缺时自动后台补齐
+    # 3. 财务/分红表仅在显式全量引导模式下自动触发
     fs = getattr(app_state, "financial_scheduler", None)
-    if fs is not None and _financial_source_usable(capset):
+    if run_full and fs is not None and _financial_source_usable(capset):
         try:
             res = fs.ensure_missing_tables()
             actions["financials"] = bool(res and res.get("started"))
@@ -157,7 +222,8 @@ def _run_tracked_pipeline(app_state, repo, capset) -> bool:
 
         logger.info("auto_bootstrap: 检测到本地股票日K不足，自动启动全市场同步 (%s)", job_id)
         if qs:
-            with qs.paused():
+            pause_ctx = qs.persist_paused() if hasattr(qs, "persist_paused") else qs.paused()
+            with pause_ctx:
                 result = pipeline_jobs.run_with_capacity(
                     job_id, lambda: daily_pipeline.run_now(repo, capset, on_progress=_progress),
                 )

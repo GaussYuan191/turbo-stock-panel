@@ -3706,6 +3706,47 @@ export interface HistoryBacktestSummary {
   month: HistoryBacktestPeriodSummary
 }
 
+export interface BacktestRequirementsRequest {
+  asset_type?: 'stock' | 'etf'
+  strategy_ids?: string[]
+  start?: string | null
+  end?: string | null
+  symbols?: string[] | null
+}
+
+export interface BacktestRequirementAssessment {
+  status: 'ready' | 'partial' | 'missing' | 'preparing'
+  asset_type: 'stock' | 'etf'
+  scope: 'market' | 'symbols'
+  symbol_count: number
+  missing_symbols: number
+  required_start: string
+  required_end: string
+  required_bars: number
+  has_enriched: boolean
+  missing_financial_tables: string[]
+  needs_confirmation: boolean
+  estimated_seconds: number
+  active_job_id: string | null
+  message: string
+}
+
+export interface BacktestPrepareProgress {
+  done: number
+  total: number
+  percent: number | null
+  stage: string
+  failed: number
+  current: string | null
+}
+
+export interface BacktestPrepareResponse {
+  status: 'ready' | 'loading' | 'retrying'
+  as_of?: string | null
+  progress: BacktestPrepareProgress
+  assessment: BacktestRequirementAssessment
+}
+
 export interface HistoryBacktestCacheEntry {
   cache_key: string
   cache_date: string
@@ -5913,6 +5954,16 @@ export const api = {
   },
 
   backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),
+  backtestRequirements: (payload: BacktestRequirementsRequest) =>
+    request<BacktestRequirementAssessment>('/api/backtest/requirements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  backtestPrepare: (payload: BacktestRequirementsRequest) =>
+    request<BacktestPrepareResponse>('/api/backtest/prepare', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   historyBacktestCaches: (days = 7) =>
     request<{ today: string; retention_days: number; items: HistoryBacktestCacheEntry[] }>(
       `/api/backtest/history-batch/caches?days=${days}`,

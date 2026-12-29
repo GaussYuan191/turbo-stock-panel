@@ -7,7 +7,9 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Play, FlaskConical, Clock, Loader2, Square, Search, Plus, X, SlidersHorizontal, BarChart3, Gauge, Zap, ListPlus, HelpCircle, ChevronRight, ChevronDown, AlertTriangle, Layers, BookmarkPlus, Download, Filter, Star, TrendingUp, CalendarRange, RefreshCw, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react'
 import {
   api,
+  type BacktestPrepareProgress,
   type BacktestPriceBasis,
+  type BacktestRequirementAssessment,
   type StrategyBacktestResult,
   type ResearchCandidate,
   type StrategyBacktestTrade,
@@ -17,6 +19,7 @@ import {
   type CustomSignalCondition,
   REGIME_STATE_LABELS,
 } from '@/lib/api'
+import { DataPrepareConfirmDialog } from '@/components/backtest/DataPrepareConfirmDialog'
 import { QK } from '@/lib/queryKeys'
 import { PRO_DYNAMIC_PRICE_PROVIDER, type DailySnapshotRef, type DailySnapshotScope } from '@/lib/engineJobTypes'
 import { selectableStrategies, strategyChoiceGroups, strategyOptionLabel } from '@/lib/strategyLibrary'
@@ -1700,6 +1703,92 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
     && (lastFilterConfig?.asset_type ?? 'stock') === assetType
     && lastFilterConfig?.snapshot?.snapshot_id === snapshotInput?.ref.snapshot_id
     ? lastFilterConfig?.filter_data_version as string | undefined : undefined
+  const [prepareDialogOpen, setPrepareDialogOpen] = useState(false)
+  const [prepareAssessment, setPrepareAssessment] = useState<BacktestRequirementAssessment | null>(null)
+  const [prepareProgress, setPrepareProgress] = useState<BacktestPrepareProgress | null>(null)
+  const [preparingData, setPreparingData] = useState(false)
+  const [watchlistSymbols, setWatchlistSymbols] = useState<string[]>([])
+  const prepareTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (prepareTimerRef.current != null) window.clearTimeout(prepareTimerRef.current)
+    }
+  }, [])
+
+  const stopPreparePolling = () => {
+    if (prepareTimerRef.current != null) {
+      window.clearTimeout(prepareTimerRef.current)
+      prepareTimerRef.current = null
+    }
+  }
+
+  const openBacktestPrepareDialog = async () => {
+    if (!selectedStrategy || typeof api.backtestRequirements !== 'function') return
+    try {
+      const symbolList = symbols ? symbols.split(',').map(s => s.trim()).filter(Boolean) : null
+      const assessment = await api.backtestRequirements({
+        asset_type: assetType,
+        strategy_ids: [selectedStrategy],
+        start: start || null,
+        end: end || null,
+        symbols: symbolList && symbolList.length > 0 ? symbolList : null,
+      })
+      setPrepareAssessment(assessment)
+      setPrepareProgress(null)
+      setPreparingData(assessment.status === 'preparing')
+      if (typeof api.watchlistList === 'function') {
+        try {
+          const wl = await api.watchlistList()
+          setWatchlistSymbols((wl?.symbols ?? []).map((r) => String(r.symbol)).filter(Boolean))
+        } catch {
+          setWatchlistSymbols([])
+        }
+      }
+      setPrepareDialogOpen(true)
+    } catch (err) {
+      toast(`数据检测失败：${err instanceof Error ? err.message : '请重试'}`, 'error')
+    }
+  }
+
+  const pollStrategyPrepare = async (overrideSymbols?: string[]) => {
+    if (!selectedStrategy || typeof api.backtestPrepare !== 'function') return
+    try {
+      const symbolList = overrideSymbols ?? (symbols ? symbols.split(',').map(s => s.trim()).filter(Boolean) : null)
+      const res = await api.backtestPrepare({
+        asset_type: assetType,
+        strategy_ids: [selectedStrategy],
+        start: start || null,
+        end: end || null,
+        symbols: symbolList && symbolList.length > 0 ? symbolList : null,
+      })
+      setPrepareProgress(res.progress)
+      setPrepareAssessment(res.assessment)
+      if (res.status === 'ready') {
+        setPreparingData(false)
+        setPrepareDialogOpen(false)
+        stopPreparePolling()
+        await queryClient.invalidateQueries({ queryKey: QK.dataStatus })
+        if (overrideSymbols && overrideSymbols.length > 0) {
+          setSymbols(overrideSymbols.join(','))
+        }
+        toast('所需数据已就绪，点击「运行回测」即可开始', 'success')
+        return
+      }
+      if (res.status === 'retrying') {
+        setPreparingData(false)
+        toast('部分数据暂未就绪，请稍后重试', 'error')
+        return
+      }
+      prepareTimerRef.current = window.setTimeout(() => {
+        void pollStrategyPrepare(overrideSymbols)
+      }, 1500)
+    } catch (err) {
+      setPreparingData(false)
+      toast(`按需补齐失败：${err instanceof Error ? err.message : '请重试'}`, 'error')
+    }
+  }
+
   const canRun = !dynamicProblem && !filterProblem && !!selectedStrategy && !strategyDetail.isLoading && !backtestDataUnavailable
     && (!snapshotInput || (!!strategyDetail.data && strategyDetail.data.execution_backend !== 'minute_filter'))
   const handleRun = (force = false, useLatest = false) => {
@@ -2950,11 +3039,39 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
           <div className="flex items-start gap-1.5 rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-[11px] leading-4 text-danger">
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
             <span>
-              缺少{backtestDataLabel}，请先在数据页面同步日K并完成指标计算。
-              <Link to="/data" className="ml-1.5 underline underline-offset-2 text-accent">前往数据同步</Link>
+              缺少{backtestDataLabel}，可按需补齐或先前往数据页面同步。
+              <button
+                type="button"
+                onClick={() => void openBacktestPrepareDialog()}
+                className="ml-1.5 font-medium underline underline-offset-2 text-accent hover:text-accent/80"
+              >
+                按需补齐并运行
+              </button>
+              <Link to="/data" className="ml-1.5 underline underline-offset-2 text-secondary">前往数据同步</Link>
             </span>
           </div>
         )}
+        <DataPrepareConfirmDialog
+          open={prepareDialogOpen}
+          title="回测数据按需补齐"
+          assessment={prepareAssessment}
+          preparing={preparingData}
+          progress={prepareProgress}
+          watchlistSymbols={watchlistSymbols}
+          onConfirmFull={() => {
+            setPreparingData(true)
+            void pollStrategyPrepare()
+          }}
+          onConfirmWatchlist={() => {
+            if (watchlistSymbols.length === 0) return
+            setPreparingData(true)
+            void pollStrategyPrepare(watchlistSymbols)
+          }}
+          onClose={() => {
+            stopPreparePolling()
+            setPrepareDialogOpen(false)
+          }}
+        />
 
         {filterProblem && (
           <button type="button" className="text-left text-xs text-danger underline underline-offset-2"
