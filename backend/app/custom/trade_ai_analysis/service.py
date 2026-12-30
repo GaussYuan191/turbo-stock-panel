@@ -21,7 +21,7 @@ from app.api.strategy import (
     _save_strategy_code,
     publish_ai_strategy,
 )
-from app.services import ai_provider
+from app.services import ai_provider, ai_router
 from app.strategy import custom_signals
 from app.strategy.ai_generator import GUIDE_PATH
 
@@ -40,6 +40,21 @@ logger = logging.getLogger(__name__)
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 _FENCE_RE = re.compile(r"```(?P<lang>[a-zA-Z0-9_-]*)\r?\n(?P<body>.*?)```", re.DOTALL)
 _MAX_REPAIR_ATTEMPTS = 2
+
+
+def task_ai_status(task: str) -> dict[str, Any]:
+    """Match the provider/model actually selected by generate/stream; never return keys."""
+    override = ai_router.resolve_profile_override(task)
+    if override is None:
+        return {"ai_configured": ai_provider.ai_configured(), "ai_provider": ai_provider.current_ai_provider(),
+                "ai_model": ai_provider.current_ai_model()}
+    provider = override["provider"]
+    cli_models = {ai_provider.CODEX_CLI_PROVIDER: ai_provider.current_codex_model,
+                  ai_provider.CLAUDE_CLI_PROVIDER: ai_provider.current_claude_model,
+                  ai_provider.GEMINI_CLI_PROVIDER: ai_provider.current_gemini_model}
+    return {"ai_configured": ai_provider.ai_configured(provider) if provider in cli_models else True,
+            "ai_provider": provider,
+            "ai_model": override["model"] or (cli_models[provider]() if provider in cli_models else "")}
 
 
 def _read_prompt(name: str) -> str:
@@ -143,7 +158,7 @@ def _extract_risk_summary(code: str) -> dict[str, Any]:
 
 
 async def analyze_stream(req: AIAnalyzeRequest) -> AsyncIterator[dict[str, Any]]:
-    if not ai_provider.ai_configured():
+    if not task_ai_status("trade_ai.diagnose")["ai_configured"]:
         yield {"type": "error", "message": "尚未配置 AI 服务，请前往「设置 → AI 配置」填写 API Key 或启用 Codex CLI。"}
         return
 
@@ -168,7 +183,7 @@ async def analyze_stream(req: AIAnalyzeRequest) -> AsyncIterator[dict[str, Any]]
     yield {
         "type": "meta",
         "privacy_mode": req.privacy_mode,
-        "model": ai_provider.current_ai_model(),
+        "model": task_ai_status("trade_ai.diagnose")["ai_model"],
     }
 
     chunks: list[str] = []
@@ -295,7 +310,7 @@ async def _run_code_generation_with_repair(
 
 
 async def generate_strategy_stream(req: GenerateStrategyRequest, data_dir: Path) -> AsyncIterator[dict[str, Any]]:
-    if not ai_provider.ai_configured():
+    if not task_ai_status("trade_ai.strategy_gen")["ai_configured"]:
         yield {"type": "error", "message": "尚未配置 AI 服务，请前往「设置 → AI 配置」完成设置。"}
         return
 
@@ -334,7 +349,7 @@ async def generate_strategy_stream(req: GenerateStrategyRequest, data_dir: Path)
 
 
 async def refine_strategy_stream(req: RefineStrategyRequest, data_dir: Path) -> AsyncIterator[dict[str, Any]]:
-    if not ai_provider.ai_configured():
+    if not task_ai_status("trade_ai.strategy_gen")["ai_configured"]:
         yield {"type": "error", "message": "尚未配置 AI 服务，请前往「设置 → AI 配置」完成设置。"}
         return
 
@@ -420,21 +435,43 @@ def save_generated_strategy(req: SaveStrategyRequest, request: Request) -> dict[
 
 async def critique_ab_stream(req: AICritiqueABRequest) -> AsyncIterator[dict[str, Any]]:
     """Stream AI critique comparing faithful vs optimized A/B regime backtest results."""
-    if not ai_provider.ai_configured():
+    if not task_ai_status("trade_ai.ab_critique")["ai_configured"]:
         yield {"type": "error", "message": "尚未配置 AI 服务，请前往「设置 → AI 配置」完成设置。"}
         return
 
     system_prompt = _read_prompt("ab_critique_system.md")
+    # Critique needs aggregate ratios, not capital, account labels, free text or per-fill records.
+    # An explicit allowlist also prevents client-supplied IDs/extra fields entering a prompt.
+    def numbers(data: Any, fields: tuple[str, ...]) -> dict[str, Any]:
+        return {key: data[key] for key in fields if isinstance(data, dict)
+                and key in data and (data[key] is None or type(data[key]) in (int, float))}
+
+    metrics = ("total_return", "annual_return", "max_drawdown", "sharpe", "sortino", "calmar",
+               "win_rate", "profit_factor", "n_trades")
+    split_metrics = ("is_trades", "is_win_rate_pct", "is_avg_pnl_pct", "oos_trades", "oos_win_rate_pct",
+                     "oos_avg_pnl_pct", "win_rate_retention_ratio")
+    safe_result: dict[str, Any] = {"deltas": numbers(req.ab_result.get("deltas"), metrics)}
+    for version in ("faithful", "optimized"):
+        data = req.ab_result.get(version)
+        if not isinstance(data, dict):
+            continue
+        regimes = data.get("by_regime")
+        safe_result[version] = {
+            "stats": numbers(data.get("stats"), metrics),
+            "oos_split": numbers(data.get("oos_split"), split_metrics),
+            **numbers(data, ("top3_profit_share_pct",)),
+            "by_regime": {r: numbers(regimes.get(r), ("n_trades", "win_rate_pct", "avg_pnl_pct", "total_pnl_pct"))
+                          for r in ("strong", "neutral", "weak")} if isinstance(regimes, dict) else {},
+        }
     profile_block = ""
     if req.profile is not None:
-        profile_block = (
-            f"\n\n用户自述交易画像：\n```json\n"
-            f"{json.dumps(req.profile.model_dump(), ensure_ascii=False, indent=2)}\n```"
-        )
+        profile = req.profile.model_dump(include={"holding_style", "optimization_goal", "entry_fill",
+            "exit_fill", "max_positions", "max_exposure_pct", "stop_loss_pct", "take_profit_pct", "max_hold_days"})
+        profile_block = f"\n\n交易规则摘要（不含账户和绝对资金）：\n{json.dumps(profile, ensure_ascii=False)}"
     user_content = (
         "以下是「习惯还原版 (faithful)」与「AI 优化版 (optimized)」在同区间/同撮合口径下的对比回测结果"
         "（含按强势/震荡/弱势三段市场环境切分，以及样本内/外与前 3 笔盈利集中度指标）：\n"
-        f"```json\n{json.dumps(req.ab_result, ensure_ascii=False, indent=2)}\n```"
+        f"```json\n{json.dumps(safe_result, ensure_ascii=False, indent=2)}\n```"
         f"{profile_block}"
     )
     messages = [

@@ -419,9 +419,9 @@ export function StrategyStep({
   )
 }
 
-function fmtMetric(v: number | null | undefined, pct = false) {
+export function fmtMetric(v: number | null | undefined, pct = false) {
   if (v == null || !Number.isFinite(v)) return '—'
-  if (pct) return `${(Math.abs(v) <= 3 ? v * 100 : v).toFixed(2)}%`
+  if (pct) return `${(v * 100).toFixed(2)}%`
   return Number(v).toFixed(2)
 }
 

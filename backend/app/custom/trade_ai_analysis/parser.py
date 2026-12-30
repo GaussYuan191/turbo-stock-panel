@@ -72,7 +72,6 @@ def _build_paired_trade(
     clean_sell = round(float(sell_price), 4)
     clean_fees = round(max(0.0, float(fees or 0.0)), 2)
     pnl = round((clean_sell - clean_buy) * clean_qty - clean_fees, 2)
-    pnl_pct = round((clean_sell - clean_buy) / clean_buy * 100.0, 2) if clean_buy > 0 else None
     return PairedTrade(
         id=f"pt_{int(time.time() * 1000):x}_{secrets.token_hex(3)}",
         symbol=symbol,
@@ -85,7 +84,6 @@ def _build_paired_trade(
         qty=clean_qty,
         fees=clean_fees,
         realized_pnl=pnl,
-        realized_pnl_pct=pnl_pct,
         hold_calendar_days=_calc_calendar_days(buy_date, sell_date),
         r_multiple=r_multiple,
         source=source,
@@ -551,7 +549,6 @@ def parse_trades_sandbox(
                         qty=round(qty, 4),
                         fees=round(float(t.get("fees") or 0.0), 2),
                         realized_pnl=t.get("realized_pnl"),
-                        realized_pnl_pct=t.get("realized_pnl_pct"),
                         hold_calendar_days=_calc_calendar_days(t.get("buy_date"), t.get("sell_date")),
                         r_multiple=t.get("r_multiple"),
                         source="closed_trades",

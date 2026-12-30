@@ -476,10 +476,8 @@ def diagnose_trades(
             "total_pnl": round(sum(r_pnl), 2) if r_pnl else None,
         })
 
-    ranked = [t for t in aligned_trades if t.realized_pnl_pct is not None]
-    ranked.sort(key=lambda t: t.realized_pnl_pct or 0.0, reverse=True)
-    top_wins = [t.model_dump() for t in ranked[:5]]
-    top_losses = [t.model_dump() for t in sorted(ranked, key=lambda t: t.realized_pnl_pct or 0.0)[:5]]
+    top_wins = [t.model_dump() for t in sorted(winners, key=lambda t: t.realized_pnl_pct or 0.0, reverse=True)[:5]]
+    top_losses = [t.model_dump() for t in sorted(losers, key=lambda t: t.realized_pnl_pct or 0.0)[:5]]
 
     missing_range = f"{min(missing_dates)} ~ {max(missing_dates)}" if missing_dates else None
 

@@ -30,7 +30,7 @@ def _bucket_regime(raw_state: str | None) -> str:
         return "strong"
     if s in _WEAK_STATES:
         return "weak"
-    return "neutral"
+    return "neutral" if s in {"range", "neutral", "sideways", "balanced"} else "unknown"
 
 
 def _load_regime_map(data_dir: Path) -> dict[str, str]:
