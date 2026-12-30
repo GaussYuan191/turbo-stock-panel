@@ -104,6 +104,9 @@ def _summarize_trade_group(trades: list[dict[str, Any]]) -> dict[str, Any]:
 def analyze_strategy_backtest_result(
     raw_result: dict[str, Any],
     regime_map: dict[str, str],
+    *,
+    dsr: dict[str, Any] | None = None,
+    orthogonality: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute regime-segmented metrics and basic overfit/concentration warnings."""
     raw_stats = raw_result.get("stats") or {}
@@ -149,6 +152,13 @@ def analyze_strategy_backtest_result(
         and oos_summary["avg_pnl_pct"] < 0
     ):
         overfit_warnings.append("样本内平均盈利为正，但样本外（后 30% 时间段）转为亏损，疑似过拟合。")
+    if isinstance(dsr, dict):
+        dsr_prob = dsr.get("dsr_probability")
+        n_trials = int(dsr.get("n_trials") or 0)
+        if n_trials >= 2 and isinstance(dsr_prob, (int, float)) and dsr_prob < 0.70:
+            overfit_warnings.append(
+                f"经累计试错校正后 DSR 显著性偏低（{dsr_prob:.2f}, N={n_trials}），存在多重检验过拟合风险。"
+            )
 
     return {
         "stats": stats,
@@ -163,6 +173,8 @@ def analyze_strategy_backtest_result(
             "oos_avg_pnl_pct": oos_summary["avg_pnl_pct"],
             "win_rate_retention_ratio": retention,
         },
+        "dsr": dsr,
+        "orthogonality": orthogonality,
         "overfit_warnings": overfit_warnings,
     }
 
@@ -242,8 +254,89 @@ def run_ab_regime_backtest(
         max_positions=max_positions,
         initial_capital=initial_capital,
     )
-    faithful = analyze_strategy_backtest_result(base_raw, regime_map)
-    optimized = analyze_strategy_backtest_result(opt_raw, regime_map)
+    def _record_and_dsr(sid: str, raw: dict[str, Any]) -> dict[str, Any] | None:
+        eq = raw.get("equity_curve")
+        if not eq:
+            return None
+        try:
+            from app.backtest import research_ledger
+            from app.backtest.diagnostics import compute_daily_return_moments
+
+            st = raw.get("stats") or {}
+            n_obs, skew, kurt = compute_daily_return_moments(eq)
+            research_ledger.record_experiment(
+                data_dir,
+                strategy_id=sid,
+                source="trade_ai_analysis",
+                config={
+                    "start": start,
+                    "end": end,
+                    "entry_fill": entry_fill,
+                    "exit_fill": exit_fill,
+                    "max_positions": max_positions,
+                    "initial_capital": initial_capital,
+                },
+                n_trials_added=1,
+                sharpe=st.get("sharpe"),
+                total_return=st.get("total_return"),
+                max_drawdown=st.get("max_drawdown"),
+                n_trades=st.get("n_trades") or st.get("total_trades"),
+                n_obs=n_obs,
+                entry_fill=entry_fill,
+                exit_fill=exit_fill,
+                start=start,
+                end=end,
+            )
+            summary = research_ledger.summarize_strategy_ledger(
+                data_dir,
+                sid,
+                current_sharpe=st.get("sharpe"),
+                n_obs=n_obs,
+                skewness=skew,
+                kurtosis=kurt,
+            )
+            return summary.get("dsr")
+        except Exception:  # noqa: BLE001
+            return None
+
+    base_dsr = _record_and_dsr(faithful_strategy_id, base_raw)
+    opt_dsr = _record_and_dsr(optimized_strategy_id, opt_raw)
+
+    pair_orthogonality: dict[str, Any] | None = None
+    try:
+        from app.backtest.orthogonality import (
+            compute_pairwise_orthogonality,
+            equity_curve_to_daily_returns,
+            extract_traded_symbols,
+        )
+
+        base_rets = equity_curve_to_daily_returns(base_raw.get("equity_curve"))
+        opt_rets = equity_curve_to_daily_returns(opt_raw.get("equity_curve"))
+        if base_rets and opt_rets:
+            pair_orthogonality = compute_pairwise_orthogonality(
+                opt_rets,
+                base_rets,
+                target_symbols=extract_traded_symbols(opt_raw.get("trades")),
+                peer_symbols=extract_traded_symbols(base_raw.get("trades")),
+            )
+    except Exception:  # noqa: BLE001
+        pair_orthogonality = None
+
+    faithful = analyze_strategy_backtest_result(base_raw, regime_map, dsr=base_dsr)
+    optimized = analyze_strategy_backtest_result(
+        opt_raw, regime_map, dsr=opt_dsr, orthogonality=pair_orthogonality
+    )
+    if isinstance(pair_orthogonality, dict):
+        p_corr = pair_orthogonality.get("pearson_corr")
+        r_sr = pair_orthogonality.get("residual_sharpe")
+        if (
+            isinstance(p_corr, (int, float))
+            and p_corr >= 0.90
+            and (r_sr is None or r_sr <= 0.20)
+        ):
+            optimized["overfit_warnings"].append(
+                f"AI 优化版与原习惯版日收益高度同质（相关 {p_corr:.2f}），独立增量 Alpha 有限。"
+            )
     deltas = {
         k: _delta(optimized["stats"].get(k), faithful["stats"].get(k))
         for k in ("total_return", "sharpe", "max_drawdown", "win_rate", "profit_factor", "n_trades")
@@ -257,5 +350,6 @@ def run_ab_regime_backtest(
         "optimized_strategy_id": optimized_strategy_id,
         "faithful": faithful,
         "optimized": optimized,
+        "pair_orthogonality": pair_orthogonality,
         "deltas": deltas,
     }

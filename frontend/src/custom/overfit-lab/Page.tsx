@@ -1398,6 +1398,113 @@ export function OverfitLabPage() {
               </div>
             </section>
 
+            {/* 策略库正交性与残差 Alpha 检测 */}
+            {report.orthogonality && (
+              <section className="rounded-card border border-border bg-surface p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold text-foreground">策略库正交性与残差 Alpha 检测</h3>
+                    <span
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 text-[10px] font-medium',
+                        report.orthogonality.verdict === 'orthogonal'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : report.orthogonality.verdict === 'moderate_overlap'
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            : report.orthogonality.verdict === 'redundant'
+                              ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                              : 'border-border bg-elevated text-secondary',
+                      )}
+                    >
+                      {report.orthogonality.verdict === 'orthogonal'
+                        ? '低相关 / 正交'
+                        : report.orthogonality.verdict === 'moderate_overlap'
+                          ? '中等重叠'
+                          : report.orthogonality.verdict === 'redundant'
+                            ? '高度同质'
+                            : '证据不足'}
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-muted">
+                    已对比 <b className="font-mono text-foreground">{report.orthogonality.peers_evaluated}</b> 个现役策略
+                    {report.orthogonality.most_similar_strategy_name ? ` · 最相似：${report.orthogonality.most_similar_strategy_name}` : ''}
+                  </span>
+                </div>
+
+                {report.orthogonality.status !== 'ok' ? (
+                  <div className="text-[11px] text-muted">{report.orthogonality.reason ?? '未完成正交性检测'}</div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-2 text-center text-[11px] font-mono sm:grid-cols-4">
+                      <div className="rounded-btn border border-border/60 bg-base/50 p-2">
+                        <div className="font-sans text-[10px] text-muted">最高相关 ρ</div>
+                        <div className="mt-0.5 font-semibold text-foreground">
+                          {report.orthogonality.max_corr != null ? report.orthogonality.max_corr.toFixed(2) : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-btn border border-border/60 bg-base/50 p-2">
+                        <div className="font-sans text-[10px] text-muted">策略池解释度 R²</div>
+                        <div className="mt-0.5 font-semibold text-foreground">
+                          {report.orthogonality.pool_r_squared != null ? fmtPct(report.orthogonality.pool_r_squared, 1) : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-btn border border-border/60 bg-base/50 p-2">
+                        <div className="font-sans text-[10px] text-muted">剥离后残差夏普</div>
+                        <div className={cn('mt-0.5 font-semibold', (report.orthogonality.pool_residual_sharpe ?? 0) >= 0.5 ? 'text-emerald-600 dark:text-emerald-400' : 'text-foreground')}>
+                          {report.orthogonality.pool_residual_sharpe != null ? report.orthogonality.pool_residual_sharpe.toFixed(2) : '—'}
+                        </div>
+                      </div>
+                      <div className="rounded-btn border border-border/60 bg-base/50 p-2">
+                        <div className="font-sans text-[10px] text-muted">残差 Alpha t 值</div>
+                        <div className="mt-0.5 font-semibold text-foreground">
+                          {report.orthogonality.pool_alpha_tstat != null ? report.orthogonality.pool_alpha_tstat.toFixed(2) : '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {report.orthogonality.warnings.length > 0 && (
+                      <div className="space-y-0.5 rounded-btn border border-amber-500/35 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                        {report.orthogonality.warnings.map((w, i) => (
+                          <div key={i}>• {w}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {report.orthogonality.peers.length > 0 && (
+                      <div className="max-h-48 overflow-y-auto overflow-x-auto">
+                        <table className="w-full text-[10px] font-mono tabular-nums border-collapse">
+                          <thead className="sticky top-0 border-b border-border/60 bg-surface font-sans text-muted">
+                            <tr>
+                              <th className="py-1 text-left font-medium">参照策略</th>
+                              <th className="py-1 text-right font-medium">相关 ρ</th>
+                              <th className="py-1 text-right font-medium">活跃 ρ</th>
+                              <th className="py-1 text-right font-medium">选股重合</th>
+                              <th className="py-1 text-right font-medium">残差夏普</th>
+                              <th className="py-1 text-right font-medium">年化 α</th>
+                              <th className="py-1 text-right font-medium">t 值</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border/40">
+                            {report.orthogonality.peers.map((p) => (
+                              <tr key={p.strategy_id}>
+                                <td className="py-1 font-sans text-secondary">{p.strategy_name}</td>
+                                <td className="py-1 text-right text-foreground">{p.pearson_corr != null ? p.pearson_corr.toFixed(2) : '—'}</td>
+                                <td className="py-1 text-right text-muted">{p.active_corr != null ? p.active_corr.toFixed(2) : '—'}</td>
+                                <td className="py-1 text-right text-muted">{p.symbol_jaccard != null ? fmtPct(p.symbol_jaccard, 1) : '—'}</td>
+                                <td className="py-1 text-right text-foreground">{p.residual_sharpe != null ? p.residual_sharpe.toFixed(2) : '—'}</td>
+                                <td className={cn('py-1 text-right', priceColorClass(p.alpha_annual))}>{p.alpha_annual != null ? fmtPct(p.alpha_annual, 1) : '—'}</td>
+                                <td className="py-1 text-right text-muted">{p.alpha_tstat != null ? p.alpha_tstat.toFixed(2) : '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
             {/* 数据底盘治理 */}
             {report.universe_and_basis_audit && (() => {
               const audit = report.universe_and_basis_audit

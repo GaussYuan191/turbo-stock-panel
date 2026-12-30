@@ -188,6 +188,8 @@ class OverfitLabConfig:
     synthetic_stocks: int = 80
     synthetic_bars: int = 240
     enable_price_basis_audit: bool = True
+    enable_orthogonality: bool = True
+    max_orthogonality_peers: int = 8
     holdout_mode: Literal["respect_vault", "evaluate_holdout"] = "respect_vault"
     enable_param_perturbation: bool = True
     max_param_neighbors: int = 10
@@ -730,9 +732,13 @@ def _generate_synthetic_random_panel(
     volume = np.maximum(1e4, base_vol * vol_noise)
     amount = volume * close
     float_shares = rng.uniform(2e8, 2e9, size=(1, n_stocks))
+    total_shares = float_shares * rng.uniform(1.0, 1.4, size=(1, n_stocks))
     float_mv = float_shares * close
-    market_cap = float_mv * rng.uniform(1.0, 1.4, size=(1, n_stocks))
+    market_cap = total_shares * close
     turnover_rate = np.clip(volume / float_shares * 100.0, 0.05, 45.0)
+    float_shares_2d = np.broadcast_to(float_shares, (n_days, n_stocks))
+    total_shares_2d = np.broadcast_to(total_shares, (n_days, n_stocks))
+    seasoned_listing_date = start_date - timedelta(days=365 * 3)
 
     is_lu = daily_ret >= 0.095
     is_ld = daily_ret <= -0.095
@@ -756,10 +762,20 @@ def _generate_synthetic_random_panel(
         "close": close.T.ravel(),
         "volume": volume.T.ravel(),
         "amount": amount.T.ravel(),
+        "raw_close": close.T.ravel(),
+        "raw_high": high.T.ravel(),
+        "raw_low": low.T.ravel(),
         "change_pct": daily_ret.T.ravel(),
         "turnover_rate": turnover_rate.T.ravel(),
+        "float_shares": float_shares_2d.T.ravel(),
+        "total_shares": total_shares_2d.T.ravel(),
         "float_mv": float_mv.T.ravel(),
         "market_cap": market_cap.T.ravel(),
+        "listing_date": pl.Series(
+            "listing_date",
+            [seasoned_listing_date] * (n_days * n_stocks),
+            dtype=pl.Date,
+        ),
         "consecutive_limit_ups": consec_lu.T.ravel(),
         "signal_limit_up": is_lu.T.ravel(),
         "signal_limit_down": is_ld.T.ravel(),
@@ -800,6 +816,23 @@ def _generate_synthetic_random_panel(
     return df.sort(["symbol", "date"])
 
 
+_SYNTHETIC_FIELD_COLUMNS = frozenset({
+    "signal_limit_up",
+    "signal_limit_down",
+    "consecutive_limit_ups",
+    "turnover_rate",
+    "float_shares",
+    "total_shares",
+    "float_mv",
+    "market_cap",
+    "amount",
+    "raw_close",
+    "raw_high",
+    "raw_low",
+    "price_limit_pct",
+})
+
+
 def _run_synthetic_single(
     strategy: Any,
     strategy_engine: Any,
@@ -824,7 +857,7 @@ def _run_synthetic_single(
     if backend == "matrix_native" and getattr(strategy, "matrix_strategy", None) is not None:
         market = build_market_data_matrix(
             panel,
-            field_columns={"signal_limit_up", "signal_limit_down", "consecutive_limit_ups", "turnover_rate", "float_mv", "market_cap", "amount"},
+            field_columns=_SYNTHETIC_FIELD_COLUMNS,
         )
         sig = MatrixStrategyPipeline().run(
             strategy.matrix_strategy,
@@ -845,7 +878,7 @@ def _run_synthetic_single(
 
         market = build_market_data_matrix(
             panel,
-            field_columns={"signal_limit_up", "signal_limit_down", "consecutive_limit_ups", "turnover_rate", "float_mv", "market_cap", "amount"},
+            field_columns=_SYNTHETIC_FIELD_COLUMNS,
         )
         sigs = []
         weights = []
@@ -1340,6 +1373,7 @@ def _compute_verdict(
     concentration: dict[str, Any],
     basis_audit: dict[str, Any],
     dsr_ledger: dict[str, Any],
+    orthogonality: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     regime = str(market_context.get("regime") or "range")
@@ -1511,6 +1545,60 @@ def _compute_verdict(
     else:
         checks.append({"id": "dsr", "label": "DSR 多重检验", "status": "fail", "metric": f"DSR {dsr_p:.2f} (N={n_trials})", "threshold": "DSR ≥ 0.85", "detail": "经多重检验惩罚后统计显著性不足"})
 
+    # 9. 策略库正交性与残差 Alpha（可选，兼容既有 8 维调用）
+    if orthogonality is not None:
+        if orthogonality.get("status") != "ok":
+            checks.append({
+                "id": "orthogonality",
+                "label": "策略库正交性",
+                "status": "skip",
+                "metric": "—",
+                "threshold": "最高相关 < 0.65 或残差α显著",
+                "detail": orthogonality.get("reason") or "未能完成策略库正交性对比",
+            })
+        else:
+            o_verdict = orthogonality.get("verdict")
+            max_c = orthogonality.get("max_corr")
+            r2 = orthogonality.get("pool_r_squared")
+            resid_sr = orthogonality.get("pool_residual_sharpe")
+            alpha_t = orthogonality.get("pool_alpha_tstat")
+            sim_name = orthogonality.get("most_similar_strategy_name") or orthogonality.get("most_similar_strategy_id") or "—"
+            metric_str = (
+                f"相关 {max_c:.2f}" if max_c is not None else "相关 —"
+            ) + (f" / R² {r2:.0%}" if r2 is not None else "")
+            if o_verdict == "orthogonal":
+                checks.append({
+                    "id": "orthogonality",
+                    "label": "策略库正交性",
+                    "status": "pass",
+                    "metric": metric_str,
+                    "threshold": "最高相关 < 0.65 且 R² < 50%",
+                    "detail": f"与现役策略库低相关（最相似：{sim_name}），具备独立分散价值",
+                })
+            elif o_verdict == "moderate_overlap":
+                alpha_str = (
+                    f"，残差 SR {resid_sr:.2f} (t={alpha_t:.2f})"
+                    if (resid_sr is not None and alpha_t is not None)
+                    else ""
+                )
+                checks.append({
+                    "id": "orthogonality",
+                    "label": "策略库正交性",
+                    "status": "warn",
+                    "metric": metric_str,
+                    "threshold": "最高相关 < 0.65 或残差α显著",
+                    "detail": f"与「{sim_name}」存在一定相关性{alpha_str}，组合配权建议控制同质敞口",
+                })
+            else:
+                checks.append({
+                    "id": "orthogonality",
+                    "label": "策略库正交性",
+                    "status": "fail",
+                    "metric": metric_str,
+                    "threshold": "最高相关 < 0.80 或残差α显著",
+                    "detail": f"与「{sim_name}」高度同质且剥离后残差 Alpha 不显著，易重复押注同一风险",
+                })
+
     # 综合评分与显式惩罚项
     score_map = {"pass": 100.0, "warn": 55.0, "fail": 10.0}
     active_scores = [score_map[c["status"]] for c in checks if c["status"] in score_map]
@@ -1548,13 +1636,13 @@ def _compute_verdict(
         summary = "需警惕：部分维度存在敏感性、样本较短或衰减迹象，建议先在模拟盘前瞻观察。"
     else:
         status = "passed"
-        summary = "通过严格 8 维验证：策略在超额收益、时序 OOS、参数高原、安慰剂与随机反证下均表现稳健。"
+        summary = f"通过严格 {len(checks)} 维验证：策略在超额收益、时序 OOS、参数高原、安慰剂与随机反证下均表现稳健。"
 
     pit = basis_audit.get("pit_universe")
     # Counts of imported intervals/delisted symbols do not certify population coverage.
     if status == "passed" and isinstance(pit, dict) and pit.get("universe_coverage_verified") is not True:
         status = "insufficient"
-        summary = "八项诊断均达标，但历史可投资股票池、ST 和退市覆盖未独立核实；不能认定全市场稳健。"
+        summary = f"{len(checks)} 项诊断均达标，但历史可投资股票池、ST 和退市覆盖未独立核实；不能认定全市场稳健。"
 
     return {
         "score": None if status == "insufficient" else total_score,
@@ -2063,6 +2151,54 @@ def run_overfit_validation(
         except Exception as exc:  # noqa: BLE001
             basis_audit["compare_status"] = f"skipped: {exc}"
 
+    # 8c. 策略库正交性与残差 Alpha 检测
+    orthogonality: dict[str, Any] = {
+        "status": "skipped",
+        "verdict": "insufficient",
+        "reason": "未启用策略库正交性检测",
+        "peers_evaluated": 0,
+        "peers": [],
+        "warnings": [],
+    }
+    if cfg.enable_orthogonality:
+        _emit("策略库正交性与残差 Alpha 检测...", 98.0, "orthogonality")
+        try:
+            from app.backtest.orthogonality import evaluate_strategy_orthogonality
+
+            orthogonality = evaluate_strategy_orthogonality(
+                strategy_id=cfg.strategy_id,
+                target_equity_curve=res_open.equity_curve,
+                target_trades=res_open.trades,
+                start=effective_start,
+                end=effective_end,
+                backtest_engine=backtest_engine,
+                strategy_engine=strategy_engine,
+                asset_type=cfg.asset_type,
+                entry_fill="open_t+1",
+                exit_fill="open_t+1",
+                max_positions=cfg.max_positions,
+                initial_capital=cfg.initial_capital,
+                commission_pct=cfg.commission_pct,
+                stamp_tax_pct=cfg.stamp_tax_pct,
+                slippage_bps=cfg.slippage_bps,
+                price_basis=cfg.price_basis,
+                max_peers=cfg.max_orthogonality_peers,
+                cancel_event=cancel_event,
+                progress_cb=lambda msg: _emit(msg, 98.5, "orthogonality"),
+            )
+        except Exception as exc:
+            if "cancelled" in str(exc).lower():
+                raise
+            logger.warning("策略库正交性检测跳过 (%s): %s", cfg.strategy_id, exc)
+            orthogonality = {
+                "status": "skipped",
+                "verdict": "insufficient",
+                "reason": f"正交性检测异常: {exc}",
+                "peers_evaluated": 0,
+                "peers": [],
+                "warnings": [],
+            }
+
     # 9. 记录实验账本 & 计算 DSR；如为拆封盲测验收则登记 Holdout Vault 验收审计
     n_obs, skew, kurt = _daily_returns_moments(res_open.equity_curve)
     eff_cfg_dict = _config_to_dict(cfg)
@@ -2118,6 +2254,7 @@ def run_overfit_validation(
         concentration=concentration,
         basis_audit=basis_audit,
         dsr_ledger=dsr_ledger,
+        orthogonality=orthogonality,
     )
 
     report = _sanitize_json({
@@ -2141,6 +2278,7 @@ def run_overfit_validation(
         "synthetic_random_markets": synthetic,
         "concentration": concentration,
         "universe_and_basis_audit": basis_audit,
+        "orthogonality": orthogonality,
         "dsr_ledger": dsr_ledger,
         "verdict": verdict,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),

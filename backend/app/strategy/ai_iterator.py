@@ -743,24 +743,50 @@ class AIStrategyIterator:
             except Exception:  # noqa: BLE001 — 记忆写入失败不阻断迭代返回
                 pass
 
+        dsr_summary: dict[str, Any] | None = None
         try:
-            from app.backtest.research_ledger import record_experiment
+            from app.backtest.diagnostics import compute_daily_return_moments
+            from app.backtest.research_ledger import record_experiment, summarize_strategy_ledger
 
+            h_result = (holdout_payload or {}).get("result") or {}
             h_stats = (holdout_validation or {}).get("holdout_stats") or {}
+            target_stats = h_stats if h_stats else (last_train_stats or {})
+            eq_curve = h_result.get("equity_curve") or []
+            n_obs_m, skew, kurt = compute_daily_return_moments(eq_curve)
+            n_obs = n_obs_m or (len(eq_curve) if eq_curve else target_stats.get("trading_days"))
             record_experiment(
                 data_path,
                 strategy_id=draft_id,
                 source="ai_iterate",
                 n_trials_added=max(1, len(rounds)),
-                sharpe=h_stats.get("sharpe") if h_stats else (last_train_stats or {}).get("sharpe"),
-                total_return=h_stats.get("total_return") if h_stats else (last_train_stats or {}).get("total_return"),
-                max_drawdown=h_stats.get("max_drawdown") if h_stats else (last_train_stats or {}).get("max_drawdown"),
-                n_trades=h_stats.get("n_trades") if h_stats else (last_train_stats or {}).get("n_trades"),
+                sharpe=target_stats.get("sharpe"),
+                total_return=target_stats.get("total_return"),
+                max_drawdown=target_stats.get("max_drawdown"),
+                n_trades=target_stats.get("n_trades"),
+                n_obs=n_obs,
                 entry_fill="open_t+1" if holdout_validation else None,
                 exit_fill="open_t+1" if holdout_validation else None,
                 start=v_start if holdout_validation else t_start,
                 end=v_end if holdout_validation else t_end,
             )
+            ledger = summarize_strategy_ledger(
+                data_path,
+                draft_id,
+                current_sharpe=target_stats.get("sharpe"),
+                n_obs=n_obs,
+                skewness=skew,
+                kurtosis=kurt,
+            )
+            dsr_summary = ledger.get("dsr")
+            if isinstance(dsr_summary, dict) and isinstance(holdout_validation, dict):
+                dsr_prob = dsr_summary.get("dsr_probability")
+                n_trials = int(dsr_summary.get("n_trials") or 0)
+                if n_trials >= 2 and isinstance(dsr_prob, (int, float)) and dsr_prob < 0.70:
+                    holdout_validation.setdefault("reasons", []).append(
+                        f"经 {n_trials} 轮迭代校正后 DSR 显著性偏低 ({dsr_prob:.2f})，存在多重检验过拟合风险"
+                    )
+                    if holdout_validation.get("verdict") == "passed":
+                        holdout_validation["verdict"] = "warning"
         except Exception:  # noqa: BLE001
             pass
 
@@ -770,6 +796,7 @@ class AIStrategyIterator:
             "final_code": current_code,
             "final_meta": current_meta,
             "holdout_validation": holdout_validation,
+            "dsr": dsr_summary,
             "best_round": best_round,
             "rolled_back_rounds": rolled_back_rounds,
             "memory_hits": memory_hits,

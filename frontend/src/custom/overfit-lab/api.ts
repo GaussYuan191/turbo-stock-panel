@@ -332,6 +332,7 @@ export interface OverfitLabReport {
     compare_stats: CompactBacktestStats | null
     warning: string | null
   }
+  orthogonality?: OrthogonalityInfo
   dsr_ledger: LedgerSummary
   verdict: {
     score: number | null
@@ -342,6 +343,38 @@ export interface OverfitLabReport {
     penalties?: Array<{ reason: string; points: number }>
   }
   elapsed_ms: number
+}
+
+export interface OrthogonalityPeerItem {
+  strategy_id: string
+  strategy_name: string
+  common_days: number
+  pearson_corr: number | null
+  active_corr: number | null
+  beta: number | null
+  r_squared: number | null
+  alpha_annual: number | null
+  alpha_tstat: number | null
+  residual_sharpe: number | null
+  symbol_jaccard: number | null
+}
+
+export interface OrthogonalityInfo {
+  status: 'ok' | 'skipped'
+  verdict: 'orthogonal' | 'moderate_overlap' | 'redundant' | 'insufficient'
+  reason?: string
+  peers_evaluated: number
+  max_corr?: number | null
+  most_similar_strategy_id?: string | null
+  most_similar_strategy_name?: string | null
+  max_active_corr?: number | null
+  max_symbol_jaccard?: number | null
+  pool_r_squared?: number | null
+  pool_residual_alpha_annual?: number | null
+  pool_residual_sharpe?: number | null
+  pool_alpha_tstat?: number | null
+  peers: OrthogonalityPeerItem[]
+  warnings: string[]
 }
 
 export interface OverfitRunParams {

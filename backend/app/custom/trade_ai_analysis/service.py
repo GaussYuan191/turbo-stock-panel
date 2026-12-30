@@ -463,7 +463,13 @@ async def critique_ab_stream(req: AICritiqueABRequest) -> AsyncIterator[dict[str
                "win_rate", "profit_factor", "n_trades")
     split_metrics = ("is_trades", "is_win_rate_pct", "is_avg_pnl_pct", "oos_trades", "oos_win_rate_pct",
                      "oos_avg_pnl_pct", "win_rate_retention_ratio")
-    safe_result: dict[str, Any] = {"deltas": numbers(req.ab_result.get("deltas"), metrics)}
+    safe_result: dict[str, Any] = {
+        "deltas": numbers(req.ab_result.get("deltas"), metrics),
+        "pair_orthogonality": numbers(
+            req.ab_result.get("pair_orthogonality"),
+            ("pearson_corr", "active_corr", "beta", "r_squared", "alpha_annual", "alpha_tstat", "residual_sharpe", "symbol_jaccard"),
+        ),
+    }
     for version in ("faithful", "optimized"):
         data = req.ab_result.get(version)
         if not isinstance(data, dict):
@@ -472,6 +478,7 @@ async def critique_ab_stream(req: AICritiqueABRequest) -> AsyncIterator[dict[str
         safe_result[version] = {
             "stats": numbers(data.get("stats"), metrics),
             "oos_split": numbers(data.get("oos_split"), split_metrics),
+            "dsr": numbers(data.get("dsr"), ("dsr_probability", "expected_max_sharpe", "n_trials")),
             **numbers(data, ("top3_profit_share_pct",)),
             "by_regime": {r: numbers(regimes.get(r), ("n_trades", "win_rate_pct", "avg_pnl_pct", "total_pnl_pct"))
                           for r in ("strong", "neutral", "weak")} if isinstance(regimes, dict) else {},

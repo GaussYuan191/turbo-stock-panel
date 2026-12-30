@@ -326,3 +326,113 @@ def test_cscv_requires_ordered_dates_and_all_valuations():
     assert lab_engine._cscv_candidate_returns(a)[0] == tuple(days)
     assert lab_engine._cscv_candidate_returns([*a[:-1], a[0]]) is None
     assert lab_engine._cscv_candidate_returns([*a[:-1], {"date": days[-1], "value": None}]) is None
+
+
+def test_verdict_includes_orthogonality_as_ninth_check_when_provided():
+    base_kwargs = dict(
+        baselines={
+            "fill_sharpe_decay_pct": 0.1,
+            "slippage_sharpe_decay_pct": 0.1,
+            "open_t1": {"sharpe": 1.0, "total_return": 0.3, "excess_return": 0.2, "info_ratio": 1.0, "ir_dsr": 0.9},
+            "open_high_slip": {"sharpe": 0.9, "total_return": 0.25, "excess_return": 0.15, "info_ratio": 0.9},
+        },
+        market_context={"regime": "bull", "bars": 500},
+        temporal_oos={
+            "status": "ok",
+            "is_window": {"sharpe": 1.0},
+            "oos_window": {"sharpe": 0.8, "total_return": 0.2, "benchmark_return": 0.1, "excess_return": 0.1, "info_ratio": 0.8},
+            "sharpe_retention": 0.8,
+            "fold_beat_benchmark_ratio": 0.8,
+        },
+        param_robustness={"status": "ok", "plateau_survival_ratio": 0.85, "cscv": {"pbo": 0.10}},
+        random_windows={"n_trials": 40, "positive_ratio": 0.8, "beat_benchmark_ratio": 0.7, "excess_return_quantiles": {"p50": 0.05}, "sharpe_quantiles": {"p50": 0.8}},
+        random_universes={"n_trials": 40, "positive_ratio": 0.8, "beat_benchmark_ratio": 0.7, "excess_return_quantiles": {"p50": 0.05}, "return_cv": 0.4},
+        random_placebo={"p_value_sharpe": 0.01, "z_score_sharpe": 2.5},
+        synthetic={"status": "ok", "n_ok": 20, "mean_sharpe": 0.0, "leak_suspect": False},
+        concentration={"total_pnl": 100_000, "pnl_ex_top3_trades": 60_000, "top3_symbols_share": 0.2},
+        basis_audit={"qfq_vs_hfq_sharpe_diff": 0.05},
+        dsr_ledger={"dsr": {"dsr_probability": 0.92, "n_trials": 4}},
+    )
+
+    v8 = lab_engine._compute_verdict(**base_kwargs)
+    assert len(v8["checks"]) == 8
+
+    v_pass = lab_engine._compute_verdict(
+        **base_kwargs,
+        orthogonality={"status": "ok", "verdict": "orthogonal", "max_corr": 0.32, "pool_r_squared": 0.15, "most_similar_strategy_name": "A"},
+    )
+    assert len(v_pass["checks"]) == 9
+    assert v_pass["checks"][-1]["id"] == "orthogonality"
+    assert v_pass["checks"][-1]["status"] == "pass"
+
+    v_warn = lab_engine._compute_verdict(
+        **base_kwargs,
+        orthogonality={"status": "ok", "verdict": "moderate_overlap", "max_corr": 0.72, "pool_r_squared": 0.55, "pool_residual_sharpe": 0.6, "pool_alpha_tstat": 2.2, "most_similar_strategy_name": "B"},
+    )
+    assert v_warn["checks"][-1]["status"] == "warn"
+
+    v_fail = lab_engine._compute_verdict(
+        **base_kwargs,
+        orthogonality={"status": "ok", "verdict": "redundant", "max_corr": 0.91, "pool_r_squared": 0.85, "most_similar_strategy_name": "C"},
+    )
+    assert v_fail["checks"][-1]["status"] == "fail"
+
+
+def test_synthetic_random_market_supports_market_cap_and_swing_scoring():
+    from app.backtest.matrix import make_signal_matrix, matrix_feature
+    from tivelo_backtest.legacy.simulator import LegacySimulator, MatcherConfig
+
+    panel = lab_engine._generate_synthetic_random_panel(n_days=160, n_stocks=40, seed=42)
+    assert {"float_shares", "total_shares", "raw_close", "listing_date"}.issubset(set(panel.columns))
+
+    class _AboveMa20:
+        def required_fields(self):
+            return frozenset({"close", "volume"})
+
+        def required_warmup_bars(self, params):
+            return 20
+
+        def compute_signals(self, market, params):
+            ma20 = matrix_feature(market, "ma20")
+            entry = np.isfinite(ma20) & (market.close > ma20)
+            exit_ = np.isfinite(ma20) & (market.close < ma20)
+            return make_signal_matrix(
+                market.shape,
+                entry=entry.astype(np.uint8),
+                exit=exit_.astype(np.uint8),
+            )
+
+    fake_strat = SimpleNamespace(
+        id="synthetic_probe",
+        execution_backend="matrix_native",
+        matrix_strategy=_AboveMa20(),
+        basic_filter={
+            "price_min": 2,
+            "market_cap_min": 1e9,
+            "exclude_st": True,
+            "exclude_new_days": 60,
+            "boards": ["沪主板", "深主板"],
+        },
+        meta={
+            "scoring": {"log_float_mv": 0.5, "turnover_rate": 0.5},
+            "scoring_directions": {"log_float_mv": "low", "turnover_rate": "low"},
+            "order_by": "score",
+            "descending": True,
+        },
+    )
+    fake_engine = SimpleNamespace(resolve_params=lambda strat, params: {})
+    matcher = MatcherConfig(
+        initial_capital=200_000.0,
+        max_positions=10,
+        commission_pct=0.0002,
+        stamp_tax_pct=0.001,
+        slippage_bps=5.0,
+        entry_fill="open_t+1",
+        exit_fill="open_t+1",
+        matching="open_t+1",
+    )
+    res = lab_engine._run_synthetic_single(
+        fake_strat, fake_engine, {}, panel, matcher, LegacySimulator()
+    )
+    assert res["n_trades"] > 0
+    assert res["total_return"] is not None

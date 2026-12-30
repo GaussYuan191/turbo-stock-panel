@@ -547,3 +547,53 @@ def filter(df: pl.DataFrame, params: dict) -> pl.Expr:
     result_evt = next(e for e in events if e["type"] == "result")
     assert result_evt["valid"] is True
     assert "signal_ma5_breakdown" in result_evt["code"]
+
+
+def test_ab_backtest_computes_dsr_and_pair_orthogonality(tmp_path: Path, monkeypatch):
+    from datetime import timedelta
+
+    import numpy as np
+
+    from app.backtest import worker
+    from app.custom.trade_ai_analysis import ab_backtest as ab
+
+    base = date(2025, 1, 1)
+    rng = np.random.default_rng(77)
+    r = rng.normal(0.0005, 0.01, size=60)
+    vals = 100000.0 * np.cumprod(1.0 + r)
+    eq = [
+        {"date": (base + timedelta(days=i)).isoformat(), "value": float(v)}
+        for i, v in enumerate(vals)
+    ]
+
+    def fake_worker(task):
+        return {
+            "stats": {"sharpe": 0.6, "total_return": 0.05, "max_drawdown": -0.04, "n_trades": 25},
+            "equity_curve": eq,
+            "trades": [{"entry_date": "2025-01-05", "symbol": "600000.SH", "pnl_pct": 0.02, "pnl_amount": 200}],
+        }
+
+    monkeypatch.setattr(worker, "run_worker_task", fake_worker)
+    # Run twice with different configs so distinct n_trials == 2 and DSR is evaluated
+    ab.run_ab_regime_backtest(
+        tmp_path,
+        faithful_strategy_id="ai_f_dsr",
+        optimized_strategy_id="ai_o_dsr",
+        start="2025-01-01",
+        end="2025-03-01",
+        max_positions=5,
+    )
+    report = ab.run_ab_regime_backtest(
+        tmp_path,
+        faithful_strategy_id="ai_f_dsr",
+        optimized_strategy_id="ai_o_dsr",
+        start="2025-01-01",
+        end="2025-03-01",
+        max_positions=8,
+    )
+    assert report["pair_orthogonality"] is not None
+    assert report["pair_orthogonality"]["pearson_corr"] == 1.0
+    assert report["optimized"]["dsr"] is not None
+    assert report["optimized"]["dsr"]["n_trials"] == 2
+    assert any("高度同质" in w for w in report["optimized"]["overfit_warnings"])
+    assert any("DSR" in w for w in report["optimized"]["overfit_warnings"])
