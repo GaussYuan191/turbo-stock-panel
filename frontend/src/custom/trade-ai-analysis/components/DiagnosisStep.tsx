@@ -53,9 +53,9 @@ function CaseTable({ title, rows, tone }: { title: string; rows: TradeAIPairedTr
               <th className="px-3 py-2 text-left font-medium">买入→卖出</th>
               <th className="px-3 py-2 text-right font-medium">收益率</th>
               <th className="px-3 py-2 text-right font-medium">交易日</th>
-              <th className="px-3 py-2 text-right font-medium">MFE/MAE</th>
+              <th className="px-3 py-2 text-right font-medium">全日区间（高 / 低）</th>
               <th className="px-3 py-2 text-right font-medium">买日涨跌</th>
-              <th className="px-3 py-2 text-right font-medium">卖后5日</th>
+              <th className="px-3 py-2 text-right font-medium">卖日收盘后5日</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/60">
@@ -184,46 +184,46 @@ export function DiagnosisStep({ diagnosis, loading, aiConfigured, onRunAI, onBac
       {/* MFE/MAE + Post-exit */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="rounded-card border border-border bg-surface p-4">
-          <div className="text-sm font-semibold text-foreground">持仓过程质量（MFE / MAE）</div>
+          <div className="text-sm font-semibold text-foreground">买卖日期间的全日行情区间</div>
           <p className="mt-0.5 text-[11px] text-muted">
-            MAE 衡量最大浮亏（辅助定止损位），MFE 衡量最大浮盈（诊断是否拿不住或坐过山车）。
+            包含买入前、卖出后的日内高低，不等于实际持仓最大浮盈或浮亏。有未复权高低价时以买入成交价为基准；否则以买日复权收盘价为基准。
           </p>
           <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
             <div className="rounded border border-border/70 bg-base/40 p-2.5">
-              <div className="text-muted">盈利单 80% 分位 MAE</div>
+              <div className="text-muted">盈利单全日低点幅度（P20）</div>
               <div className="mt-1 font-mono text-[16px] leading-6 font-semibold text-bear">
                 {fmtSignedPct(mfe_mae_stats.win_mae_p20_pct)}
               </div>
-              <div className="text-[10px] text-muted">80% 盈利单过程回撤不深于此值</div>
+              <div className="text-[10px] text-muted">按数值从小到大取第 20 百分位</div>
             </div>
             <div className="rounded border border-border/70 bg-base/40 p-2.5">
-              <div className="text-muted">亏损单平均 MAE</div>
+              <div className="text-muted">亏损单日线最低幅度均值</div>
               <div className="mt-1 font-mono text-[16px] leading-6 font-semibold text-bear">
                 {fmtSignedPct(mfe_mae_stats.loss_mae_avg_pct)}
               </div>
-              <div className="text-[10px] text-muted">盈利单平均 MAE {fmtSignedPct(mfe_mae_stats.win_mae_avg_pct)}</div>
+              <div className="text-[10px] text-muted">盈利单日线最低幅度均值 {fmtSignedPct(mfe_mae_stats.win_mae_avg_pct)}</div>
             </div>
             <div className="rounded border border-border/70 bg-base/40 p-2.5">
-              <div className="text-muted">盈利单平均 MFE</div>
+              <div className="text-muted">盈利单日线最高幅度均值</div>
               <div className="mt-1 font-mono text-[16px] leading-6 font-semibold text-bull">
                 {fmtSignedPct(mfe_mae_stats.win_mfe_avg_pct)}
               </div>
-              <div className="text-[10px] text-muted">亏损单曾冲高均值 {fmtSignedPct(mfe_mae_stats.loss_mfe_avg_pct)}</div>
+              <div className="text-[10px] text-muted">亏损单日线最高幅度均值 {fmtSignedPct(mfe_mae_stats.loss_mfe_avg_pct)}</div>
             </div>
             <div className="rounded border border-border/70 bg-base/40 p-2.5">
-              <div className="text-muted">平均浮盈落袋率</div>
+              <div className="text-muted">实际持仓浮盈落袋率</div>
               <div className="mt-1 font-mono text-[16px] leading-6 font-semibold text-foreground">
-                {fmtNum(mfe_mae_stats.avg_profit_capture_pct, '%', 1)}
+                日线无法确定
               </div>
-              <div className="text-[10px] text-muted">基于 {mfe_mae_stats.sample_count ?? 0} 笔已对齐交易</div>
+              <div className="text-[10px] text-muted">缺少持仓时段的逐笔或分钟行情</div>
             </div>
           </div>
         </div>
 
         <div className="rounded-card border border-border bg-surface p-4">
-          <div className="text-sm font-semibold text-foreground">卖点质量追踪（卖出后走势）</div>
+          <div className="text-sm font-semibold text-foreground">卖出日收盘后的走势</div>
           <p className="mt-0.5 text-[11px] text-muted">
-            统计卖出后 3 / 5 / 10 个交易日的延续涨跌（≥+5% 记为卖飞，≤-5% 记为成功躲跌）。
+            卖出当日复权收盘价到其后第 3 / 5 / 10 根日线收盘价；不是从实际卖出成交价起算。
           </p>
           <div className="mt-3 grid grid-cols-3 gap-2.5 text-xs">
             <div className="rounded border border-border/70 bg-base/40 p-2.5 text-center">
@@ -247,11 +247,11 @@ export function DiagnosisStep({ diagnosis, loading, aiConfigured, onRunAI, onBac
           </div>
           <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
             <div className="flex items-center justify-between rounded border border-red-500/20 bg-red-500/5 px-3 py-2">
-              <span className="text-secondary">5日卖飞率（≥+5%）</span>
+              <span className="text-secondary">5日续涨占比（≥+5%）</span>
               <span className="font-mono font-semibold text-bull">{fmtNum(post_exit_stats.sold_too_early_rate_pct, '%', 1)}</span>
             </div>
             <div className="flex items-center justify-between rounded border border-emerald-500/20 bg-emerald-500/5 px-3 py-2">
-              <span className="text-secondary">5日躲跌率（≤-5%）</span>
+              <span className="text-secondary">5日续跌占比（≤-5%）</span>
               <span className="font-mono font-semibold text-bear">{fmtNum(post_exit_stats.dodged_drop_rate_pct, '%', 1)}</span>
             </div>
           </div>
@@ -261,7 +261,7 @@ export function DiagnosisStep({ diagnosis, loading, aiConfigured, onRunAI, onBac
       {/* Win vs Loss features */}
       <div className="rounded-card border border-border bg-surface overflow-hidden">
         <div className="border-b border-border px-4 py-2.5 text-sm font-semibold text-foreground">
-          盈利单 vs 亏损单：买入特征对比
+          盈亏分组：买入日收盘复盘（非下单时已知）
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">

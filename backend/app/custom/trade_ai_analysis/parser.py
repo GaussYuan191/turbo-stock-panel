@@ -670,6 +670,9 @@ def sanitize_for_llm(
                 symbol_map[raw_sym] = f"STOCK_{len(symbol_map) + 1:02d}"
             return symbol_map[raw_sym]
 
+        coverage = d_copy.get("coverage")
+        if isinstance(coverage, dict):
+            coverage.pop("missing_symbols_sample", None)
         for list_key in ("top_wins", "top_losses"):
             items = d_copy.get(list_key)
             if not isinstance(items, list):

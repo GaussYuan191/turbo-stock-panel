@@ -278,3 +278,73 @@ def test_parse_broker_statement_tsv_and_whitespace(tmp_path: Path):
         assert open_syms.count("000333.SZ") == 1
         assert open_syms.count("601088.SH") == 1
         assert open_syms.count("000063.SZ") == 2
+
+
+def test_fill_boundaries_and_close_baseline_are_not_execution_efficiency(tmp_path):
+    days = [date(2026, 10, d) for d in (8, 9, 12, 13, 14, 15, 16)]
+    closes = [10.0, 10.90, 10.94, 11.0, 11.02, 11.09, 11.20]
+    bars = pl.DataFrame({
+        "symbol": ["000001.SZ"] * 7, "date": days,
+        "raw_close": closes, "close": closes,
+        "raw_low": [9.0, 10.10, *closes[2:]], "raw_high": [10.30, 11.40, *closes[2:]],
+    })
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),
+        resolve_asset_type=lambda _: "stock", get_enriched_range=lambda *a, **kw: bars)
+    trade = PairedTrade(id="synthetic", symbol="000001.SZ", buy_date=str(days[0]),
+        sell_date=str(days[1]), buy_price=10.0, sell_price=10.20, qty=100, realized_pnl_pct=2)
+    d = analyzer.diagnose_trades(repo, [trade])
+    t = d["aligned_trades"][0]
+    assert (t["mfe_pct"], t["mae_pct"]) == (14.0, -10.0)  # bounds, including pre/post execution
+    assert d["mfe_mae_stats"]["basis"] == "daily_envelope_not_holding_extrema"
+    assert d["mfe_mae_stats"]["avg_profit_capture_pct"] is None
+    assert round((11.20 / 10.20 - 1) * 100, 2) == 9.80
+    assert t["post_5d_return_pct"] == 2.75
+    assert d["post_exit_stats"]["sold_too_early_rate_pct"] == 0
+    assert d["post_exit_stats"]["basis"] == "adjusted_sell_session_close_to_future_close"
+    missing = analyzer.diagnose_trades(repo, [trade.model_copy(update={"sell_date":"2026-10-10"})])
+    assert missing["coverage"]["aligned_count"] == 0
+    assert missing["aligned_trades"][0]["post_5d_return_pct"] is None
+
+
+@pytest.mark.parametrize("mode,expect", [("optimized", True), ("faithful", False)])
+def test_only_explicitly_selected_suggestions_reach_generator(tmp_path, mode, expect):
+    req = GenerateStrategyRequest(profile=TradingProfile(), diagnosis={}, mode=mode,
+        accepted_suggestions=[{"id": "keep", "title": "KEEP_SELECTED"}],
+        ai_report_summary="SKIP_REJECTED")
+    captured = []
+    async def collect(messages, *_):
+        captured.append(messages[-1]["content"])
+        yield {"type":"done"}
+    async def run():
+        with patch.object(service.ai_provider, "ai_configured", return_value=True), patch.object(
+            service, "_run_code_generation_with_repair", collect):
+            return [e async for e in service.generate_strategy_stream(req, tmp_path)]
+    asyncio.run(run())
+    assert ("KEEP_SELECTED" in captured[0]) == expect
+    assert "SKIP_REJECTED" not in captured[0]
+
+
+def test_save_and_regime_backtest_use_real_contracts(tmp_path, monkeypatch):
+    from app.backtest import worker
+    from app.custom.trade_ai_analysis import ab_backtest as ab
+    from app.custom.trade_ai_analysis.schemas import SaveStrategyRequest
+    from app.services.regime_builder import regime_path
+
+    assert SaveStrategyRequest(strategy_id="ai_fixture", code="x").research_only
+    path = regime_path(tmp_path)
+    path.parent.mkdir()
+    pl.DataFrame({"date": [date(2026, 10, 8)], "state":["lean_strong"]}).write_parquet(path)
+    assert ab._load_regime_map(tmp_path) == {"2026-10-08":"strong"}
+    tasks = []
+    def recv(task):
+        tasks.append(task)
+        return {"stats": {}, "trades":[{"entry_date":"2026-10-08", "pnl_pct":3.5, "pnl_amount":350}]}
+    monkeypatch.setattr(worker, "run_worker_task", recv)
+    report = ab.run_ab_regime_backtest(tmp_path, faithful_strategy_id="ai_f", optimized_strategy_id="ai_o",
+        start="2026-10-08", end="2026-12-01", initial_capital=123456)
+    assert [x["config"]["initial_capital"] for x in tasks] == [123456, 123456]
+    assert report["optimized"]["by_regime"]["strong"]["avg_pnl_pct"] == 350.0
+    assert report["optimized"]["top3_profit_share_pct"] == 100.0
+    no_regime = ab.analyze_strategy_backtest_result(recv(tasks[0]), {})
+    assert no_regime["by_regime"]["neutral"]["n_trades"] == 0
+    assert any("缺少入场日" in w for w in no_regime["overfit_warnings"])

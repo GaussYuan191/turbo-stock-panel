@@ -331,7 +331,6 @@ export function TradeAIAnalysisPage() {
         profile,
         diagnosis,
         accepted_suggestions: accepted,
-        ai_report_summary: aiMarkdown.slice(0, 2500),
         mode,
         privacy_mode: privacyMode,
       })) {

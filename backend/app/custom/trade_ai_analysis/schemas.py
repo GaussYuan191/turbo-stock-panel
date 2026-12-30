@@ -223,7 +223,7 @@ class SaveStrategyRequest(BaseModel):
     description: str = ""
     mode: Literal["create", "update"] = "create"
     gen_mode: StrategyGenMode = "optimized"
-    research_only: bool = False
+    research_only: bool = True
     session_id: str | None = None
     pair_strategy_id: str | None = None
 

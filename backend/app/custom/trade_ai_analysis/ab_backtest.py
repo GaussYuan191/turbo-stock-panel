@@ -39,7 +39,7 @@ def _load_regime_map(data_dir: Path) -> dict[str, str]:
         rows = regime_builder.load_regime_history(data_dir)
     except Exception:  # noqa: BLE001
         return out
-    for row in rows or []:
+    for row in rows.iter_rows(named=True):
         if not isinstance(row, dict):
             continue
         day = str(row.get("date") or row.get("trade_date") or "")[:10]
@@ -50,11 +50,14 @@ def _load_regime_map(data_dir: Path) -> dict[str, str]:
 
 
 def _trade_pnl_pct(trade: dict[str, Any]) -> float | None:
-    for key in ("pnl_pct", "return_pct", "realized_pnl_pct"):
+    for key in ("pnl_pct", "return_pct"):
         val = trade.get(key)
         if isinstance(val, (int, float)):
             return float(val)
-    pnl = trade.get("pnl")
+    realized = trade.get("realized_pnl_pct")
+    if isinstance(realized, (int, float)):
+        return float(realized) / 100.0  # imported fill reports use percentage points
+    pnl = trade.get("pnl_amount", trade.get("pnl"))
     cost = trade.get("cost") or trade.get("entry_value")
     if isinstance(pnl, (int, float)) and isinstance(cost, (int, float)) and cost != 0:
         return float(pnl) / float(cost)
@@ -62,7 +65,7 @@ def _trade_pnl_pct(trade: dict[str, Any]) -> float | None:
 
 
 def _trade_pnl_abs(trade: dict[str, Any]) -> float:
-    for key in ("pnl", "realized_pnl", "profit"):
+    for key in ("pnl_amount", "pnl", "realized_pnl", "profit"):
         val = trade.get(key)
         if isinstance(val, (int, float)):
             return float(val)
@@ -88,8 +91,8 @@ def _summarize_trade_group(trades: list[dict[str, Any]]) -> dict[str, Any]:
         }
     pcts = [p for t in trades if (p := _trade_pnl_pct(t)) is not None]
     wins = sum(1 for t in trades if (_trade_pnl_abs(t) > 0 or ((_trade_pnl_pct(t) or 0) > 0)))
-    # Normalize decimal ratios (e.g. 0.05) vs percent values cleanly
-    norm_pcts = [p * 100.0 if abs(p) <= 3.0 else p for p in pcts]
+    # The native worker serializes pnl_pct as a ratio, regardless of magnitude.
+    norm_pcts = [p * 100.0 for p in pcts]
     return {
         "n_trades": n,
         "win_rate_pct": round((wins / n) * 100.0, 1),
@@ -109,10 +112,13 @@ def analyze_strategy_backtest_result(
 
     # 3-regime breakdown
     buckets: dict[str, list[dict[str, Any]]] = {"strong": [], "neutral": [], "weak": []}
+    unclassified = 0
     for t in trades:
-        entry = _trade_entry_date(t)
-        reg = regime_map.get(entry, "neutral") if entry else "neutral"
-        buckets[reg].append(t)
+        reg = regime_map.get(_trade_entry_date(t))
+        if reg in buckets:
+            buckets[reg].append(t)
+        else:
+            unclassified += 1
     by_regime = {reg: {"regime": reg, **_summarize_trade_group(items)} for reg, items in buckets.items()}
 
     # Top-3 profit concentration
@@ -130,6 +136,8 @@ def analyze_strategy_backtest_result(
         retention = round(oos_summary["win_rate_pct"] / is_summary["win_rate_pct"], 2)
 
     overfit_warnings: list[str] = []
+    if unclassified:
+        overfit_warnings.append(f"{unclassified} 笔缺少入场日市场阶段，不计入分阶段统计。")
     if len(trades) < 20:
         overfit_warnings.append(f"成交样本仅 {len(trades)} 笔（<20），统计显著性偏低。")
     if top3_share is not None and top3_share > 60.0:
@@ -183,7 +191,7 @@ def run_single_strategy_backtest(
         exit_fill=exit_fill,
         matching=entry_fill,
         max_positions=max_positions,
-        initial_cash=initial_capital,
+        initial_capital=initial_capital,
         asset_type="stock",
     )
     with shared_heavy_job_limiter.slot("normal"):

@@ -189,16 +189,8 @@ def _align_single_trade(
     buy_idx = date_to_idx.get(trade.buy_date)
     sell_idx = date_to_idx.get(trade.sell_date)
 
-    if buy_idx is None:
-        candidates = [i for i, b in enumerate(sym_bars) if b["date_str"] >= trade.buy_date]
-        if candidates and sym_bars[candidates[0]]["date_str"] <= trade.sell_date:
-            buy_idx = candidates[0]
-    if sell_idx is None:
-        candidates = [i for i, b in enumerate(sym_bars) if b["date_str"] <= trade.sell_date]
-        if candidates and (buy_idx is None or candidates[-1] >= buy_idx):
-            sell_idx = candidates[-1]
-
-    if buy_idx is None:
+    # Never borrow a later/earlier session to fill a missing execution date.
+    if buy_idx is None or sell_idx is None or sell_idx < buy_idx:
         return trade, False
 
     buy_bar = sym_bars[buy_idx]
@@ -226,9 +218,6 @@ def _align_single_trade(
     updated.buy_consecutive_limit_ups = int(clu) if clu is not None and not isinstance(clu, bool) else None
     updated.buy_regime_state = regime_map.get(buy_bar["date_str"])
 
-    if sell_idx is None or sell_idx < buy_idx:
-        return updated, True
-
     updated.hold_trading_days = max(0, sell_idx - buy_idx)
 
     hold_bars = sym_bars[buy_idx : sell_idx + 1]
@@ -248,6 +237,7 @@ def _align_single_trade(
         highs = [float(b["raw_high"]) for b in hold_bars]
         lows = [float(b["raw_low"]) for b in hold_bars]
     elif close_v is not None and close_v > 0:
+        updated.price_basis_warning = "无完整未复权高低价；日线区间仅相对买日复权收盘价，非成交价"
         h_vals = [_finite(b.get("high")) for b in hold_bars]
         l_vals = [_finite(b.get("low")) for b in hold_bars]
         if all(x is not None for x in h_vals) and all(x is not None for x in l_vals):
@@ -293,7 +283,7 @@ def diagnose_trades(
     open_lots: list[OpenPositionLot] | None = None,
 ) -> dict[str, Any]:
     """Run deterministic market alignment and produce full TradeDiagnosisReport dict."""
-    warnings: list[str] = []
+    warnings: list[str] = ["日线复盘不等同成交时刻。首尾日高低含成交前后行情；卖后收益以卖日收盘为基准，非卖出成交价。"]
     open_count = len(open_lots or [])
 
     if not paired_trades:
@@ -424,18 +414,15 @@ def diagnose_trades(
     loss_mae = [t.mae_pct for t in losers if t.mae_pct is not None]
     win_mfe = [t.mfe_pct for t in winners if t.mfe_pct is not None]
     loss_mfe = [t.mfe_pct for t in losers if t.mfe_pct is not None]
-    captures = [
-        (t.realized_pnl_pct / t.mfe_pct * 100.0)
-        for t in aligned_trades
-        if t.mfe_pct is not None and t.mfe_pct > 0.5 and t.realized_pnl_pct is not None
-    ]
     mfe_mae_stats = {
         "win_mae_avg_pct": _mean(win_mae),
         "win_mae_p20_pct": _percentile(win_mae, 0.2),
         "loss_mae_avg_pct": _mean(loss_mae),
         "win_mfe_avg_pct": _mean(win_mfe),
         "loss_mfe_avg_pct": _mean(loss_mfe),
-        "avg_profit_capture_pct": _mean(captures),
+        # Daily edge bars contain prices outside the holding window; no execution efficiency can be inferred.
+        "avg_profit_capture_pct": None,
+        "basis": "daily_envelope_not_holding_extrema",
         "sample_count": len(win_mae) + len(loss_mae),
     }
 
@@ -451,6 +438,7 @@ def diagnose_trades(
         "sold_too_early_rate_pct": round(sold_too_early / len(post5) * 100.0, 2) if post5 else None,
         "dodged_drop_rate_pct": round(dodged_drop / len(post5) * 100.0, 2) if post5 else None,
         "sample_5d_count": len(post5),
+        "basis": "adjusted_sell_session_close_to_future_close",
     }
 
     monthly_map: dict[str, list[PairedTrade]] = {}

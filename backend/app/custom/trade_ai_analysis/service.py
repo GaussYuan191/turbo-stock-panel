@@ -311,7 +311,7 @@ async def generate_strategy_stream(req: GenerateStrategyRequest, data_dir: Path)
         req.profile.model_dump(),
         privacy_mode=req.privacy_mode,
     )
-    accepted = [s.model_dump() for s in req.accepted_suggestions]
+    accepted = [s.model_dump() for s in req.accepted_suggestions] if req.mode == "optimized" else []
     mode_label = "AI 优化版（必须吸收已勾选优化建议）" if req.mode == "optimized" else "习惯还原版（忠实还原用户原有习惯）"
 
     user_content = (
@@ -321,8 +321,7 @@ async def generate_strategy_stream(req: GenerateStrategyRequest, data_dir: Path)
         f"客观诊断报告摘要（diagnosis）：\n```json\n{json.dumps(sanitized_diag, ensure_ascii=False, indent=2)}\n```\n\n"
         f"用户勾选采纳的优化建议（accepted_suggestions）：\n```json\n{json.dumps(accepted, ensure_ascii=False, indent=2)}\n```\n\n"
     )
-    if req.ai_report_summary.strip():
-        user_content += f"前序 AI 诊断结论摘录：\n{req.ai_report_summary[:2500]}\n"
+    # A full earlier report also contains rejected recommendations. Only send accepted items.
 
     messages = [
         {"role": "system", "content": system_prompt},
@@ -376,7 +375,7 @@ def save_generated_strategy(req: SaveStrategyRequest, request: Request) -> dict[
     )
     saved = _save_strategy_code(save_req, request)
     sid = saved["strategy_id"]
-    research_only = bool(saved.get("research_only", False))
+    research_only = bool(saved["research_only"])
 
     # Critical: save_strategy_code_core marks newly created AI strategies as research_only=True.
     # Flip to published immediately when user requested direct availability in Screener/Backtest.
