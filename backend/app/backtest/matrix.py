@@ -2755,9 +2755,11 @@ class RealtimeMarketDataMatrix:
             latest_panel,
             field_columns=self.field_columns,
         )
-        # Rebuild if metadata availability changes; an old buffer must not
-        # silently discard the first newly attached IPO field.
-        if (LISTING_ORDINAL_FIELD in self.market.fields) != (LISTING_ORDINAL_FIELD in latest.fields):
+        # Rebuild if metadata newly becomes available; an old buffer must not
+        # silently discard the first newly attached IPO field. When the buffer
+        # already carries static listing ordinals and the live quote lacks them,
+        # carry forward the historical ordinals in overwrite/append below.
+        if LISTING_ORDINAL_FIELD not in self.market.fields and LISTING_ORDINAL_FIELD in latest.fields:
             raise ValueError("live matrix listing-date metadata changed; rebuild required")
         target_ids = _live_target_asset_ids(self.market.symbols, latest.symbols)
         latest_timestamp = int(latest.timestamps[0])
@@ -2858,6 +2860,16 @@ def _overwrite_latest_market_row(
     for name, values in market.fields.items():
         latest_values = latest.fields.get(name)
         if latest_values is None:
+            if name == LISTING_ORDINAL_FIELD:
+                if values.shape[0] >= 2:
+                    existing_last = values[-1, target_ids]
+                    prev_row = values[-2, target_ids]
+                    missing = ~np.isfinite(existing_last)
+                    if missing.any():
+                        updated = np.array(existing_last, copy=True)
+                        updated[missing] = prev_row[missing]
+                        values[-1, target_ids] = updated
+                continue
             raise ValueError(f"live matrix update missing field: {name}")
         values[-1, target_ids] = latest_values[0]
     object.__setattr__(market, "_valid_bars", None)
@@ -2888,6 +2900,12 @@ def _append_market_row(
     for name, old_values in market.fields.items():
         latest_values = latest.fields.get(name)
         if latest_values is None:
+            if name == LISTING_ORDINAL_FIELD:
+                fields[name] = np.concatenate(
+                    [old_values, np.array(old_values[-1:], copy=True)],
+                    axis=0,
+                )
+                continue
             raise ValueError(f"live matrix update missing field: {name}")
         fields[name] = np.concatenate(
             [old_values, aligned(latest_values, np.nan)[None, :]],

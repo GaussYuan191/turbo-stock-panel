@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import base64
 import copy
+import io
 import re
 import secrets
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import date as _date
 from pathlib import Path
 from typing import Any
@@ -14,6 +17,7 @@ from app.market_time import cn_today
 from app.strategy import lots as lots_domain
 
 from .schemas import (
+    IntradayT0Trade,
     ManualTradeInput,
     OpenPositionLot,
     PairedTrade,
@@ -260,6 +264,157 @@ def _normalize_manual_rows(rows: list[ManualTradeInput], known_symbols: set[str]
 
 
 _SYMBOL_HEADER_TOKENS = ("证券代码", "股票代码", "代码", "symbol")
+_CORP_ACTION_KEYWORDS = ("红股入账", "股息入账", "派息", "送股", "转增", "配股", "除权")
+_CELL_REF_COL_RE = re.compile(r"^([A-Za-z]+)")
+
+
+def _col_letters_to_index(letters: str) -> int:
+    idx = 0
+    for ch in letters.upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return max(0, idx - 1)
+
+
+def _xlsx_bytes_to_tsv(raw_bytes: bytes) -> bytes:
+    """Zero-dependency stdlib .xlsx -> UTF-8 TSV converter (sys.frozen safe)."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("无法解析 XLSX 文件：文件已损坏或不是有效的 Excel 工作簿") from exc
+
+    with zf:
+        names = set(zf.namelist())
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in names:
+            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss_root.iter():
+                if si.tag.endswith("}si") or si.tag == "si":
+                    parts = [
+                        (t.text or "")
+                        for t in si.iter()
+                        if t.tag.endswith("}t") or t.tag == "t"
+                    ]
+                    shared_strings.append("".join(parts))
+
+        sheet_name = "xl/worksheets/sheet1.xml"
+        if sheet_name not in names:
+            candidates = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+            if not candidates:
+                raise ValueError("XLSX 工作簿中未找到工作表")
+            sheet_name = candidates[0]
+
+        sh_root = ET.fromstring(zf.read(sheet_name))
+        lines: list[str] = []
+        for row in sh_root.iter():
+            if not (row.tag.endswith("}row") or row.tag == "row"):
+                continue
+            cells: dict[int, str] = {}
+            next_col = 0
+            for cell in row:
+                if not (cell.tag.endswith("}c") or cell.tag == "c"):
+                    continue
+                ref = cell.attrib.get("r", "")
+                m = _CELL_REF_COL_RE.match(ref)
+                col_idx = _col_letters_to_index(m.group(1)) if m else next_col
+                next_col = col_idx + 1
+                ctype = cell.attrib.get("t", "")
+                val = ""
+                if ctype == "s":
+                    v_el = next((ch for ch in cell if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                    if v_el is not None and v_el.text is not None:
+                        try:
+                            val = shared_strings[int(v_el.text.strip())]
+                        except (ValueError, IndexError):
+                            val = v_el.text.strip()
+                elif ctype == "inlineStr":
+                    val = "".join(
+                        (t.text or "")
+                        for t in cell.iter()
+                        if t.tag.endswith("}t") or t.tag == "t"
+                    )
+                else:
+                    v_el = next((ch for ch in cell if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                    if v_el is not None and v_el.text is not None:
+                        val = v_el.text.strip()
+                cells[col_idx] = val.replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+            if not cells:
+                continue
+            max_col = max(cells)
+            row_vals = [cells.get(i, "") for i in range(max_col + 1)]
+            if any(row_vals):
+                lines.append("\t".join(row_vals))
+        return "\n".join(lines).encode("utf-8")
+
+
+def detect_intraday_t0(rows: list[dict[str, Any]]) -> list[IntradayT0Trade]:
+    """Identify same-day buy+sell pairs as intraday T+0 trades (forward_t / reverse_t)."""
+    grouped: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = {}
+    for r in rows:
+        sym = str(r.get("symbol") or "").strip().upper()
+        dt = str(r.get("date") or "").strip()[:10]
+        side = r.get("side")
+        if not (sym and dt and side in {"buy", "sell"}):
+            continue
+        grouped.setdefault((sym, dt), {"buy": [], "sell": []})[side].append(r)
+
+    t0_list: list[IntradayT0Trade] = []
+    for (sym, dt), sides in sorted(grouped.items()):
+        buys = sides["buy"]
+        sells = sides["sell"]
+        if not buys or not sells:
+            continue
+        buy_qty = sum(float(b.get("qty") or 0.0) for b in buys)
+        sell_qty = sum(float(s.get("qty") or 0.0) for s in sells)
+        matched_qty = min(buy_qty, sell_qty)
+        if matched_qty <= 1e-6:
+            continue
+        avg_buy = sum(float(b.get("price") or 0.0) * float(b.get("qty") or 0.0) for b in buys) / buy_qty
+        avg_sell = sum(float(s.get("price") or 0.0) * float(s.get("qty") or 0.0) for s in sells) / sell_qty
+        first_buy_row = min(int(b.get("row") or 0) for b in buys)
+        first_sell_row = min(int(s.get("row") or 0) for s in sells)
+        t0_type = "forward_t" if first_buy_row <= first_sell_row else "reverse_t"
+        fees = (
+            sum(float(b.get("fees") or 0.0) for b in buys) * (matched_qty / buy_qty)
+            + sum(float(s.get("fees") or 0.0) for s in sells) * (matched_qty / sell_qty)
+        )
+        pnl = round((avg_sell - avg_buy) * matched_qty - fees, 2)
+        pnl_pct = round((avg_sell - avg_buy) / avg_buy * 100.0, 2) if avg_buy > 0 else None
+        name = str(buys[0].get("name") or sells[0].get("name") or sym)
+        t0_list.append(
+            IntradayT0Trade(
+                symbol=sym,
+                name=name,
+                date=dt,
+                t0_type=t0_type,
+                qty=round(matched_qty, 4),
+                buy_price=round(avg_buy, 4),
+                sell_price=round(avg_sell, 4),
+                t0_pnl=pnl,
+                t0_pnl_pct=pnl_pct,
+                cost_reduction_per_share=round(pnl / matched_qty, 4) if matched_qty > 0 else None,
+            )
+        )
+    return t0_list
+
+
+def _detect_corporate_action_warnings(raw_text: str, paired_trades: list[PairedTrade]) -> list[str]:
+    out: list[str] = []
+    if raw_text:
+        hit_kws = [kw for kw in _CORP_ACTION_KEYWORDS if kw in raw_text]
+        if hit_kws:
+            out.append(
+                f"交割单原文包含除权/分红相关关键字（{'、'.join(hit_kws)}），"
+                "建议人工核对持股数量与除权成本，当前沙盒不会自动改写成交价格。"
+            )
+    for t in paired_trades:
+        if t.buy_price and t.sell_price and t.buy_price > 0 and (t.hold_calendar_days or 0) > 5:
+            ratio = (t.sell_price - t.buy_price) / t.buy_price
+            if abs(ratio) > 0.35:
+                out.append(
+                    f"{t.symbol}（{t.buy_date} → {t.sell_date}）买入均价 {t.buy_price} 与卖出均价 {t.sell_price} "
+                    f"偏离 {ratio * 100:+.1f}%，疑似经历送转除权或拆股，请核对复权口径。"
+                )
+    return out
 
 
 def _normalize_whitespace_table_if_needed(raw_bytes: bytes) -> bytes:
@@ -304,7 +459,11 @@ def parse_trades_sandbox(
         else:
             raise ValueError("请上传交割单 CSV/TSV 文件或粘贴成交文本")
 
+        is_xlsx = raw_bytes[:4] == b"PK\x03\x04"
+        if is_xlsx:
+            raw_bytes = _xlsx_bytes_to_tsv(raw_bytes)
         raw_bytes = _normalize_whitespace_table_if_needed(raw_bytes)
+        raw_text_for_scan = raw_bytes.decode("utf-8", errors="ignore")
         parsed = lots_domain.parse_broker_csv(
             raw_bytes,
             existing_refs=set(),
@@ -334,20 +493,26 @@ def parse_trades_sandbox(
             source="csv_sandbox",
             account=(req.account or "").strip() or lots_domain.DEFAULT_ACCOUNT,
         )
+        t0_trades = detect_intraday_t0(dedup_rows)
+        corp_warnings = _detect_corporate_action_warnings(raw_text_for_scan, paired)
         warnings.extend(parsed.get("warnings", []))
         if dup_count > 0:
             warnings.append(f"已自动跳过文件内 {dup_count} 条重复成交记录。")
+        if t0_trades:
+            warnings.append(f"识别到 {len(t0_trades)} 笔同日做 T 交易（已在「做 T 识别」汇总展示）。")
         if unmatched:
             warnings.append(f"有 {len(unmatched)} 条卖出记录未匹配到买入批次（已单独列示，不伪造盈亏）。")
 
         return ParseTradesResponse(
             source="csv",
-            broker_hint=parsed.get("broker_hint", ""),
-            encoding=parsed.get("encoding", ""),
+            broker_hint="xlsx" if is_xlsx else parsed.get("broker_hint", ""),
+            encoding="xlsx" if is_xlsx else parsed.get("encoding", ""),
             pair_mode=req.pair_mode,
             paired_trades=paired,
             open_lots=open_lots,
             unmatched_sells=unmatched,
+            t0_trades=t0_trades,
+            corporate_action_warnings=corp_warnings,
             duplicate_count=dup_count,
             skipped_count=parsed.get("skipped_count", 0),
             skipped=parsed.get("skipped", []),

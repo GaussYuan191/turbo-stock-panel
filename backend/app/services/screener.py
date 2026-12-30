@@ -19,6 +19,7 @@ import polars as pl
 
 from app.market_time import cn_now
 from app.parquet import parquet_glob, scan_enriched_parquet
+from app.polars_guard import guarded_collect
 from app.tickflow.repository import KlineRepository
 
 logger = logging.getLogger(__name__)
@@ -283,7 +284,7 @@ class ScreenerService:
                 .sort(["symbol", "date"])
             )
             available = [c for c in read_cols if c in lf.schema]
-            df_hist = lf.select(available).collect()
+            df_hist = guarded_collect(lf.select(available), priority="interactive")
         except Exception as e:  # noqa: BLE001
             logger.warning("warmup history load failed: %s", e)
             df_hist = df_target
@@ -341,6 +342,53 @@ class ScreenerService:
             del _history_cache[cache_key]
 
         # 优先级 3: scan_parquet + compute_indicators (慢路径, ~5s)
+        from app.config import settings
+
+        if (
+            settings.polars_subprocess_isolation
+            and lookback_days >= 90
+            and hasattr(getattr(self.repo, "store", None), "data_dir")
+        ):
+            from app.services import polars_worker
+
+            try:
+                df_full = polars_worker.run_isolated_dataframe_task(
+                    "load_enriched_history",
+                    {
+                        "data_dir": str(self.repo.store.data_dir),
+                        "asset_type": self.asset_type,
+                        "target_date": target_date.isoformat(),
+                        "lookback_days": int(lookback_days),
+                    },
+                )
+                elapsed = (time.perf_counter() - t0) * 1000
+                logger.info(
+                    "_load_enriched_history(%s, %d): isolated worker completed in %.1fms, %d rows",
+                    target_date, lookback_days, elapsed, len(df_full),
+                )
+                _history_cache[cache_key] = (now, df_full)
+                return df_full
+            except polars_worker.PolarsWorkerError as exc:
+                logger.warning("isolated polars worker failed, falling back in-process: %s", exc)
+
+        df_full = self._load_enriched_history_slow(target_date, lookback_days)
+        elapsed = (time.perf_counter() - t0) * 1000
+        logger.info("_load_enriched_history(%s, %d): computed in %.1fms, %d rows",
+                    target_date, lookback_days, elapsed, len(df_full))
+
+        _history_cache[cache_key] = (now, df_full)
+        # TTL 先清一轮; 仍超上限 (2 份) 时按最旧淘汰, 防止宽帧多副本占满内存
+        if len(_history_cache) > 2:
+            expired = [k for k, (ts, _) in _history_cache.items() if now - ts > _HISTORY_CACHE_TTL]
+            for k in expired:
+                del _history_cache[k]
+            while len(_history_cache) > 2:
+                oldest = min(_history_cache, key=lambda k: _history_cache[k][0])
+                del _history_cache[oldest]
+
+        return df_full
+
+    def _load_enriched_history_slow(self, target_date: date, lookback_days: int) -> pl.DataFrame:
         logger.warning("_load_enriched_history cache miss, computing indicators (%s, %d)...",
                        target_date, lookback_days)
         from app.indicators.pipeline import (
@@ -391,7 +439,7 @@ class ScreenerService:
                     .sort(["symbol", "date"])
                 )
                 available = [c for c in read_cols if c in lf.collect_schema().names()]
-                df_hist = lf.select(available).collect()
+                df_hist = guarded_collect(lf.select(available), priority="interactive")
         except Exception as e:  # noqa: BLE001
             logger.warning("load_enriched_history failed: %s", e)
             return pl.DataFrame()
@@ -423,23 +471,7 @@ class ScreenerService:
                 lookback_start = trading_dates[0]
             df_full = df_full.filter(pl.col("date") >= lookback_start)
 
-        df_full = df_full.sort(["symbol", "date"])
-
-        elapsed = (time.perf_counter() - t0) * 1000
-        logger.info("_load_enriched_history(%s, %d): computed in %.1fms, %d rows",
-                    target_date, lookback_days, elapsed, len(df_full))
-
-        _history_cache[cache_key] = (now, df_full)
-        # TTL 先清一轮; 仍超上限 (2 份) 时按最旧淘汰, 防止宽帧多副本占满内存
-        if len(_history_cache) > 2:
-            expired = [k for k, (ts, _) in _history_cache.items() if now - ts > _HISTORY_CACHE_TTL]
-            for k in expired:
-                del _history_cache[k]
-            while len(_history_cache) > 2:
-                oldest = min(_history_cache, key=lambda k: _history_cache[k][0])
-                del _history_cache[oldest]
-
-        return df_full
+        return df_full.sort(["symbol", "date"])
 
     def run(
         self,

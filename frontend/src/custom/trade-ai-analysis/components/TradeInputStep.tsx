@@ -9,11 +9,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import type {
-  TradeAIManualInput,
-  TradeAIParseResponse,
-  TradeAIStatus,
-  TradingProfile,
+import {
+  api,
+  type TradeAIManualInput,
+  type TradeAIParseResponse,
+  type TradeAIStatus,
+  type TradingProfile,
 } from '@/lib/api'
 import { cn } from '@/lib/cn'
 import { toast } from '@/components/Toast'
@@ -74,6 +75,21 @@ export function TradeInputStep({
     { date: '2026-10-10', symbol: '600519.SH', side: 'buy', qty: 100, price: 1500, fees: 5 },
     { date: '2026-10-18', symbol: '600519.SH', side: 'sell', qty: 100, price: 1580, fees: 15 },
   ])
+  const [globalSaved, setGlobalSaved] = useState(false)
+  const [globalSaving, setGlobalSaving] = useState(false)
+
+  const handleSetGlobalProfile = async () => {
+    setGlobalSaving(true)
+    try {
+      await api.tradeAiSetGlobalProfile(profile)
+      setGlobalSaved(true)
+      window.setTimeout(() => setGlobalSaved(false), 2500)
+    } catch (e) {
+      toast(`同步全局画像失败：${(e as Error).message}`, 'error')
+    } finally {
+      setGlobalSaving(false)
+    }
+  }
   const [showSkipped, setShowSkipped] = useState(false)
   const [previewTab, setPreviewTab] = useState<'paired' | 'open' | 'unmatched'>('paired')
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -171,16 +187,16 @@ export function TradeInputStep({
           {importTab === 'csv' && (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <input ref={fileRef} type="file" accept=".csv,.tsv,.txt" className="hidden" onChange={handleFileChange} />
+                <input ref={fileRef} type="file" accept=".csv,.tsv,.txt,.xlsx" className="hidden" onChange={handleFileChange} />
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
                   disabled={parsing}
                   className="inline-flex items-center gap-1.5 rounded-btn border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-50"
                 >
-                  <Upload className="h-3.5 w-3.5" /> 上传 CSV / TSV 文件
+                  <Upload className="h-3.5 w-3.5" /> 上传 CSV / TSV / XLSX 文件
                 </button>
-                <span className="text-[11px] text-muted">支持同花顺 THS、东财、通达信（自动识别 UTF-8 / GBK）</span>
+                <span className="text-[11px] text-muted">支持同花顺 THS、东财、通达信（自动识别 UTF-8 / GBK / XLSX）</span>
               </div>
               <textarea
                 value={csvText}
@@ -363,6 +379,28 @@ export function TradeInputStep({
               </div>
             </div>
 
+            {parseResult.corporate_action_warnings && parseResult.corporate_action_warnings.length > 0 && (
+              <div className="space-y-0.5 rounded border border-warning/35 bg-warning/10 p-2 text-[11px] text-warning">
+                {parseResult.corporate_action_warnings.map((w, i) => (
+                  <div key={`ca-${i}`} className="flex items-start gap-1">
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                    <span>{w}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {parseResult.t0_trades && parseResult.t0_trades.length > 0 && (
+              <div className="rounded border border-accent/30 bg-accent/5 p-2 text-[11px] text-foreground">
+                <span className="font-medium text-accent">同日做 T 识别（{parseResult.t0_trades.length} 笔）：</span>
+                {parseResult.t0_trades.slice(0, 4).map((t, i) => (
+                  <span key={`t0-${i}`} className="ml-2 inline-block font-mono text-[10px]">
+                    {t.date} {t.symbol}({t.t0_type === 'forward_t' ? '正T' : '反T'}) {t.t0_pnl >= 0 ? '+' : ''}{t.t0_pnl.toFixed(2)}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {parseResult.warnings.length > 0 && (
               <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
                 {parseResult.warnings.map((w, i) => (
@@ -534,6 +572,20 @@ export function TradeInputStep({
                 title="保存为交易画像预设"
               >
                 <Save className="h-3 w-3" /> 保存预设
+              </button>
+              <button
+                type="button"
+                disabled={globalSaving}
+                onClick={handleSetGlobalProfile}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-btn border px-2 py-1 text-[11px] transition-colors disabled:opacity-50',
+                  globalSaved
+                    ? 'border-success/40 bg-success/10 text-success'
+                    : 'border-accent/40 bg-accent/10 text-accent hover:bg-accent/20',
+                )}
+                title="同步到今日作战室预案体检、个股分析与 AI 助手纪律清单"
+              >
+                {globalSaved ? '已设为全局画像' : globalSaving ? '同步中…' : '设为全局画像'}
               </button>
               {profile.id && !['pf_short_pullback', 'pf_trend_breakout', 'pf_ultra_short_first_yin'].includes(profile.id) && (
                 <button

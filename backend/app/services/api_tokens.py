@@ -16,6 +16,8 @@ import logging
 import os
 import secrets
 import threading
+import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -30,13 +32,25 @@ SCOPES = (
     "read:ext",
     "write:ext",
     "read:analysis",
+    "read:trading",
     "run:backtest",
     "paper:trade",
 )
 
+READONLY_SCOPES: frozenset[str] = frozenset({
+    "read:market",
+    "read:ext",
+    "read:analysis",
+    "read:trading",
+})
+
 TOKEN_PREFIX = "tsp_"
+EPHEMERAL_PREFIX = "tsp_eph_"
 
 _LOCK = threading.Lock()
+_EPH_LOCK = threading.Lock()
+# In-memory short-lived read-only tokens for CLI MCP bridges: token_hash -> record
+_EPHEMERAL_TOKENS: dict[str, dict] = {}
 # last_used_at 落盘节流: (token_id, 上次落盘时间); 内存即可, 重启丢失无害
 _last_persist: dict[str, datetime] = {}
 
@@ -121,11 +135,64 @@ def revoke_token(data_dir: Path, token_id: str) -> bool:
         return hit
 
 
+def mint_ephemeral_token(
+    scopes: Sequence[str],
+    *,
+    ttl_seconds: float = 300.0,
+    name: str = "ephemeral-cli",
+) -> str:
+    """Mint a short-lived in-memory read-only token (never persisted to disk)."""
+    normalized = sorted(set(scopes))
+    if not normalized:
+        raise ValueError("ephemeral token 必须至少包含一个只读 scope")
+    non_readonly = [s for s in normalized if s not in READONLY_SCOPES]
+    if non_readonly:
+        raise ValueError(f"ephemeral token 仅允许只读 scope，拒绝: {non_readonly}")
+    plaintext = EPHEMERAL_PREFIX + secrets.token_hex(24)
+    h = _hash(plaintext)
+    record = {
+        "id": f"eph_{secrets.token_hex(4)}",
+        "name": name,
+        "token_hash": h,
+        "scopes": normalized,
+        "ephemeral": True,
+        "expires_at": time.monotonic() + max(1.0, float(ttl_seconds)),
+        "revoked": False,
+    }
+    with _EPH_LOCK:
+        _evict_expired_ephemeral_locked()
+        _EPHEMERAL_TOKENS[h] = record
+    return plaintext
+
+
+def revoke_ephemeral_token(plaintext: str) -> bool:
+    if not plaintext or not plaintext.startswith(EPHEMERAL_PREFIX):
+        return False
+    h = _hash(plaintext)
+    with _EPH_LOCK:
+        return _EPHEMERAL_TOKENS.pop(h, None) is not None
+
+
+def _evict_expired_ephemeral_locked() -> None:
+    now = time.monotonic()
+    expired = [h for h, rec in _EPHEMERAL_TOKENS.items() if rec["expires_at"] <= now]
+    for h in expired:
+        _EPHEMERAL_TOKENS.pop(h, None)
+
+
 def verify_token(data_dir: Path, plaintext: str) -> dict | None:
     """明文 → 有效记录 (revoked/不匹配/哈希对不上 → None)。
 
     命中时节流更新 last_used_at (内存立即, 落盘 ≥60s 一次)。
     """
+    if plaintext.startswith(EPHEMERAL_PREFIX):
+        h = _hash(plaintext)
+        with _EPH_LOCK:
+            _evict_expired_ephemeral_locked()
+            rec = _EPHEMERAL_TOKENS.get(h)
+            if rec is not None and not rec.get("revoked"):
+                return dict(rec)
+        return None
     if not plaintext.startswith(TOKEN_PREFIX):
         return None
     h = _hash(plaintext)

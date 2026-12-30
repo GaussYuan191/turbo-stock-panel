@@ -260,7 +260,7 @@ export function StrategyBuilderDialog({ open, onClose, onSavedId, mode = 'create
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [aiStatus, setAiStatus] = useState<Awaited<ReturnType<typeof api.strategyAiStatus>> | null>(null)
-  const supportsIteration = aiStatus?.supports_tools ?? (aiStatus?.provider !== 'codex_cli')
+  const supportsIteration = aiStatus?.supports_tools ?? !['codex_cli', 'claude_cli', 'gemini_cli'].includes(aiStatus?.provider ?? '')
   const [loaded, setLoaded] = useState(false)
   const [iterateEnabled, setIterateEnabled] = useState(false)
   const [useMemory, setUseMemory] = useState(true)

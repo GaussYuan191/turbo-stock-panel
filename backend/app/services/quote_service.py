@@ -406,6 +406,10 @@ class QuoteService:
         none 档无实时行情权限,拒绝开启并返回 False;
         free 档开启自选实时,starter+ 开启全市场实时。返回值表示是否真正开启。
         """
+        from app.config import settings
+        if not settings.realtime_polling_enabled:
+            logger.warning("实时行情开启被拒: 已通过 REALTIME_POLLING_ENABLED=false 禁用（研究/多开模式）")
+            return False
         if not self.is_realtime_allowed():
             logger.warning("实时行情开启被拒:当前档位(none)无实时行情权限")
             return False
@@ -648,7 +652,11 @@ class QuoteService:
         none 档无实时行情权限:即使 preferences 标记为 enabled,
         也不启动,并同步 preferences 为关闭(避免 UI 误显示已开启)。
         """
+        from app.config import settings
         from app.services import preferences
+        if not settings.realtime_polling_enabled:
+            logger.info("实时行情未启动: 已通过 REALTIME_POLLING_ENABLED=false 禁用（研究/多开模式）")
+            return
         if not self.is_realtime_allowed():
             if preferences.get_realtime_quotes_enabled():
                 self._save_enabled(False)
@@ -1766,8 +1774,18 @@ class QuoteService:
                     # 股票轮: 快照未就绪时跳过 (ladder 封单也依赖股票快照日期, 一并跳过)
                     if stock_ready:
                         eval_df = enriched_today
+                        repo = getattr(self._app_state, "repo", None)
+                        if repo is not None:
+                            try:
+                                instruments = repo.get_instruments_asset("stock")
+                                if instruments is not None and not instruments.is_empty():
+                                    from app.strategy.listing_filter import attach_listing_dates
+
+                                    eval_df = attach_listing_dates(eval_df, instruments)
+                            except Exception as e:  # noqa: BLE001
+                                logger.debug("listing_date 附加失败 (不影响监控): %s", e)
                         if engine.has_rule_type("ladder"):
-                            eval_df = self._inject_sealed_vol(enriched_today, enriched_date)
+                            eval_df = self._inject_sealed_vol(eval_df, enriched_date)
                         if engine.has_rule_type("volume_delta"):
                             eval_df = self._inject_volume_delta(eval_df)
                         eval_df = self._inject_intraday_signals(eval_df, engine, "stock")

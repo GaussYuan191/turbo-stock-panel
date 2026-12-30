@@ -96,4 +96,16 @@ def build_system_prompt(context: dict | None) -> str:
         if symbol:
             lines.append(f"- 用户正在关注的标的: {symbol}。")
     context_block = "\n".join(lines) if lines else "- 用户未提供页面上下文。"
-    return _SYSTEM_TEMPLATE.format(today=cn_today().isoformat(), context=context_block)
+    prompt = _SYSTEM_TEMPLATE.format(today=cn_today().isoformat(), context=context_block)
+    try:
+        from app.config import settings
+        from app.services import trader_profile
+
+        block = trader_profile.format_profile_prompt_block(
+            trader_profile.load_global_profile(settings.data_dir)
+        )
+        if block:
+            prompt = f"{prompt}\n{block}"
+    except Exception:  # noqa: BLE001
+        pass
+    return prompt

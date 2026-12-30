@@ -1028,4 +1028,73 @@ def build_cockpit_snapshot(
             "items": closed_today,
         },
         "guardian_warnings": guardian_warnings,
+        "trader_profile": _load_trader_profile_summary(data_dir),
+        "discipline_scorecard": _load_discipline_scorecard(data_dir),
+        "portfolio_risk": _load_portfolio_risk(
+            data_dir,
+            holdings=holdings,
+            total_market_value=total_market_value,
+            total_equity=total_equity,
+            position_pct=position_pct,
+            today_pnl_yuan=round(today_pnl_sum, 2) if has_today_pnl else None,
+            regime_state=str((market_regime or {}).get("state") or (market_regime or {}).get("regime") or ""),
+            repo=repo,
+        ),
     }
+
+
+def _load_portfolio_risk(
+    data_dir: Path,
+    *,
+    holdings: list[dict[str, Any]],
+    total_market_value: float,
+    total_equity: float | None,
+    position_pct: float | None,
+    today_pnl_yuan: float | None,
+    regime_state: str,
+    repo: Any,
+) -> dict[str, Any] | None:
+    try:
+        from app.services import portfolio_risk
+
+        return portfolio_risk.build_portfolio_risk_report(
+            data_dir,
+            holdings=holdings,
+            total_market_value=total_market_value,
+            total_equity=total_equity,
+            position_pct=position_pct,
+            today_pnl_yuan=today_pnl_yuan,
+            regime_state=regime_state,
+            repo=repo,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _load_trader_profile_summary(data_dir: Path) -> dict[str, Any] | None:
+    try:
+        from app.services import trader_profile
+
+        profile = trader_profile.load_global_profile(data_dir)
+        if not profile:
+            return None
+        return {
+            "name": profile.get("name") or "",
+            "holding_style": profile.get("holding_style") or "",
+            "stop_loss_pct": profile.get("stop_loss_pct"),
+            "take_profit_pct": profile.get("take_profit_pct"),
+            "max_hold_days": profile.get("max_hold_days"),
+            "frequent_mistake_tags": profile.get("frequent_mistake_tags") or [],
+            "updated_at": profile.get("updated_at"),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _load_discipline_scorecard(data_dir: Path) -> dict[str, Any] | None:
+    try:
+        from app.services import trader_profile
+
+        return trader_profile.compute_discipline_scorecard(data_dir, days=30)
+    except Exception:  # noqa: BLE001
+        return None

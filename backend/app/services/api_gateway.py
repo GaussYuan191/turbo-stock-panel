@@ -49,6 +49,18 @@ _RULES: list[tuple[str, str, str]] = [
     ("GET", "/api/backtest/factor/columns", "read:analysis"),
     ("GET", "/api/regime", "read:analysis"),
     ("GET", "/api/alerts", "read:analysis"),
+    # read:trading — 只读自选/持仓/复盘/作战室/守护/交割单诊断会话 (严禁开放写操作)
+    ("GET", "/api/watchlist", "read:trading"),
+    ("GET", "/api/lots", "read:trading"),
+    ("GET", "/api/journal/entries", "read:trading"),
+    ("GET", "/api/journal/stats", "read:trading"),
+    ("GET", "/api/cockpit/snapshot", "read:trading"),
+    ("GET", "/api/cockpit/trader-profile", "read:trading"),
+    ("GET", "/api/cockpit/memory/search", "read:trading"),
+    ("GET", "/api/cockpit/portfolio-risk", "read:trading"),
+    ("GET", "/api/backtest/guardian/overview", "read:trading"),
+    ("GET", "/api/custom/trade-ai-analysis/sessions", "read:trading"),
+    ("GET", "/api/custom/trade-ai-analysis/global-profile", "read:trading"),
     # run:backtest — 触发计算任务
     ("POST", "/api/screener/run", "run:backtest"),
     ("POST", "/api/screener/run_preset", "run:backtest"),

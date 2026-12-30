@@ -1358,7 +1358,25 @@ async def _sync_data(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     }
 
 
+def _search_trading_memory(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    from app.services import research_index
+
+    if not ctx.data_dir:
+        return {"total_hits": 0, "trades": [], "journal_entries": [], "ai_sessions": [], "strategies": []}
+    return research_index.search_trading_memory(
+        ctx.data_dir,
+        query=str(args.get("query") or ""),
+        regime=str(args.get("regime") or ""),
+        tag=str(args.get("tag") or ""),
+        symbol=str(args.get("symbol") or ""),
+        date_from=str(args.get("date_from") or ""),
+        date_to=str(args.get("date_to") or ""),
+        limit=int(args.get("limit") or 20),
+    )
+
+
 _LOCAL_TOOLS: dict[str, Callable[[dict[str, Any], ToolContext], Any]] = {
+    "search_trading_memory": _search_trading_memory,
     "get_stock_quote": _get_stock_quote,
     "get_stock_daily": _get_stock_daily,
     "get_stock_analysis": _get_stock_analysis,
@@ -1637,6 +1655,20 @@ def _local_tool_schemas() -> list[dict[str, Any]]:
             },
             ["kind"],
         ),
+        _schema(
+            "search_trading_memory",
+            "跨模块检索用户的本地交易记忆（已平仓交割单、复盘日志、AI 诊断会话、策略守护状态），可按市场环境 regime、行为标签 tag、标的 symbol、关键词 query 和日期区间过滤。",
+            {
+                "query": {"type": "string", "description": "关键词（可选）"},
+                "regime": {"type": "string", "enum": ["strong", "neutral", "weak"], "description": "市场环境分档（可选）"},
+                "tag": {"type": "string", "description": "交易行为标签，如 追高 / 扛单 / 卖飞（可选）"},
+                "symbol": {"type": "string", "description": "股票代码或前缀（可选）"},
+                "date_from": {"type": "string", "description": "起始日期 YYYY-MM-DD（可选）"},
+                "date_to": {"type": "string", "description": "结束日期 YYYY-MM-DD（可选）"},
+                "limit": {"type": "integer", "description": "每类最大返回条数（1-50，默认 20）"},
+            },
+            [],
+        ),
     ]
 
 
@@ -1750,6 +1782,8 @@ def summarize_tool_result(name: str, payload: dict[str, Any]) -> str:
         return f"返回异动 {_count()} 行"
     if name == "get_lots":
         return f"返回持仓提醒 {_count()} 条"
+    if name == "search_trading_memory":
+        return f"命中 {result.get('total_hits', 0)} 条历史记忆"
     if name == "list_signals":
         return f"返回 {_count()} 个信号定义"
     if name == "run_strategy":

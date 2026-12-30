@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -68,9 +68,13 @@ def get_settings() -> dict:
         current_ai_model,
         current_ai_protocol,
         current_ai_round_checkpoint,
+        current_claude_command,
+        current_claude_model,
         current_codex_command,
         current_codex_model,
         current_codex_reasoning_effort,
+        current_gemini_command,
+        current_gemini_model,
         current_openai_model,
         current_openai_reasoning_effort,
     )
@@ -103,6 +107,10 @@ def get_settings() -> dict:
         "ai_codex_model": current_codex_model(),
         "ai_codex_command": current_codex_command(),
         "ai_codex_reasoning_effort": current_codex_reasoning_effort(),
+        "ai_claude_model": current_claude_model(),
+        "ai_claude_command": current_claude_command(),
+        "ai_gemini_model": current_gemini_model(),
+        "ai_gemini_command": current_gemini_command(),
         "ai_user_agent": secrets_store.get_ai_config("ai_user_agent", settings.ai_user_agent),
         "ai_max_output_tokens": current_ai_max_output_tokens(),
         "ai_context_window": current_ai_context_window(),
@@ -268,6 +276,8 @@ class AiSettingsIn(BaseModel):
     reasoning_effort: str = Field(default="high", max_length=64)
     codex_command: str = ""
     codex_reasoning_effort: str = ""
+    claude_command: str = ""
+    gemini_command: str = ""
     user_agent: str = ""
     max_output_tokens: int | None = None   # 输出上限, 钳制所有任务的 max_tokens
     context_window: int | None = None      # 输入上下文窗口上限 (约 token)
@@ -324,6 +334,8 @@ def save_ai_settings(req: AiSettingsIn) -> dict:
     from app.config import settings
     from app.services.ai_provider import (
         CHAT_COMPLETIONS_PROTOCOL,
+        CLAUDE_CLI_PROVIDER,
+        GEMINI_CLI_PROVIDER,
         OPENAI_PROVIDER,
         RESPONSES_PROTOCOL,
         ai_configured,
@@ -333,14 +345,20 @@ def save_ai_settings(req: AiSettingsIn) -> dict:
         current_ai_protocol,
         current_ai_provider,
         current_ai_round_checkpoint,
+        current_claude_command,
+        current_claude_model,
         current_codex_command,
         current_codex_model,
         current_codex_reasoning_effort,
+        current_gemini_command,
+        current_gemini_model,
         current_openai_model,
         current_openai_reasoning_effort,
+        normalize_claude_command,
         normalize_codex_command,
         normalize_codex_model,
         normalize_codex_reasoning_effort,
+        normalize_gemini_command,
     )
 
     updates: dict = {}
@@ -358,6 +376,22 @@ def save_ai_settings(req: AiSettingsIn) -> dict:
         updates["ai_codex_reasoning_effort"] = codex_reasoning_effort
         settings.ai_codex_command = codex_command
         settings.ai_codex_reasoning_effort = codex_reasoning_effort
+    elif req.provider == CLAUDE_CLI_PROVIDER:
+        updates["ai_claude_model"] = req.model.strip()
+        try:
+            claude_command = normalize_claude_command(req.claude_command)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updates["ai_claude_command"] = claude_command
+        settings.ai_claude_command = claude_command
+    elif req.provider == GEMINI_CLI_PROVIDER:
+        updates["ai_gemini_model"] = req.model.strip()
+        try:
+            gemini_command = normalize_gemini_command(req.gemini_command)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updates["ai_gemini_command"] = gemini_command
+        settings.ai_gemini_command = gemini_command
     else:
         if req.base_url:
             updates["ai_base_url"] = req.base_url
@@ -416,11 +450,62 @@ def save_ai_settings(req: AiSettingsIn) -> dict:
         "ai_codex_model": current_codex_model(),
         "ai_codex_command": current_codex_command(),
         "ai_codex_reasoning_effort": current_codex_reasoning_effort(),
+        "ai_claude_model": current_claude_model(),
+        "ai_claude_command": current_claude_command(),
+        "ai_gemini_model": current_gemini_model(),
+        "ai_gemini_command": current_gemini_command(),
         "ai_configured": ai_configured(provider),
         "ai_max_output_tokens": current_ai_max_output_tokens(),
         "ai_context_window": current_ai_context_window(),
         "ai_round_checkpoint": current_ai_round_checkpoint(),
     }
+
+
+class AiRoutingIn(BaseModel):
+    profiles: dict[str, dict] = Field(default_factory=dict)
+
+
+@router.get("/ai/routing")
+def get_ai_routing() -> dict:
+    """获取多场景 AI 模型路由配置与近 7 天调用统计 (不返回明文 Key)。"""
+    from app.services import ai_router
+
+    return {
+        **ai_router.get_routing_config(),
+        "usage_7d": ai_router.summarize_ai_usage(days=7),
+    }
+
+
+@router.put("/ai/routing")
+def save_ai_routing(req: AiRoutingIn) -> dict:
+    """保存多场景 AI 模型路由配置。"""
+    from app.services import ai_router
+
+    try:
+        cfg = ai_router.save_routing_config(req.profiles)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        **cfg,
+        "usage_7d": ai_router.summarize_ai_usage(days=7),
+    }
+
+
+@router.get("/ai/usage")
+def get_ai_usage(days: int = Query(default=7, ge=1, le=90)) -> dict:
+    """按时间窗口汇总 AI 调用元数据 (不含 Prompt/响应正文与 Key)。"""
+    from app.services import ai_router
+
+    return ai_router.summarize_ai_usage(days=days)
+
+
+@router.get("/polars-worker/status")
+def get_polars_worker_status() -> dict:
+    """查询 Polars 隔离计算子进程的健康状态与崩溃恢复计数。"""
+    from app.services import polars_worker
+
+    return polars_worker.get_worker_status()
 
 
 @router.delete("/ai")
@@ -441,7 +526,13 @@ def clear_ai_settings() -> dict:
         "ai_codex_command",
         "ai_codex_reasoning_effort",
     )
-    secrets_store.clear("ai_provider", "ai_protocol", "ai_base_url", "ai_api_key", "ai_model", "ai_codex_command", "ai_codex_reasoning_effort", "ai_max_output_tokens", "ai_context_window")
+    secrets_store.clear(
+        "ai_provider", "ai_protocol", "ai_base_url", "ai_api_key", "ai_model",
+        "ai_codex_command", "ai_codex_reasoning_effort",
+        "ai_claude_model", "ai_claude_command",
+        "ai_gemini_model", "ai_gemini_command",
+        "ai_max_output_tokens", "ai_context_window",
+    )
     # 同步重置运行时内存(provider 回默认值,其余置空)
     settings.ai_provider = "openai_compat"
     settings.ai_protocol = "chat_completions"
@@ -450,6 +541,8 @@ def clear_ai_settings() -> dict:
     settings.ai_model = ""
     settings.ai_codex_command = "codex"
     settings.ai_codex_reasoning_effort = ""
+    settings.ai_claude_command = "claude"
+    settings.ai_gemini_command = "gemini"
     settings.ai_max_output_tokens = 16384
     settings.ai_context_window = 128000
 
@@ -578,9 +671,12 @@ class MiningSchedulePrefs(BaseModel):
 @router.get("/preferences")
 def get_preferences() -> dict:
     """返回用户偏好设置。"""
+    from app.config import settings
     from app.services import preferences
+    env_disabled = not settings.realtime_polling_enabled
     return {
-        "realtime_quotes_enabled": preferences.get_realtime_quotes_enabled(),
+        "realtime_quotes_enabled": False if env_disabled else preferences.get_realtime_quotes_enabled(),
+        "realtime_polling_env_disabled": env_disabled,
         "realtime_allowed": _realtime_allowed(),
         "watchlist_groups_in_nav": preferences.get_watchlist_groups_in_nav(),
         "minute_sync_enabled": preferences.get_minute_sync_enabled(),
@@ -1206,6 +1302,14 @@ def update_realtime_quotes(req: RealtimeQuotesPrefs, request: Request) -> dict:
             depth_svc.start_polling()
         else:
             depth_svc.stop_polling()
+
+    from app.config import settings
+
+    if req.realtime_quotes_enabled and not settings.realtime_polling_enabled:
+        raise HTTPException(
+            status_code=409,
+            detail="当前实例已通过 REALTIME_POLLING_ENABLED=false 禁用实时行情（研究/多开模式）",
+        )
 
     allowed = qs.is_realtime_allowed() if qs else True
     if req.realtime_quotes_enabled and not allowed:

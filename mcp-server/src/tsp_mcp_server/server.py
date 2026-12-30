@@ -133,6 +133,61 @@ if _has("write:ext"):
         return _call("POST", f"/api/ext-data/{table}/ingest", json={"rows": rows})
 
 
+# ── read:trading 交易上下文 (只读) ─────────────────────
+
+if _has("read:trading"):
+
+    @mcp.tool()
+    def get_watchlist() -> str:
+        """读取用户的自选股列表与分组 (只读)。"""
+        return _call("GET", "/api/watchlist")
+
+    @mcp.tool()
+    def get_lots() -> str:
+        """读取用户持仓批次台账 (只读)。"""
+        return _call("GET", "/api/lots")
+
+    @mcp.tool()
+    def get_journal_entries(limit: int = 10) -> str:
+        """读取最近交易复盘日志与明日预案 (只读)。"""
+        return _call("GET", "/api/journal/entries", params={"limit": limit})
+
+    @mcp.tool()
+    def get_cockpit_snapshot() -> str:
+        """读取今日作战室快照（含市场环境、持仓风险、个人交易画像摘要与纪律评分卡）。"""
+        return _call("GET", "/api/cockpit/snapshot")
+
+    @mcp.tool()
+    def get_guardian_overview() -> str:
+        """读取策略守护健康度总览 (active / watch / retired)。"""
+        return _call("GET", "/api/backtest/guardian/overview")
+
+    @mcp.tool()
+    def list_trade_ai_sessions(limit: int = 20) -> str:
+        """读取 AI 策略分析（交割单诊断）历史会话列表 (只读)。"""
+        return _call("GET", "/api/custom/trade-ai-analysis/sessions", params={"limit": limit})
+
+    @mcp.tool()
+    def search_trading_memory(
+        query: str = "",
+        regime: str = "",
+        tag: str = "",
+        symbol: str = "",
+        limit: int = 20,
+    ) -> str:
+        """跨模块检索交易记忆（交割单、复盘日志、AI 诊断会话、策略守护状态）。"""
+        return _call(
+            "GET",
+            "/api/cockpit/memory/search",
+            params={"q": query, "regime": regime, "tag": tag, "symbol": symbol, "limit": limit},
+        )
+
+    @mcp.tool()
+    def get_portfolio_risk() -> str:
+        """读取组合级风险诊断（板块集中度、Regime 仓位上限、日/周回撤熔断）。"""
+        return _call("GET", "/api/cockpit/portfolio-risk")
+
+
 # ── run:backtest 回测 ─────────────────────────────────
 
 if _has("run:backtest"):

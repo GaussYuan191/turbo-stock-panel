@@ -29,6 +29,7 @@ from app.services.ai_provider import (
     current_ai_context_window,
     current_ai_max_output_tokens,
     current_reasoning_context_key,
+    is_cli_provider,
     is_codex_cli_provider,
 )
 
@@ -69,7 +70,7 @@ def _classify_exception(exc: Exception) -> dict[str, str]:
             "input_too_long",
             f"{text} 可开启新对话或缩短提问后重试。",
         )
-    if "Codex CLI" in text and "超时" in text:
+    if "CLI" in text and "超时" in text:
         return _error_event("timeout", text)
     if "超时" in text or "Timeout" in exc.__class__.__name__ or "连接" in text or "Connection" in exc.__class__.__name__:
         return _error_event("network", "AI 服务连接或超时失败, 请稍后重试或检查 AI Base URL / 网络。")
@@ -172,7 +173,7 @@ async def chat_stream(
         yield _line({"type": "done"})
         return
 
-    stream_round = stream_codex_round if is_codex_cli_provider() else stream_openai_round
+    stream_round = stream_codex_round if (is_codex_cli_provider() or is_cli_provider()) else stream_openai_round
     reasoning_context = current_reasoning_context_key()
     truncated, was_truncated = _truncate_history(history, reasoning_context=reasoning_context)
     if not truncated:

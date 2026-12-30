@@ -517,3 +517,99 @@ def _project_run(manager: MiningJobManager, manifest: Mapping[str, Any]) -> dict
             else None
         ),
     }
+
+
+@router.post("/{strategy_id}/ai-attribute")
+async def ai_attribute_strategy_decay(strategy_id: str, request: Request) -> dict[str, Any]:
+    """结合市场环境变化与守护复验记录，归因策略衰减原因（风格逆风 vs 逻辑失效）。"""
+    import json
+
+    from app.services import ai_provider, regime_builder, trader_profile
+
+    store = _store(request)
+    try:
+        profile = store.get(strategy_id)
+    except GuardianStoreError as exc:
+        raise HTTPException(status_code=500, detail="failed to read guardian profile") from exc
+    if profile is None:
+        raise HTTPException(status_code=404, detail=f"未找到策略守护记录: {strategy_id}")
+
+    data_dir = _data_dir(request)
+    regime_dist: dict[str, int] = {}
+    latest_regime = None
+    try:
+        history = regime_builder.load_regime_history(data_dir)
+        recent = list(history[-60:]) if history else []
+        for row in recent:
+            state = str((row or {}).get("state") or (row or {}).get("regime") or "unknown").lower()
+            regime_dist[state] = regime_dist.get(state, 0) + 1
+        if recent:
+            latest_regime = str((recent[-1] or {}).get("state") or (recent[-1] or {}).get("regime") or "") or None
+    except Exception:  # noqa: BLE001
+        pass
+
+    checks = list(profile.get("checks") or [])
+    last_check = _project_last_check(checks[-1] if checks else None)
+    weak_days = sum(v for k, v in regime_dist.items() if k in {"weak", "lean_weak", "bear", "defensive", "panic"})
+    total_days = sum(regime_dist.values())
+    status = str(profile.get("status") or "active")
+
+    if not checks:
+        verdict = "insufficient_data"
+        summary = "尚无守护复验记录，建议先运行一次复验后再做衰减归因。"
+    elif total_days >= 10 and weak_days / total_days >= 0.5 and status == "watch":
+        verdict = "style_headwind"
+        summary = (
+            f"近 {total_days} 个交易日中偏弱环境占 {weak_days} 天（最新：{latest_regime or '未知'}），"
+            "当前 watch 预警更倾向于市场风格逆风，建议先降仓观察。"
+        )
+    elif status in {"retired", "watch"}:
+        verdict = "logic_decay"
+        summary = (
+            f"策略当前处于 {status} 状态，且并非以持续偏弱环境为主导（偏弱 {weak_days}/{total_days or 0} 天），"
+            "需重点核查入场逻辑失效或参数过拟合。"
+        )
+    else:
+        verdict = "healthy"
+        summary = "策略当前运行状态正常，未触发衰减预警。"
+
+    ai_analysis = None
+    ai_used = False
+    ai_error = None
+    if ai_provider.ai_configured():
+        try:
+            trader_block = trader_profile.format_profile_prompt_block(trader_profile.load_global_profile(data_dir))
+            prompt = (
+                "你是量化策略守护评审专家，请根据以下客观记录判断策略回撤/衰减更属于「风格暂时逆风」还是「逻辑失效」，"
+                "并给出 3 条可执行建议（简体中文 Markdown，不编造缺失数据）。\n\n"
+                f"策略 ID: {strategy_id}\n守护状态: {status}\n基础分类: {verdict}\n"
+                f"最近复验: {json.dumps(last_check, ensure_ascii=False)}\n"
+                f"近 60 日市场环境分布: {json.dumps(regime_dist, ensure_ascii=False)}\n"
+                f"最新市场环境: {latest_regime or '缺失'}\n"
+                f"{trader_block}"
+            )
+            ai_analysis = await ai_provider.generate_ai_text(
+                [
+                    {"role": "system", "content": "输出客观、严谨、简明的中文策略衰减归因报告。"},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.3,
+                max_tokens=1500,
+                task="guardian.attribute",
+            )
+            ai_used = True
+        except Exception as exc:  # noqa: BLE001
+            ai_error = str(exc)
+
+    return {
+        "strategy_id": strategy_id,
+        "status": status,
+        "verdict": verdict,
+        "summary": summary,
+        "latest_regime": latest_regime,
+        "regime_distribution_60d": regime_dist,
+        "last_check": last_check,
+        "ai_used": ai_used,
+        "ai_analysis": ai_analysis,
+        "ai_error": ai_error,
+    }

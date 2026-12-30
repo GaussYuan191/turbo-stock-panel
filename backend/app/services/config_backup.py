@@ -344,7 +344,10 @@ def _backup_secrets(data_dir: Path) -> dict[str, Any]:
         # 仅带 Key 而漏掉服务地址/模型, 在新设备上仍无法按原配置使用。
         for field in (
             "ai_provider", "ai_protocol", "ai_base_url", "ai_model",
-            "ai_codex_command", "ai_codex_reasoning_effort", "ai_user_agent",
+            "ai_codex_command", "ai_codex_reasoning_effort",
+            "ai_claude_model", "ai_claude_command",
+            "ai_gemini_model", "ai_gemini_command",
+            "ai_user_agent",
         ):
             payload[field] = secrets_store.get_ai_config(field)
         from app.config import settings

@@ -29,6 +29,7 @@ from . import store
 from .parser import sanitize_for_llm
 from .schemas import (
     AIAnalyzeRequest,
+    AICritiqueABRequest,
     GenerateStrategyRequest,
     RefineStrategyRequest,
     SaveStrategyRequest,
@@ -177,6 +178,7 @@ async def analyze_stream(req: AIAnalyzeRequest) -> AsyncIterator[dict[str, Any]]
             temperature=0.3,
             max_tokens=None,
             prefer_final_answer=True,
+            task="trade_ai.diagnose",
         ):
             chunks.append(delta)
             yield {"type": "delta", "content": delta}
@@ -223,6 +225,7 @@ async def _run_code_generation_with_repair(
                 current_messages,
                 temperature=0.2,
                 max_tokens=None,
+                task="trade_ai.strategy_gen",
             )
         except Exception as exc:  # noqa: BLE001
             yield {"type": "error", "message": f"AI 策略生成失败：{exc}"}
@@ -414,3 +417,54 @@ def save_generated_strategy(req: SaveStrategyRequest, request: Request) -> dict[
         "meta": saved.get("meta") or {},
         "links": links,
     }
+
+
+async def critique_ab_stream(req: AICritiqueABRequest) -> AsyncIterator[dict[str, Any]]:
+    """Stream AI critique comparing faithful vs optimized A/B regime backtest results."""
+    if not ai_provider.ai_configured():
+        yield {"type": "error", "message": "尚未配置 AI 服务，请前往「设置 → AI 配置」完成设置。"}
+        return
+
+    system_prompt = _read_prompt("ab_critique_system.md")
+    profile_block = ""
+    if req.profile is not None:
+        profile_block = (
+            f"\n\n用户自述交易画像：\n```json\n"
+            f"{json.dumps(req.profile.model_dump(), ensure_ascii=False, indent=2)}\n```"
+        )
+    user_content = (
+        "以下是「习惯还原版 (faithful)」与「AI 优化版 (optimized)」在同区间/同撮合口径下的对比回测结果"
+        "（含按强势/震荡/弱势三段市场环境切分，以及样本内/外与前 3 笔盈利集中度指标）：\n"
+        f"```json\n{json.dumps(req.ab_result, ensure_ascii=False, indent=2)}\n```"
+        f"{profile_block}"
+    )
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+
+    yield {"type": "status", "message": "AI 正在评审 A/B 分环境回测与过拟合风险..."}
+    chunks: list[str] = []
+    try:
+        async for delta in ai_provider.stream_ai_text(
+            messages,
+            temperature=0.3,
+            max_tokens=None,
+            task="trade_ai.ab_critique",
+        ):
+            chunks.append(delta)
+            yield {"type": "delta", "content": delta}
+    except Exception as exc:  # noqa: BLE001
+        yield {"type": "error", "message": f"AI 复核失败: {exc}"}
+        return
+
+    full_text = "".join(chunks)
+    parsed = _extract_json_block(full_text)
+    yield {
+        "type": "parsed",
+        "markdown": _strip_trailing_json_fence(full_text),
+        "verdict": parsed.get("verdict") or "needs_refine",
+        "adopt_recommendation": parsed.get("adopt_recommendation") or "",
+        "refine_instruction": parsed.get("refine_instruction") or "",
+    }
+    yield {"type": "done"}

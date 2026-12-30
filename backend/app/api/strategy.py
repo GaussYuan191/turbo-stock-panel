@@ -991,7 +991,7 @@ def ai_status(request: Request):
     model = current_ai_model()
     provider = current_ai_provider()
     return {
-        "configured": ai_configured(provider) and bool(model or provider == "codex_cli"),
+        "configured": ai_configured(provider) and bool(model or provider in {"codex_cli", "claude_cli", "gemini_cli"}),
         "has_key": has_key,
         "has_model": bool(model),
         "provider": provider,

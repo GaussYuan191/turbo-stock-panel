@@ -234,6 +234,8 @@ class Settings(BaseSettings):
     ai_model: str = ""
     ai_codex_command: str = "codex"
     ai_codex_reasoning_effort: str = ""
+    ai_claude_command: str = "claude"
+    ai_gemini_command: str = "gemini"
     # 默认浏览器风格 UA,绕过 Cloudflare 等 CDN/WAF 的 Bot 拦截(Issue #8)。
     # 用户可在 AI 设置页按需修改。
     ai_user_agent: str = (
@@ -254,6 +256,7 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 3018
     log_level: str = "INFO"
+    realtime_polling_enabled: bool = True
     backtest_range_guard: bool = False
     backtest_matrix_disk_cache_enabled: bool = True
     backtest_matrix_cache_max_mb: int = 512
@@ -265,6 +268,8 @@ class Settings(BaseSettings):
     # 保证预热/增量等后台计算不占满闸位饿死页面读请求。
     polars_collect_permits: int = 4
     polars_collect_background_permits: int = 2
+    polars_subprocess_isolation: bool = False
+    polars_worker_timeout_s: float = 120.0
 
     # 后端自愈看门狗 — 探测 collect 闸与全局写锁, 连续失败即退出交由
     # supervisor 拉起 (见 app/watchdog.py)。误伤防护靠保守阈值。
@@ -324,6 +329,8 @@ class Settings(BaseSettings):
             )
         if self.watchdog_interval_s <= 0 or self.watchdog_probe_timeout_s <= 0:
             raise ValueError("watchdog intervals must be positive")
+        if self.polars_worker_timeout_s <= 0:
+            raise ValueError("polars_worker_timeout_s must be positive")
         if self.watchdog_failure_threshold < 1:
             raise ValueError("watchdog_failure_threshold must be >= 1")
         if self.strategy_run_all_workers < 1:

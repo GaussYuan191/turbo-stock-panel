@@ -3804,6 +3804,54 @@ export interface EndpointManifest {
   source?: 'remote' | 'fallback'
 }
 
+export interface AiRoutingProfile {
+  enabled: boolean
+  provider: string
+  base_url: string
+  model: string
+  protocol: string
+  reasoning_effort: string
+  has_api_key: boolean
+  api_key_masked: string
+}
+
+export interface AiRoutingProfileInput {
+  enabled: boolean
+  provider: string
+  base_url?: string
+  model?: string
+  protocol?: string
+  reasoning_effort?: string
+  api_key?: string
+}
+
+export interface AiUsageSummary {
+  days: number
+  total_calls: number
+  success_count: number
+  failure_count: number
+  success_rate_pct: number | null
+  avg_elapsed_ms: number | null
+  total_est_input_tokens: number
+  total_est_output_tokens: number
+  by_task: Record<string, { calls: number; ok: number; failed: number }>
+  by_provider: Record<string, { calls: number; ok: number; failed: number }>
+  recent_errors: Array<{
+    ts: string
+    task: string
+    provider: string
+    model: string
+    error_kind: string
+    elapsed_ms: number
+  }>
+}
+
+export interface AiRoutingConfigResponse {
+  profiles: Record<'fast' | 'reasoning' | 'coding_agent', AiRoutingProfile>
+  task_map: Record<string, string>
+  usage_7d: AiUsageSummary
+}
+
 export interface SettingsState {
   mode: 'none' | 'free' | 'api_key'
   tickflow_api_key_masked: string
@@ -3830,6 +3878,10 @@ export interface SettingsState {
   ai_codex_model?: string
   ai_codex_command?: string
   ai_codex_reasoning_effort?: string
+  ai_claude_model?: string
+  ai_claude_command?: string
+  ai_gemini_model?: string
+  ai_gemini_command?: string
   ai_user_agent: string
   ai_max_output_tokens?: number
   ai_context_window?: number
@@ -4819,8 +4871,8 @@ export const api = {
     ),
 
   /** 保存 AI 配置 */
-  saveAiSettings: (ai: { provider?: string; base_url?: string; api_key?: string; model?: string; protocol?: string; reasoning_effort?: string; codex_command?: string; codex_reasoning_effort?: string; user_agent?: string; max_output_tokens?: number; context_window?: number; round_checkpoint?: number }) =>
-    request<{ ok: boolean; ai_provider?: string; ai_protocol?: string; ai_model?: string; ai_openai_model?: string; ai_reasoning_effort?: string; ai_codex_model?: string; ai_codex_command?: string; ai_codex_reasoning_effort?: string; ai_configured?: boolean; ai_max_output_tokens?: number; ai_context_window?: number; ai_round_checkpoint?: number }>('/api/settings/ai', {
+  saveAiSettings: (ai: { provider?: string; base_url?: string; api_key?: string; model?: string; protocol?: string; reasoning_effort?: string; codex_command?: string; codex_reasoning_effort?: string; claude_command?: string; gemini_command?: string; user_agent?: string; max_output_tokens?: number; context_window?: number; round_checkpoint?: number }) =>
+    request<{ ok: boolean; ai_provider?: string; ai_protocol?: string; ai_model?: string; ai_openai_model?: string; ai_reasoning_effort?: string; ai_codex_model?: string; ai_codex_command?: string; ai_codex_reasoning_effort?: string; ai_claude_model?: string; ai_claude_command?: string; ai_gemini_model?: string; ai_gemini_command?: string; ai_configured?: boolean; ai_max_output_tokens?: number; ai_context_window?: number; ai_round_checkpoint?: number }>('/api/settings/ai', {
       method: 'POST',
       body: JSON.stringify(ai),
     }),
@@ -4828,6 +4880,21 @@ export const api = {
   /** 一键清空 AI 配置(保留自定义 UA) */
   clearAiSettings: () =>
     request<{ ok: boolean }>('/api/settings/ai', { method: 'DELETE' }),
+
+  /** 获取多场景 AI 模型路由配置与近 7 天统计 */
+  aiRoutingGet: () =>
+    request<AiRoutingConfigResponse>('/api/settings/ai/routing'),
+
+  /** 保存多场景 AI 模型路由配置 */
+  aiRoutingSave: (profiles: Record<string, AiRoutingProfileInput>) =>
+    request<AiRoutingConfigResponse & { ok: boolean }>('/api/settings/ai/routing', {
+      method: 'PUT',
+      body: JSON.stringify({ profiles }),
+    }),
+
+  /** 查询 AI 调用统计 */
+  aiUsageGet: (days = 7) =>
+    request<AiUsageSummary>(`/api/settings/ai/usage?days=${days}`),
 
   /** 草稿连通性测试 — 只验证当前表单值, 不保存任何配置 */
   testAiSettings: async (
@@ -7375,6 +7442,42 @@ export const api = {
       method: 'DELETE',
     }),
 
+  tradeAiGetGlobalProfile: () =>
+    request<{ profile: TradingProfile | null }>('/api/custom/trade-ai-analysis/global-profile'),
+
+  tradeAiSetGlobalProfile: (profile: TradingProfile) =>
+    request<{ ok: boolean; profile: TradingProfile }>('/api/custom/trade-ai-analysis/global-profile', {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    }),
+
+  tradeAiRunABBacktest: (req: {
+    faithful_strategy_id: string
+    optimized_strategy_id: string
+    start: string
+    end: string
+    entry_fill: 'close_t' | 'open_t+1'
+    exit_fill: 'close_t' | 'open_t+1'
+    max_positions: number
+    initial_capital: number
+  }) =>
+    request<TradeAIABBacktestResult>('/api/custom/trade-ai-analysis/ab-backtest', {
+      method: 'POST',
+      body: JSON.stringify(req),
+      timeoutMs: 180_000,
+    }),
+
+  tradeAiStreamCritiqueAB: (
+    req: { ab_result: TradeAIABBacktestResult; profile?: TradingProfile },
+    signal?: AbortSignal,
+  ) =>
+    fetch('/api/custom/trade-ai-analysis/ai/critique-ab/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      signal,
+    }),
+
   tradeAiListSessions: (limit = 50) =>
     request<{ sessions: TradeAISessionSummary[] }>(`/api/custom/trade-ai-analysis/sessions?limit=${limit}`),
 
@@ -8750,6 +8853,19 @@ export interface TradeAIParseRequest {
   pair_mode?: 'round_trip' | 'swing_merge'
 }
 
+export interface TradeAIIntradayT0Trade {
+  symbol: string
+  name: string
+  date: string
+  t0_type: 'forward_t' | 'reverse_t'
+  qty: number
+  buy_price: number
+  sell_price: number
+  t0_pnl: number
+  t0_pnl_pct: number | null
+  cost_reduction_per_share: number | null
+}
+
 export interface TradeAIParseResponse {
   ok: boolean
   source: string
@@ -8759,6 +8875,8 @@ export interface TradeAIParseResponse {
   paired_trades: TradeAIPairedTrade[]
   open_lots: TradeAIOpenLot[]
   unmatched_sells: TradeAIUnmatchedSell[]
+  t0_trades?: TradeAIIntradayT0Trade[]
+  corporate_action_warnings?: string[]
   duplicate_count: number
   skipped_count: number
   skipped: { row?: number; reason?: string; symbol?: string; name?: string }[]
@@ -8920,6 +9038,40 @@ export interface TradeAIStrategyStreamEvent {
   quantified_rules?: string[]
   manual_notes?: string[]
   risk_summary?: TradeAIStrategyDraft['risk_summary']
+}
+
+export interface TradeAIABStrategyMetrics {
+  stats: Record<string, number | null>
+  by_regime: Record<'strong' | 'neutral' | 'weak', {
+    regime: string
+    n_trades: number
+    win_rate_pct: number | null
+    avg_pnl_pct: number | null
+    total_pnl_pct: number | null
+  }>
+  top3_profit_share_pct: number | null
+  oos_split: {
+    is_trades: number
+    is_win_rate_pct: number | null
+    is_avg_pnl_pct: number | null
+    oos_trades: number
+    oos_win_rate_pct: number | null
+    oos_avg_pnl_pct: number | null
+    win_rate_retention_ratio: number | null
+  }
+  overfit_warnings: string[]
+}
+
+export interface TradeAIABBacktestResult {
+  start: string
+  end: string
+  entry_fill: string
+  exit_fill: string
+  faithful_strategy_id: string
+  optimized_strategy_id: string
+  faithful: TradeAIABStrategyMetrics
+  optimized: TradeAIABStrategyMetrics
+  deltas: Record<string, number | null>
 }
 
 export interface TradeAISavedStrategyRef {

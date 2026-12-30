@@ -1,12 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Save, Loader2, Check, Wifi, Eye, EyeOff, Shield, SlidersHorizontal,
   Shuffle, ExternalLink, Trash2, FileCog, RefreshCw,
   Terminal, ChevronDown, Sparkles, Waves, Cloud, Gem, Moon,
 } from 'lucide-react'
 import { useSettings } from '@/lib/useSharedQueries'
-import { api, type SettingsState } from '@/lib/api'
+import { api, type AiRoutingProfileInput, type SettingsState } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { AnchorWrap } from '@/lib/useCardFlash'
 import { copyText } from '@/lib/clipboard'
@@ -28,12 +28,18 @@ const toIntAllowZero = (v: string) => {
 }
 
 const CODEX_PROVIDER = 'codex_cli'
+const CLAUDE_PROVIDER = 'claude_cli'
+const GEMINI_PROVIDER = 'gemini_cli'
 const OPENAI_PROVIDER = 'openai'
 const OPENAI_COMPAT_PROVIDER = 'openai_compat'
 const CODEX_COMMAND = 'codex'
+const CLAUDE_COMMAND = 'claude'
+const GEMINI_COMMAND = 'gemini'
 const DEFAULT_CODEX_MODEL = 'gpt-5.6-sol'
 const DEFAULT_CODEX_REASONING_EFFORT = 'xhigh'
 const DEFAULT_REASONING_EFFORT = 'high'
+const CLAUDE_MODEL_SUGGESTIONS = ['', 'claude-sonnet-4-6', 'claude-opus-4-6']
+const GEMINI_MODEL_SUGGESTIONS = ['', 'gemini-2.5-pro', 'gemini-2.5-flash']
 const EMPTY_CUSTOM_DRAFT = { provider: OPENAI_COMPAT_PROVIDER, baseUrl: '', model: '', protocol: 'chat_completions' }
 const SAVED_CODEX_OPTION_VALUE = '__saved_codex_config__'
 const CODEX_REASONING_LABELS: Record<string, string> = {
@@ -77,6 +83,8 @@ type AiPreset = {
 const presetMeta = (p: AiPreset) => {
   if (p.custom) return '手动配置'
   if (p.provider === CODEX_PROVIDER) return '本机 codex exec'
+  if (p.provider === CLAUDE_PROVIDER) return '本机 claude -p'
+  if (p.provider === GEMINI_PROVIDER) return '本机 gemini -p'
   try {
     return new URL(p.url).hostname
   } catch {
@@ -91,11 +99,15 @@ const PRESETS: AiPreset[] = [
   { label: '智谱 GLM', url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.2', website: 'https://open.bigmodel.cn/', websiteLabel: 'open.bigmodel.cn', description: '智谱 AI 官方 OpenAI 兼容接口。', icon: Gem },
   { label: 'Kimi', url: 'https://api.moonshot.cn/v1', model: 'kimi-k2.7-code', website: 'https://platform.moonshot.cn/', websiteLabel: 'platform.moonshot.cn', description: '月之暗面 Moonshot 官方 OpenAI 兼容接口，支持超长上下文。', icon: Moon },
   { label: 'Codex CLI', provider: CODEX_PROVIDER, url: '', model: DEFAULT_CODEX_MODEL, codexCommand: CODEX_COMMAND, website: 'https://developers.openai.com/codex/noninteractive', websiteLabel: 'codex exec', description: '调用本机 Codex CLI 的 codex exec, 适合已登录 ChatGPT/Codex 的本地环境。', icon: Terminal },
+  { label: 'Claude Code CLI', provider: CLAUDE_PROVIDER, url: '', model: '', website: 'https://docs.anthropic.com/en/docs/claude-code/cli-reference', websiteLabel: 'claude -p', description: '调用本机 Claude Code CLI (隔离空目录 + 禁用宿主工具), 适合已登录 Claude 的本地环境。', icon: Terminal },
+  { label: 'Gemini CLI', provider: GEMINI_PROVIDER, url: '', model: '', website: 'https://github.com/google-gemini/gemini-cli', websiteLabel: 'gemini -p', description: '调用本机 Gemini CLI (隔离空目录 + stdin 传参), 适合已登录 Google 或配置 GEMINI_API_KEY 的本地环境。', icon: Terminal },
 ]
 
 const findPreset = (provider: string, baseUrl: string, codexCommand: string) => PRESETS.find(p => {
   if (p.custom || (p.provider ?? OPENAI_COMPAT_PROVIDER) !== provider) return false
-  return provider === CODEX_PROVIDER ? p.codexCommand === codexCommand : p.url === baseUrl
+  if (provider === CODEX_PROVIDER) return p.codexCommand === codexCommand
+  if (provider === CLAUDE_PROVIDER || provider === GEMINI_PROVIDER) return true
+  return p.url === baseUrl
 }) ?? PRESETS[0]
 
 function apiOrigin(baseUrl = '') {
@@ -121,6 +133,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
   const [codexModel, setCodexModel] = useState('')
   const [codexReasoningEffort, setCodexReasoningEffort] = useState('')
   const [codexCommand, setCodexCommand] = useState(CODEX_COMMAND)
+  const [claudeModel, setClaudeModel] = useState('')
+  const [geminiModel, setGeminiModel] = useState('')
   const [customUa, setCustomUa] = useState(false)
   const [userAgent, setUserAgent] = useState('')
   const [maxOutputTokens, setMaxOutputTokens] = useState('')
@@ -130,6 +144,7 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
   const [saved, setSaved] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [routingOpen, setRoutingOpen] = useState(false)
   const [pathCopied, setPathCopied] = useState(false)
   const [reloaded, setReloaded] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -141,9 +156,15 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
   const userEditedRef = useRef(false)
 
   const isCodexProvider = provider === CODEX_PROVIDER
+  const isClaudeProvider = provider === CLAUDE_PROVIDER
+  const isGeminiProvider = provider === GEMINI_PROVIDER
+  const isCliProvider = isCodexProvider || isClaudeProvider || isGeminiProvider
   const isOpenAIProvider = provider === OPENAI_PROVIDER
   const savedCodexProvider = s?.ai_provider === CODEX_PROVIDER
-  const configured = s?.ai_configured ?? (savedCodexProvider ? !!(s?.ai_codex_command ?? CODEX_COMMAND) : s?.has_ai_key)
+  const savedClaudeProvider = s?.ai_provider === CLAUDE_PROVIDER
+  const savedGeminiProvider = s?.ai_provider === GEMINI_PROVIDER
+  const savedCliProvider = savedCodexProvider || savedClaudeProvider || savedGeminiProvider
+  const configured = s?.ai_configured ?? (savedCliProvider ? true : s?.has_ai_key)
   const selectedPreset = PRESETS.find(p => p.label === selectedPresetLabel) ?? PRESETS[0]
   const savedCodexModel = s?.ai_codex_model ?? (savedCodexProvider ? (s?.ai_model ?? '') : '')
   const savedCodexEffort = s?.ai_codex_reasoning_effort ?? ''
@@ -173,20 +194,21 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
   const canReuseSavedKey = !!s?.has_ai_key && !!activeOrigin && activeOrigin === apiOrigin(s.ai_base_url)
   const needsNewKey = !!s?.has_ai_key && !canReuseSavedKey
   const hasApiConfig = !!baseUrl.trim() && !!model.trim()
-  const canSave = isCodexProvider || (hasApiConfig && (!!draftApiKey || (!!s && !needsNewKey)))
-  const canTest = isCodexProvider || (hasApiConfig && (!!draftApiKey || canReuseSavedKey))
+  const canSave = isCliProvider || (hasApiConfig && (!!draftApiKey || (!!s && !needsNewKey)))
+  const canTest = isCliProvider || (hasApiConfig && (!!draftApiKey || canReuseSavedKey))
 
   // 表单 ← settings 快照的单向同步 (初次加载与「从文件重新加载」共用)
   const syncFormFromSettings = (st: SettingsState) => {
     // 未配置过 AI (无 api_key): 字段留空, 默认选中"自定义"预设, 不预填充后端默认值
     const unconfigured = !st.has_ai_key && !st.ai_configured
     const savedProvider = st.ai_provider ?? OPENAI_COMPAT_PROVIDER
+    const savedIsCli = savedProvider === CODEX_PROVIDER || savedProvider === CLAUDE_PROVIDER || savedProvider === GEMINI_PROVIDER
     const savedBaseUrl = unconfigured ? '' : (st.ai_base_url ?? '')
-    const savedOpenAIModel = unconfigured ? '' : (st.ai_openai_model ?? (savedProvider !== CODEX_PROVIDER ? st.ai_model : '') ?? '')
+    const savedOpenAIModel = unconfigured ? '' : (st.ai_openai_model ?? (!savedIsCli ? st.ai_model : '') ?? '')
     const savedProtocol = st.ai_protocol ?? 'chat_completions'
     const savedPreset = unconfigured ? PRESETS[0] : findPreset(savedProvider, savedBaseUrl, st.ai_codex_command ?? CODEX_COMMAND)
     if (!draftsInitialized.current) {
-      const apiProvider = savedProvider === CODEX_PROVIDER
+      const apiProvider = savedIsCli
         ? (savedBaseUrl === 'https://api.openai.com/v1' ? OPENAI_PROVIDER : OPENAI_COMPAT_PROVIDER)
         : savedProvider
       if (findPreset(apiProvider, savedBaseUrl, CODEX_COMMAND).custom) {
@@ -196,13 +218,15 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
     }
     setProvider(savedProvider)
     setSelectedPresetLabel(savedPreset.label)
-    setProtocol(savedProvider === CODEX_PROVIDER ? 'chat_completions' : savedProtocol)
+    setProtocol(savedIsCli ? 'chat_completions' : savedProtocol)
     setBaseUrl(savedBaseUrl)
     setModel(savedOpenAIModel)
     setReasoningEffort(st.ai_reasoning_effort ?? DEFAULT_REASONING_EFFORT)
     setCodexModel(st.ai_codex_model ?? (savedProvider === CODEX_PROVIDER ? st.ai_model : '') ?? '')
     setCodexReasoningEffort(st.ai_codex_reasoning_effort ?? '')
     setCodexCommand(st.ai_codex_command ?? CODEX_COMMAND)
+    setClaudeModel(st.ai_claude_model ?? (savedProvider === CLAUDE_PROVIDER ? st.ai_model : '') ?? '')
+    setGeminiModel(st.ai_gemini_model ?? (savedProvider === GEMINI_PROVIDER ? st.ai_model : '') ?? '')
     const ua = st.ai_user_agent ?? ''
     setCustomUa(!!ua)
     setUserAgent(ua)
@@ -244,15 +268,20 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
     }
   }
 
+  const activeCliModel = isCodexProvider ? codexModel : isClaudeProvider ? claudeModel : isGeminiProvider ? geminiModel : model
+  const activeCliCommand = isCodexProvider ? CODEX_COMMAND : isClaudeProvider ? CLAUDE_COMMAND : GEMINI_COMMAND
+
   const payload = () => ({
     provider,
     base_url: baseUrl,
     api_key: draftApiKey || undefined,
-    model: isCodexProvider ? codexModel : model,
-    ...( !isCodexProvider ? { protocol } : {}),
+    model: isCliProvider ? activeCliModel : model,
+    ...(!isCliProvider ? { protocol } : {}),
     ...(isOpenAIProvider ? { reasoning_effort: reasoningEffort } : {}),
     codex_command: isCodexProvider ? CODEX_COMMAND : codexCommand,
     codex_reasoning_effort: isCodexProvider ? codexReasoningEffort : '',
+    ...(isClaudeProvider ? { claude_command: CLAUDE_COMMAND } : {}),
+    ...(isGeminiProvider ? { gemini_command: GEMINI_COMMAND } : {}),
     user_agent: customUa ? userAgent : '',
     max_output_tokens: toPositiveInt(maxOutputTokens),
     context_window: toPositiveInt(contextWindow),
@@ -267,15 +296,19 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
       qc.setQueryData<SettingsState>(QK.settings, prev => prev ? {
         ...prev,
         ai_provider: result.ai_provider ?? provider,
-        ai_protocol: result.ai_protocol ?? (!isCodexProvider ? protocol : 'chat_completions'),
+        ai_protocol: result.ai_protocol ?? (!isCliProvider ? protocol : 'chat_completions'),
         ai_base_url: baseUrl,
-        ai_model: result.ai_model ?? (isCodexProvider ? codexModel : model),
+        ai_model: result.ai_model ?? (isCliProvider ? activeCliModel : model),
         ai_openai_model: result.ai_openai_model ?? model,
         ai_reasoning_effort: result.ai_reasoning_effort ?? reasoningEffort,
         ai_codex_model: result.ai_codex_model ?? codexModel,
         ai_codex_command: result.ai_codex_command ?? (isCodexProvider ? CODEX_COMMAND : codexCommand),
         ai_codex_reasoning_effort: result.ai_codex_reasoning_effort ?? (isCodexProvider ? codexReasoningEffort : ''),
-        ai_configured: result.ai_configured ?? (isCodexProvider || !!draftApiKey ? true : prev.ai_configured),
+        ai_claude_model: result.ai_claude_model ?? claudeModel,
+        ai_claude_command: result.ai_claude_command ?? CLAUDE_COMMAND,
+        ai_gemini_model: result.ai_gemini_model ?? geminiModel,
+        ai_gemini_command: result.ai_gemini_command ?? GEMINI_COMMAND,
+        ai_configured: result.ai_configured ?? (isCliProvider || !!draftApiKey ? true : prev.ai_configured),
         ai_max_output_tokens: result.ai_max_output_tokens ?? toPositiveInt(maxOutputTokens),
         ai_context_window: result.ai_context_window ?? toPositiveInt(contextWindow),
         ai_round_checkpoint: result.ai_round_checkpoint ?? toIntAllowZero(roundCheckpoint),
@@ -304,6 +337,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
       setCodexModel('')
       setCodexReasoningEffort('')
       setCodexCommand(CODEX_COMMAND)
+      setClaudeModel('')
+      setGeminiModel('')
       customDraft.current = { ...EMPTY_CUSTOM_DRAFT }
       setMaxOutputTokens('16384')
       setContextWindow('128000')
@@ -320,6 +355,10 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
         ai_codex_model: '',
         ai_codex_command: CODEX_COMMAND,
         ai_codex_reasoning_effort: '',
+        ai_claude_model: '',
+        ai_claude_command: CLAUDE_COMMAND,
+        ai_gemini_model: '',
+        ai_gemini_command: GEMINI_COMMAND,
         ai_max_output_tokens: 16384,
         ai_context_window: 128000,
         has_ai_key: false,
@@ -350,6 +389,14 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
       setCodexModel(p.model)
       setCodexReasoningEffort(DEFAULT_CODEX_REASONING_EFFORT)
       setCodexCommand(CODEX_COMMAND)
+      return
+    }
+    if (p.provider === CLAUDE_PROVIDER) {
+      setProvider(CLAUDE_PROVIDER)
+      return
+    }
+    if (p.provider === GEMINI_PROVIDER) {
+      setProvider(GEMINI_PROVIDER)
       return
     }
     const nextDraft = p.custom ? customDraft.current : {
@@ -391,12 +438,12 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
       const r = await api.testAiSettings(
         {
           provider,
-          ...(isCodexProvider ? {} : { base_url: baseUrl.trim(), protocol }),
-          model: (isCodexProvider ? codexModel : model).trim(),
+          ...(isCliProvider ? {} : { base_url: baseUrl.trim(), protocol }),
+          model: (isCliProvider ? activeCliModel : model).trim(),
           ...(draftApiKey ? { api_key: draftApiKey } : {}),
         },
-        // codex 探测是真实最小 exec (CLI 启动+一次生成), 默认 30s 会掐断
-        isCodexProvider ? { timeoutMs: 90_000 } : undefined,
+        // 本地 CLI 探测是真实最小执行 (启动+一次生成), 默认 30s 会掐断
+        isCliProvider ? { timeoutMs: 90_000 } : undefined,
       )
       setTestResult({
         ok: r.ok,
@@ -433,9 +480,13 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
               {configured ? (
                 savedCodexProvider
                   ? <><span className="font-mono">{s?.ai_codex_command ?? CODEX_COMMAND}</span> · <span className="font-mono">{codexModelLabel(s?.ai_model, s?.ai_codex_reasoning_effort)}</span></>
-                  : <><span className="font-mono">{s?.ai_model}</span><span className="text-muted"> · {s?.ai_api_key_masked}</span></>
+                  : savedClaudeProvider
+                    ? <><span className="font-mono">{s?.ai_claude_command ?? CLAUDE_COMMAND}</span> · <span className="font-mono">{s?.ai_claude_model || '默认模型'}</span></>
+                    : savedGeminiProvider
+                      ? <><span className="font-mono">{s?.ai_gemini_command ?? GEMINI_COMMAND}</span> · <span className="font-mono">{s?.ai_gemini_model || '默认模型'}</span></>
+                      : <><span className="font-mono">{s?.ai_model}</span><span className="text-muted"> · {s?.ai_api_key_masked}</span></>
               ) : (
-                <span className="text-muted">{isCodexProvider ? '使用本机 codex exec, 无需填写 Key' : '填写下方参数并保存即可启用'}</span>
+                <span className="text-muted">{isCliProvider ? `使用本机 ${activeCliCommand} CLI, 无需填写 Key` : '填写下方参数并保存即可启用'}</span>
               )}
             </span>
           </div>
@@ -512,8 +563,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
         <div className="px-5 py-4">
           {/* 标题行: 左侧区段名, 右侧请求方式 (属于本区段内可编辑项, 与下方表单同组) */}
           <div className="mb-3 flex items-center gap-3">
-            <SectionHeader label={isCodexProvider ? '本地 CLI 配置' : '接口配置'} inline />
-            {!isCodexProvider && (
+            <SectionHeader label={isCliProvider ? '本地 CLI 配置' : '接口配置'} inline />
+            {!isCliProvider && (
               <div className="ml-auto flex items-center rounded-full border border-border/40 bg-base/50 p-0.5"
                 title="Chat Completions 兼容面最广; Responses 为 OpenAI 官方新协议, 仅官方及少数网关支持。不确定就保持默认。">
                 {(['chat_completions', 'responses'] as const).map(p => (
@@ -526,9 +577,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
                 ))}
               </div>
             )}
-            {isCodexProvider && (
-              <span className="ml-auto inline-flex items-center gap-1.5 text-[10px] text-muted" title="Use local Codex CLI via codex exec">
-                <span className="rounded-full border border-border/40 bg-base/50 px-1.5 py-px font-mono">codex exec</span>
+            {isCliProvider && (
+              <span className="ml-auto inline-flex items-center gap-1.5 text-[10px] text-muted" title="Use local CLI adapter">
+                <span className="rounded-full border border-border/40 bg-base/50 px-1.5 py-px font-mono">
+                  {isCodexProvider ? 'codex exec' : `${activeCliCommand} -p`}
+                </span>
                 CLI
               </span>
             )}
@@ -560,6 +613,57 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
                   ))}
                 </select>
               </Field>
+            </div>
+          ) : (isClaudeProvider || isGeminiProvider) ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label="CLI 命令" hint={`固定使用默认 ${activeCliCommand} 命令, 由后端在隔离空目录自动解析, 不支持自定义可执行路径。`}>
+                  <div className={`${INPUT_CLS} flex items-center text-muted/80 select-none`} aria-label={`${activeCliCommand} CLI command`}>
+                    {activeCliCommand}
+                  </div>
+                </Field>
+                <Field
+                  label="模型（可选）"
+                  hint={isClaudeProvider ? '留空跟随本机 Claude Code 默认模型。' : '留空跟随本机 Gemini CLI 默认模型。'}
+                >
+                  <input
+                    type="text"
+                    value={isClaudeProvider ? claudeModel : geminiModel}
+                    onChange={e => {
+                      userEditedRef.current = true
+                      if (isClaudeProvider) setClaudeModel(e.target.value)
+                      else setGeminiModel(e.target.value)
+                    }}
+                    placeholder={isClaudeProvider ? '留空跟随默认，例如 claude-sonnet-4-6' : '留空跟随默认，例如 gemini-2.5-pro'}
+                    className={INPUT_CLS}
+                  />
+                </Field>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-muted">快捷填入：</span>
+                {(isClaudeProvider ? CLAUDE_MODEL_SUGGESTIONS : GEMINI_MODEL_SUGGESTIONS).map(m => {
+                  const current = isClaudeProvider ? claudeModel : geminiModel
+                  const active = current === m
+                  return (
+                    <button
+                      key={m || 'default'}
+                      type="button"
+                      onClick={() => {
+                        userEditedRef.current = true
+                        if (isClaudeProvider) setClaudeModel(m)
+                        else setGeminiModel(m)
+                      }}
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                        active
+                          ? 'border-accent/50 bg-accent/15 text-accent'
+                          : 'border-border/50 bg-base/40 text-secondary hover:bg-elevated hover:text-foreground'
+                      }`}
+                    >
+                      {m || '跟随本机默认'}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           ) : (
             <>
@@ -632,6 +736,8 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
         </div>
       </section>
 
+      <AiRoutingSection open={routingOpen} onToggle={() => setRoutingOpen(v => !v)} />
+
       {/* 操作卡: 安全说明 + 保存/清空 + 配置文件入口。
           独立成卡让「保存」始终在视觉收尾处, 不必滚过长表单才找到。 */}
       <section className="overflow-hidden rounded-card border border-border bg-surface">
@@ -641,7 +747,11 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
             <p className="text-[11px] leading-relaxed text-muted">
               {isCodexProvider
                 ? 'Codex CLI 会复用本机已登录账户, 分析上下文将发送给 OpenAI/Codex。'
-                : 'API Key 仅保存在本机项目文件, 不会上传到任何服务器。'}
+                : isClaudeProvider
+                  ? 'Claude Code CLI 会复用本机已登录账户并禁用宿主工具, 分析上下文将发送给 Anthropic/Claude。'
+                  : isGeminiProvider
+                    ? 'Gemini CLI 会复用本机已登录账户或 GEMINI_API_KEY, 分析上下文将发送给 Google/Gemini。'
+                    : 'API Key 仅保存在本机项目文件, 不会上传到任何服务器。'}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
@@ -768,6 +878,167 @@ function Field({ label, hint, inline, children }: {
 }
 
 // ===== 开关 =====
+
+const ROUTING_META: Array<{ key: 'fast' | 'reasoning' | 'coding_agent'; label: string; desc: string }> = [
+  { key: 'fast', label: '快速档 (fast)', desc: '摘要、追问、复盘草稿、概念轮动等低延迟任务' },
+  { key: 'reasoning', label: '强推理档 (reasoning)', desc: '交割单诊断、策略生成/修复、A/B 复核、个股深度分析、策略衰减归因' },
+  { key: 'coding_agent', label: '编码代理档 (coding_agent)', desc: '多轮策略迭代与本地 CLI Agent 协同任务' },
+]
+
+function AiRoutingSection({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const qc = useQueryClient()
+  const routingQ = useQuery({
+    queryKey: QK.aiRouting,
+    queryFn: () => api.aiRoutingGet(),
+    enabled: open,
+  })
+  const [draft, setDraft] = useState<Record<'fast' | 'reasoning' | 'coding_agent', AiRoutingProfileInput>>({
+    fast: { enabled: false, provider: OPENAI_COMPAT_PROVIDER, base_url: '', model: '', protocol: 'chat_completions' },
+    reasoning: { enabled: false, provider: OPENAI_COMPAT_PROVIDER, base_url: '', model: '', protocol: 'chat_completions' },
+    coding_agent: { enabled: false, provider: CODEX_PROVIDER, base_url: '', model: '', protocol: 'chat_completions' },
+  })
+  const [routingSaved, setRoutingSaved] = useState(false)
+
+  useEffect(() => {
+    if (!routingQ.data?.profiles) return
+    const p = routingQ.data.profiles
+    setDraft({
+      fast: { enabled: p.fast.enabled, provider: p.fast.provider, base_url: p.fast.base_url, model: p.fast.model, protocol: p.fast.protocol },
+      reasoning: { enabled: p.reasoning.enabled, provider: p.reasoning.provider, base_url: p.reasoning.base_url, model: p.reasoning.model, protocol: p.reasoning.protocol },
+      coding_agent: { enabled: p.coding_agent.enabled, provider: p.coding_agent.provider, base_url: p.coding_agent.base_url, model: p.coding_agent.model, protocol: p.coding_agent.protocol },
+    })
+  }, [routingQ.data])
+
+  const saveM = useMutation({
+    mutationFn: () => api.aiRoutingSave(draft),
+    onSuccess: (res) => {
+      qc.setQueryData(QK.aiRouting, res)
+      setRoutingSaved(true)
+      window.setTimeout(() => setRoutingSaved(false), 2000)
+    },
+  })
+
+  const usage = routingQ.data?.usage_7d
+  const isCli = (p: string) => p === CODEX_PROVIDER || p === CLAUDE_PROVIDER || p === GEMINI_PROVIDER
+
+  return (
+    <section className="overflow-hidden rounded-card border border-border bg-surface">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 px-5 py-3.5 text-left transition-colors hover:bg-elevated/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
+      >
+        <SectionHeader label="按场景路由与调用统计（可选）" inline />
+        <ChevronDown className={`ml-auto h-3.5 w-3.5 text-muted transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div className="space-y-4 border-t border-border/30 px-5 py-4">
+          {usage && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-lg border border-border/60 bg-base/40 px-3 py-2">
+                <div className="text-[10px] text-muted">近 7 天调用</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">{usage.total_calls}</div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-base/40 px-3 py-2">
+                <div className="text-[10px] text-muted">成功率</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                  {usage.success_rate_pct != null ? `${usage.success_rate_pct}%` : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-base/40 px-3 py-2">
+                <div className="text-[10px] text-muted">平均耗时</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">
+                  {usage.avg_elapsed_ms != null ? `${(usage.avg_elapsed_ms / 1000).toFixed(1)}s` : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-base/40 px-3 py-2">
+                <div className="text-[10px] text-muted">估算 Token (入/出)</div>
+                <div className="mt-0.5 font-mono text-xs font-semibold text-foreground">
+                  {usage.total_est_input_tokens} / {usage.total_est_output_tokens}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {ROUTING_META.map(meta => {
+              const item = draft[meta.key]
+              const savedMasked = routingQ.data?.profiles?.[meta.key]?.api_key_masked
+              return (
+                <div key={meta.key} className="space-y-2.5 rounded-lg border border-border/60 bg-base/30 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-foreground">{meta.label}</div>
+                      <div className="text-[10px] text-muted">{meta.desc}</div>
+                    </div>
+                    <Toggle
+                      checked={item.enabled}
+                      onChange={() => setDraft(prev => ({ ...prev, [meta.key]: { ...prev[meta.key], enabled: !prev[meta.key].enabled } }))}
+                    />
+                  </div>
+                  {item.enabled && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <select
+                        value={item.provider}
+                        onChange={e => setDraft(prev => ({ ...prev, [meta.key]: { ...prev[meta.key], provider: e.target.value } }))}
+                        className={INPUT_CLS}
+                      >
+                        <option value={OPENAI_COMPAT_PROVIDER}>OpenAI 兼容 API</option>
+                        <option value={OPENAI_PROVIDER}>OpenAI 官方</option>
+                        <option value={CODEX_PROVIDER}>Codex CLI</option>
+                        <option value={CLAUDE_PROVIDER}>Claude Code CLI</option>
+                        <option value={GEMINI_PROVIDER}>Gemini CLI</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={item.model ?? ''}
+                        onChange={e => setDraft(prev => ({ ...prev, [meta.key]: { ...prev[meta.key], model: e.target.value } }))}
+                        placeholder={isCli(item.provider) ? '留空跟随 CLI 默认' : '模型名'}
+                        className={INPUT_CLS}
+                      />
+                      {!isCli(item.provider) && (
+                        <>
+                          <input
+                            type="text"
+                            value={item.base_url ?? ''}
+                            onChange={e => setDraft(prev => ({ ...prev, [meta.key]: { ...prev[meta.key], base_url: e.target.value } }))}
+                            placeholder="https://api.example.com/v1"
+                            className={INPUT_CLS}
+                          />
+                          <input
+                            type="password"
+                            value={item.api_key ?? ''}
+                            onChange={e => setDraft(prev => ({ ...prev, [meta.key]: { ...prev[meta.key], api_key: e.target.value } }))}
+                            placeholder={savedMasked ? `${savedMasked} · 留空不修改` : 'sk-...'}
+                            className={INPUT_CLS}
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] text-muted">未启用或留空的档位将自动回退到上方全局 AI 配置。</span>
+            <button
+              type="button"
+              onClick={() => saveM.mutate()}
+              disabled={saveM.isPending}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white hover:bg-accent/90 disabled:opacity-50"
+            >
+              {saveM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : routingSaved ? <Check className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+              {saveM.isPending ? '保存中…' : routingSaved ? '已保存' : '保存路由配置'}
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: () => void }) {
   return (

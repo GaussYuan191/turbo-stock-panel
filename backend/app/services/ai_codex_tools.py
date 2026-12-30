@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
-from app.services import ai_provider
+from app.services import ai_cli_adapters, ai_provider
 
 
 async def run_message_once(
@@ -50,7 +50,7 @@ async def run_message_once(
                 "content is the user-facing answer; tool_calls lists requests for the host application "
                 "to execute, with arguments encoded as a JSON object string. "
                 "Use only tools declared in the payload. Do not use shell, files, network, or other "
-                "Codex tools. If local data is needed, request a tool and wait for its role=tool result. "
+                "host CLI tools. If local data is needed, request a tool and wait for its role=tool result. "
                 "Never invent tool results or claim an action succeeded before receiving its result. "
                 "When ready to answer, set tool_calls to an empty array."
             ),
@@ -58,11 +58,22 @@ async def run_message_once(
         # 保留完整 assistant.tool_calls / tool_call_id, 不用只读取 content 的文本序列化。
         {"role": "user", "content": json.dumps({"messages": list(messages), "tools": list(tools)}, ensure_ascii=False)},
     ]
+    active_provider = ai_provider.current_ai_provider()
     try:
-        raw = await ai_provider._run_codex_cli(
-            request, max_tokens=max_tokens,
-            timeout=max(timeout, ai_provider.CODEX_MIN_TIMEOUT_SECONDS), output_schema=output_schema,
-        )
+        if active_provider in {ai_cli_adapters.CLAUDE_CLI_PROVIDER, ai_cli_adapters.GEMINI_CLI_PROVIDER}:
+            raw = await ai_cli_adapters.run_cli_provider(
+                active_provider,
+                request,
+                max_tokens=max_tokens,
+                timeout=max(timeout, ai_cli_adapters.CLI_MIN_TIMEOUT_SECONDS),
+                output_schema=output_schema,
+            )
+            raw = ai_cli_adapters.strip_json_code_fence(raw)
+        else:
+            raw = await ai_provider._run_codex_cli(
+                request, max_tokens=max_tokens,
+                timeout=max(timeout, ai_provider.CODEX_MIN_TIMEOUT_SECONDS), output_schema=output_schema,
+            )
     except RuntimeError as exc:
         detail = str(exc)
         if "--output-schema" in detail and any(
@@ -74,6 +85,8 @@ async def run_message_once(
         raise
 
     invalid = "Codex CLI 工具响应格式无效, 请重试或检查模型是否支持结构化输出"
+    if active_provider in {ai_cli_adapters.CLAUDE_CLI_PROVIDER, ai_cli_adapters.GEMINI_CLI_PROVIDER}:
+        invalid = "CLI 工具响应格式无效, 请重试或检查模型是否支持结构化输出"
     try:
         response = json.loads(raw)
     except json.JSONDecodeError as exc:

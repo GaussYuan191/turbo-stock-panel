@@ -445,6 +445,16 @@ async def analyze_stock_stream(
             if continuity_ctx["has_previous"]
             else _SYSTEM_PROMPT
         )
+        try:
+            from app.services import trader_profile
+
+            profile_block = trader_profile.format_profile_prompt_block(
+                trader_profile.load_global_profile(repo.store.data_dir)
+            )
+            if profile_block:
+                system_prompt = f"{system_prompt}\n{profile_block}"
+        except Exception:  # noqa: BLE001
+            pass
         user_prompt = _build_user_prompt(
             kline_tail,
             fins,
@@ -470,6 +480,7 @@ async def analyze_stock_stream(
             # 预算, 固定上限会把正文挤光(实测 4500 全被推理吃掉 → 正文 0 字)。
             max_tokens=None,
             prefer_final_answer=True,
+            task="stock.analyze",
         ):
             got_content = True
             yield json.dumps({"type": "delta", "content": delta}, ensure_ascii=False)

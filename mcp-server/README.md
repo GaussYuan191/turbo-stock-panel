@@ -58,6 +58,13 @@ uv --directory mcp-server run --frozen python smoke_test.py
 | `read:analysis` | `get_regime_state` | 最新市场环境阶段 |
 | | `list_strategies` / `get_strategy_detail` | 策略清单与定义 |
 | | `get_recent_alerts` | 最近告警 |
+| `read:trading` | `get_watchlist` / `get_lots` | 自选与持仓批次台账 (只读) |
+| | `get_journal_entries` | 最近复盘日志与明日预案 (只读) |
+| | `get_cockpit_snapshot` | 今日作战室快照与纪律评分卡 |
+| | `get_guardian_overview` | 策略守护健康度总览 |
+| | `list_trade_ai_sessions` | AI 交割单诊断历史会话 (只读) |
+| | `search_trading_memory` | 跨模块 SQLite 交易记忆检索 (只读) |
+| | `get_portfolio_risk` | 组合级风险诊断 (板块集中度 / 回撤熔断) |
 | `read:ext` | `list_ext_tables` / `query_ext_table` | 自有数据表查询 |
 | `write:ext` | `write_ext_rows` | 写入扩展表 (进入策略数据面, 慎授) |
 | `run:backtest` | `run_backtest` | 通过 Tivelo 运行普通策略回测，沿用默认前复权 |

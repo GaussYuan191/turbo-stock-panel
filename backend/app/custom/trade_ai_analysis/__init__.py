@@ -15,9 +15,11 @@ from app.services import ai_provider
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.strategy import lots as lots_domain
 
-from . import analyzer, parser, service, store
+from . import ab_backtest, analyzer, parser, service, store
 from .schemas import (
+    ABBacktestRequest,
     AIAnalyzeRequest,
+    AICritiqueABRequest,
     DiagnoseRequest,
     GenerateStrategyRequest,
     ParseTradesRequest,
@@ -207,3 +209,45 @@ def delete_session(session_id: str, request: Request):
     if not deleted:
         raise HTTPException(status_code=404, detail="未找到该分析会话")
     return {"ok": True}
+
+
+@router.post("/ab-backtest")
+def run_ab_backtest(req: ABBacktestRequest, request: Request):
+    try:
+        return ab_backtest.run_ab_regime_backtest(
+            _data_dir(request),
+            faithful_strategy_id=req.faithful_strategy_id,
+            optimized_strategy_id=req.optimized_strategy_id,
+            start=req.start,
+            end=req.end,
+            entry_fill=req.entry_fill,
+            exit_fill=req.exit_fill,
+            max_positions=req.max_positions,
+            initial_capital=req.initial_capital,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=500, detail=f"A/B 回测失败: {err}") from err
+
+
+@router.post("/ai/critique-ab/stream")
+async def stream_critique_ab(req: AICritiqueABRequest):
+    if not ai_provider.ai_configured():
+        raise HTTPException(status_code=503, detail="尚未配置 AI 服务，请前往「设置 → AI 配置」完成配置")
+    return _ndjson_response(service.critique_ab_stream(req))
+
+
+@router.get("/global-profile")
+def get_global_trader_profile(request: Request):
+    from app.services import trader_profile
+
+    return {"profile": trader_profile.load_global_profile(_data_dir(request))}
+
+
+@router.put("/global-profile")
+def set_global_trader_profile(body: TradingProfile, request: Request):
+    from app.services import trader_profile
+
+    saved = trader_profile.save_global_profile(_data_dir(request), body.model_dump())
+    return {"ok": True, "profile": saved}

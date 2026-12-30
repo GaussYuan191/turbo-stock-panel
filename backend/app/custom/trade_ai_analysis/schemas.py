@@ -92,6 +92,19 @@ class UnmatchedSell(BaseModel):
     reason: str = "未匹配到历史买入批次"
 
 
+class IntradayT0Trade(BaseModel):
+    symbol: str
+    name: str = ""
+    date: str
+    t0_type: Literal["forward_t", "reverse_t"]
+    qty: float
+    buy_price: float
+    sell_price: float
+    t0_pnl: float
+    t0_pnl_pct: float | None = None
+    cost_reduction_per_share: float | None = None
+
+
 class ParseTradesResponse(BaseModel):
     ok: bool = True
     source: str
@@ -101,6 +114,8 @@ class ParseTradesResponse(BaseModel):
     paired_trades: list[PairedTrade] = Field(default_factory=list)
     open_lots: list[OpenPositionLot] = Field(default_factory=list)
     unmatched_sells: list[UnmatchedSell] = Field(default_factory=list)
+    t0_trades: list[IntradayT0Trade] = Field(default_factory=list)
+    corporate_action_warnings: list[str] = Field(default_factory=list)
     duplicate_count: int = 0
     skipped_count: int = 0
     skipped: list[dict[str, Any]] = Field(default_factory=list)
@@ -228,3 +243,19 @@ class SaveSessionRequest(BaseModel):
     accepted_suggestion_ids: list[str] = Field(default_factory=list)
     generated_strategies: dict[str, Any] = Field(default_factory=dict)
     saved_strategies: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ABBacktestRequest(BaseModel):
+    faithful_strategy_id: str = Field(..., min_length=1)
+    optimized_strategy_id: str = Field(..., min_length=1)
+    start: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    entry_fill: Literal["close_t", "open_t+1"] = "close_t"
+    exit_fill: Literal["close_t", "open_t+1"] = "close_t"
+    max_positions: int = Field(default=5, ge=1, le=50)
+    initial_capital: float = Field(default=100_000.0, gt=0)
+
+
+class AICritiqueABRequest(BaseModel):
+    ab_result: dict[str, Any]
+    profile: TradingProfile | None = None

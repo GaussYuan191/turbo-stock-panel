@@ -21,10 +21,21 @@ from urllib.parse import urlsplit, urlunsplit
 
 from app import secrets_store
 from app.config import settings
+from app.services import ai_cli_adapters, ai_router
+from app.services.ai_cli_adapters import (
+    CLAUDE_CLI_PROVIDER,
+    CLI_MIN_TIMEOUT_SECONDS,
+    GEMINI_CLI_PROVIDER,
+    normalize_claude_command,
+    normalize_gemini_command,
+    probe_cli_provider,
+    run_cli_provider,
+)
 
 OPENAI_COMPAT_PROVIDER = "openai_compat"
 OPENAI_PROVIDER = "openai"
 CODEX_CLI_PROVIDER = "codex_cli"
+CLI_PROVIDERS = frozenset({CODEX_CLI_PROVIDER, CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER})
 CODEX_DEFAULT_COMMAND = "codex"
 CODEX_MIN_TIMEOUT_SECONDS = 600.0
 CODEX_SUPPORTED_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
@@ -144,7 +155,7 @@ def current_ai_protocol() -> str:
     仅对 openai/openai_compat 两种 provider 有意义; Codex CLI 走本地子进程,
     恒为 chat_completions。非法存储值一律回退默认, 不抛错。
     """
-    if is_codex_cli_provider():
+    if is_cli_provider():
         return CHAT_COMPLETIONS_PROTOCOL
     value = str(
         secrets_store.get_ai_config("ai_protocol", settings.ai_protocol) or ""
@@ -170,9 +181,36 @@ def current_codex_model() -> str:
     return normalize_codex_model(str(model or ""))
 
 
+def current_claude_model() -> str:
+    return str(secrets_store.load().get("ai_claude_model") or "").strip()
+
+
+def current_gemini_model() -> str:
+    return str(secrets_store.load().get("ai_gemini_model") or "").strip()
+
+
+def current_claude_command() -> str:
+    return normalize_claude_command(
+        secrets_store.get_ai_config("ai_claude_command", settings.ai_claude_command),
+        strict=False,
+    )
+
+
+def current_gemini_command() -> str:
+    return normalize_gemini_command(
+        secrets_store.get_ai_config("ai_gemini_command", settings.ai_gemini_command),
+        strict=False,
+    )
+
+
 def current_ai_model() -> str:
-    if current_ai_provider() == CODEX_CLI_PROVIDER:
+    provider = current_ai_provider()
+    if provider == CODEX_CLI_PROVIDER:
         return current_codex_model()
+    if provider == CLAUDE_CLI_PROVIDER:
+        return current_claude_model()
+    if provider == GEMINI_CLI_PROVIDER:
+        return current_gemini_model()
     return current_openai_model()
 
 
@@ -286,10 +324,14 @@ def is_codex_cli_provider(provider: str | None = None) -> bool:
     return (provider or current_ai_provider()) == CODEX_CLI_PROVIDER
 
 
+def is_cli_provider(provider: str | None = None) -> bool:
+    return (provider or current_ai_provider()) in CLI_PROVIDERS
+
+
 def supports_ai_tools(provider: str | None = None) -> bool:
     """接入适配器是否支持工具协议；具体模型/CLI 的响应仍须运行期校验。"""
     return (provider or current_ai_provider()) in {
-        OPENAI_PROVIDER, OPENAI_COMPAT_PROVIDER, CODEX_CLI_PROVIDER,
+        OPENAI_PROVIDER, OPENAI_COMPAT_PROVIDER, *CLI_PROVIDERS,
     }
 
 
@@ -365,7 +407,164 @@ def ai_configured(provider: str | None = None) -> bool:
     provider = provider or current_ai_provider()
     if is_codex_cli_provider(provider):
         return codex_cli_available()
+    if provider in {CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER}:
+        return ai_cli_adapters.cli_available(provider)
     return bool(secrets_store.get_ai_key())
+
+
+def _messages_text_chars(messages: Sequence[dict]) -> int:
+    total = 0
+    for m in messages:
+        total += len(str(m.get("content") or ""))
+    return total
+
+
+def _resolve_task(task: str | None) -> str | None:
+    return task if task is not None else ai_router.current_ai_task()
+
+
+def _profile_openai_client(override: dict, timeout: float):
+    from openai import AsyncOpenAI
+
+    user_agent = secrets_store.get_ai_config("ai_user_agent", "") or settings.ai_user_agent
+    return AsyncOpenAI(
+        api_key=override["api_key"],
+        base_url=normalize_openai_base_url(override["base_url"]),
+        timeout=timeout,
+        max_retries=2,
+        default_headers={"User-Agent": user_agent},
+    )
+
+
+async def _run_profile_override_once(
+    override: dict,
+    messages: Sequence[Message],
+    *,
+    temperature: float | None,
+    max_tokens: int | None,
+    timeout: float,
+) -> str:
+    provider = override["provider"]
+    if provider == CODEX_CLI_PROVIDER:
+        return await _run_codex_cli(
+            messages,
+            max_tokens=max_tokens,
+            timeout=max(timeout, CODEX_MIN_TIMEOUT_SECONDS),
+            model_override=override.get("model") or None,
+        )
+    if provider in {CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER}:
+        return await run_cli_provider(
+            provider,
+            messages,
+            max_tokens=max_tokens,
+            timeout=max(timeout, CLI_MIN_TIMEOUT_SECONDS),
+            model_override=override.get("model") or None,
+        )
+    client = _profile_openai_client(override, timeout)
+    model = override["model"]
+    if override.get("protocol") == RESPONSES_PROTOCOL:
+        kwargs: dict = {}
+        if max_tokens is not None:
+            kwargs["max_output_tokens"] = max_tokens
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        resp = await client.responses.create(model=model, input=list(messages), **kwargs)
+        return str(getattr(resp, "output_text", "") or "").strip()
+    kwargs = {}
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    if override.get("reasoning_effort") and provider == OPENAI_PROVIDER:
+        kwargs["reasoning_effort"] = override["reasoning_effort"]
+    while True:
+        try:
+            resp = await client.chat.completions.create(model=model, messages=list(messages), **kwargs)
+            break
+        except Exception as exc:
+            retry_kwargs = _openai_retry_kwargs(exc, kwargs)
+            if retry_kwargs is not None:
+                kwargs = retry_kwargs
+                continue
+            if _is_openai_transport_error(exc):
+                raise RuntimeError(_format_openai_error(exc)) from exc
+            raise
+    if not resp.choices:
+        return ""
+    return (resp.choices[0].message.content or "").strip()
+
+
+async def _stream_profile_override(
+    override: dict,
+    messages: Sequence[Message],
+    *,
+    temperature: float | None,
+    max_tokens: int | None,
+    timeout: float,
+    prefer_final_answer: bool,
+) -> AsyncIterator[str]:
+    provider = override["provider"]
+    if provider == CODEX_CLI_PROVIDER:
+        yield await _run_codex_cli(
+            messages,
+            max_tokens=max_tokens,
+            timeout=max(timeout, CODEX_MIN_TIMEOUT_SECONDS),
+            model_override=override.get("model") or None,
+        )
+        return
+    if provider in {CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER}:
+        yield await run_cli_provider(
+            provider,
+            messages,
+            max_tokens=max_tokens,
+            timeout=max(timeout, CLI_MIN_TIMEOUT_SECONDS),
+            model_override=override.get("model") or None,
+        )
+        return
+    client = _profile_openai_client(override, timeout)
+    model = override["model"]
+    if override.get("protocol") == RESPONSES_PROTOCOL:
+        kwargs: dict = {"stream": True}
+        if max_tokens is not None:
+            kwargs["max_output_tokens"] = max_tokens
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        stream = await client.responses.create(model=model, input=list(messages), **kwargs)
+        async for event in stream:
+            delta = getattr(event, "delta", None)
+            if isinstance(delta, str) and delta:
+                yield delta
+        return
+    kwargs = _openai_kwargs(
+        temperature=temperature,
+        max_tokens=max_tokens,
+        model=model,
+        base_url=override["base_url"],
+        prefer_final_answer=prefer_final_answer,
+    )
+    if override.get("reasoning_effort") and provider == OPENAI_PROVIDER:
+        kwargs["reasoning_effort"] = override["reasoning_effort"]
+    while True:
+        try:
+            stream = await client.chat.completions.create(
+                model=model, messages=list(messages), **kwargs, stream=True,
+            )
+            break
+        except Exception as exc:
+            retry_kwargs = _openai_retry_kwargs(exc, kwargs)
+            if retry_kwargs is not None:
+                kwargs = retry_kwargs
+                continue
+            if _is_openai_transport_error(exc):
+                raise RuntimeError(_format_openai_error(exc)) from exc
+            raise
+    try:
+        async for piece in _iter_openai_text(stream):
+            yield piece
+    except Exception as exc:
+        if _is_openai_transport_error(exc):
+            raise RuntimeError(_format_openai_error(exc)) from exc
+        raise
 
 
 async def generate_ai_text(
@@ -374,6 +573,7 @@ async def generate_ai_text(
     temperature: float | None = 0.3,
     max_tokens: int | None = 3000,
     timeout: float = 180.0,
+    task: str | None = None,
 ) -> str:
     """Return a complete AI response from the currently configured provider.
 
@@ -384,23 +584,67 @@ async def generate_ai_text(
     """
     max_tokens = _resolve_max_tokens(max_tokens)
     _check_input_budget(messages, max_tokens=max_tokens)
-    if is_codex_cli_provider():
-        return await _run_codex_cli(messages, max_tokens=max_tokens, timeout=max(timeout, CODEX_MIN_TIMEOUT_SECONDS))
-    if is_responses_protocol():
-        from app.services import ai_responses
+    resolved_task = _resolve_task(task)
+    override = ai_router.resolve_profile_override(resolved_task)
+    active_provider = override["provider"] if override else current_ai_provider()
+    active_model = override["model"] if override else current_ai_model()
+    active_profile = override["profile"] if override else "default"
+    est_in = _estimate_input_tokens(messages)
+    started = time.monotonic()
+    try:
+        if override is not None:
+            result = await _run_profile_override_once(
+                override, messages, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+            )
+        elif is_codex_cli_provider():
+            result = await _run_codex_cli(messages, max_tokens=max_tokens, timeout=max(timeout, CODEX_MIN_TIMEOUT_SECONDS))
+        elif current_ai_provider() in {CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER}:
+            result = await run_cli_provider(
+                current_ai_provider(),
+                messages,
+                max_tokens=max_tokens,
+                timeout=max(timeout, CLI_MIN_TIMEOUT_SECONDS),
+            )
+        elif is_responses_protocol():
+            from app.services import ai_responses
 
-        return await ai_responses.run_text(
-            messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=timeout,
+            result = await ai_responses.run_text(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=timeout,
+            )
+        else:
+            result = await _run_openai_once(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=timeout,
+            )
+    except Exception as exc:
+        ai_router.record_ai_usage(
+            task=resolved_task,
+            profile=active_profile,
+            provider=active_provider,
+            model=active_model,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            est_input_tokens=est_in,
+            est_output_tokens=0,
+            ok=False,
+            error_kind=type(exc).__name__,
         )
-    return await _run_openai_once(
-        messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        timeout=timeout,
+        raise
+    ai_router.record_ai_usage(
+        task=resolved_task,
+        profile=active_profile,
+        provider=active_provider,
+        model=active_model,
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+        est_input_tokens=est_in,
+        est_output_tokens=ai_router._estimate_text_tokens(result),
+        ok=True,
     )
+    return result
 
 
 async def generate_ai_text_with_tools(
@@ -412,6 +656,7 @@ async def generate_ai_text_with_tools(
     max_tokens: int | None = 3000,
     timeout: float = 180.0,
     max_rounds: int = 4,
+    task: str | None = None,
 ) -> list[dict]:
     """通用有界工具循环: 调用 → 执行调用方工具 → role:tool 回填 → 循环。
 
@@ -434,7 +679,7 @@ async def generate_ai_text_with_tools(
 
     for _ in range(max_rounds):
         _check_input_budget(req_messages, max_tokens=max_tokens)
-        if is_codex_cli_provider():
+        if is_cli_provider():
             from app.services import ai_codex_tools
 
             message = await ai_codex_tools.run_message_once(
@@ -534,6 +779,7 @@ async def stream_ai_text(
     max_tokens: int | None = 4000,
     timeout: float = 180.0,
     prefer_final_answer: bool = False,
+    task: str | None = None,
 ) -> AsyncIterator[str]:
     """Yield text deltas from the configured provider.
 
@@ -545,30 +791,90 @@ async def stream_ai_text(
     """
     max_tokens = _resolve_max_tokens(max_tokens)
     _check_input_budget(messages, max_tokens=max_tokens)
-    if is_codex_cli_provider():
-        yield await _run_codex_cli(messages, max_tokens=max_tokens, timeout=max(timeout, CODEX_MIN_TIMEOUT_SECONDS))
-        return
+    resolved_task = _resolve_task(task)
+    override = ai_router.resolve_profile_override(resolved_task)
+    active_provider = override["provider"] if override else current_ai_provider()
+    active_model = override["model"] if override else current_ai_model()
+    active_profile = override["profile"] if override else "default"
+    est_in = _estimate_input_tokens(messages)
+    out_chars = 0
+    started = time.monotonic()
+    try:
+        if override is not None:
+            async for chunk in _stream_profile_override(
+                override,
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                prefer_final_answer=prefer_final_answer,
+            ):
+                out_chars += len(chunk)
+                yield chunk
+            return
 
-    if is_responses_protocol():
-        from app.services import ai_responses
+        if is_codex_cli_provider():
+            chunk = await _run_codex_cli(messages, max_tokens=max_tokens, timeout=max(timeout, CODEX_MIN_TIMEOUT_SECONDS))
+            out_chars += len(chunk)
+            yield chunk
+            return
+        if current_ai_provider() in {CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER}:
+            chunk = await run_cli_provider(
+                current_ai_provider(),
+                messages,
+                max_tokens=max_tokens,
+                timeout=max(timeout, CLI_MIN_TIMEOUT_SECONDS),
+            )
+            out_chars += len(chunk)
+            yield chunk
+            return
 
-        async for chunk in ai_responses.stream_text(
+        if is_responses_protocol():
+            from app.services import ai_responses
+
+            async for chunk in ai_responses.stream_text(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=timeout,
+            ):
+                out_chars += len(chunk)
+                yield chunk
+            return
+
+        async for chunk in _stream_openai(
             messages,
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout,
+            prefer_final_answer=prefer_final_answer,
         ):
+            out_chars += len(chunk)
             yield chunk
-        return
-
-    async for chunk in _stream_openai(
-        messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        timeout=timeout,
-        prefer_final_answer=prefer_final_answer,
-    ):
-        yield chunk
+    except Exception as exc:
+        ai_router.record_ai_usage(
+            task=resolved_task,
+            profile=active_profile,
+            provider=active_provider,
+            model=active_model,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            est_input_tokens=est_in,
+            est_output_tokens=max(0, out_chars // 2),
+            ok=False,
+            error_kind=type(exc).__name__,
+        )
+        raise
+    else:
+        ai_router.record_ai_usage(
+            task=resolved_task,
+            profile=active_profile,
+            provider=active_provider,
+            model=active_model,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+            est_input_tokens=est_in,
+            est_output_tokens=max(0, out_chars // 2),
+            ok=True,
+        )
 
 
 async def _run_openai_once(
@@ -790,6 +1096,8 @@ async def probe_ai_config(
     """
     if provider == CODEX_CLI_PROVIDER:
         return await _probe_codex_cli(model=model)
+    if provider in {CLAUDE_CLI_PROVIDER, GEMINI_CLI_PROVIDER}:
+        return await probe_cli_provider(provider, model=model)
     if not api_key:
         raise RuntimeError("未配置 API Key")
     if not base_url:

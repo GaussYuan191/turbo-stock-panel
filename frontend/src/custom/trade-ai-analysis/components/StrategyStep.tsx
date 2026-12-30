@@ -15,7 +15,14 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react'
-import type { TradeAISavedStrategyRef, TradeAIStrategyDraft, TradingProfile } from '@/lib/api'
+import {
+  api,
+  type TradeAIABBacktestResult,
+  type TradeAISavedStrategyRef,
+  type TradeAIStrategyDraft,
+  type TradingProfile,
+} from '@/lib/api'
+import { MarkdownRenderer } from '@/components/financials/MarkdownRenderer'
 import { cn } from '@/lib/cn'
 import { AIProgressBanner, type AIProgressStatus } from './AIProgressBanner'
 
@@ -393,7 +400,251 @@ export function StrategyStep({
               </div>
             )}
           </div>
+
+          {savedOpt && savedBase && (
+            <ABRegimeBacktestCard
+              faithfulId={savedBase.strategy_id}
+              optimizedId={savedOpt.strategy_id}
+              profile={profile}
+              onApplyRefine={(instruction) => {
+                onModeChange('optimized')
+                onRefine('optimized', instruction)
+              }}
+            />
+          )}
         </>
+      )}
+    </div>
+  )
+}
+
+function fmtMetric(v: number | null | undefined, pct = false) {
+  if (v == null || !Number.isFinite(v)) return '—'
+  if (pct) return `${(Math.abs(v) <= 3 ? v * 100 : v).toFixed(2)}%`
+  return Number(v).toFixed(2)
+}
+
+function ABRegimeBacktestCard({
+  faithfulId,
+  optimizedId,
+  profile,
+  onApplyRefine,
+}: {
+  faithfulId: string
+  optimizedId: string
+  profile: TradingProfile
+  onApplyRefine: (instruction: string) => void
+}) {
+  const today = new Date()
+  const yearAgo = new Date(today.getTime() - 365 * 86400_000)
+  const [start, setStart] = useState(yearAgo.toISOString().slice(0, 10))
+  const [end, setEnd] = useState(today.toISOString().slice(0, 10))
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<TradeAIABBacktestResult | null>(null)
+  const [critiquing, setCritiquing] = useState(false)
+  const [critiqueMd, setCritiqueMd] = useState('')
+  const [critiqueRec, setCritiqueRec] = useState('')
+  const [critiqueRefine, setCritiqueRefine] = useState('')
+  const [critiqueErr, setCritiqueErr] = useState<string | null>(null)
+
+  const runAB = async () => {
+    setRunning(true)
+    setError(null)
+    setCritiqueMd('')
+    setCritiqueRec('')
+    setCritiqueRefine('')
+    try {
+      const data = await api.tradeAiRunABBacktest({
+        faithful_strategy_id: faithfulId,
+        optimized_strategy_id: optimizedId,
+        start,
+        end,
+        entry_fill: profile.entry_fill,
+        exit_fill: profile.exit_fill,
+        max_positions: profile.max_positions,
+        initial_capital: profile.initial_capital,
+      })
+      setResult(data)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  const runCritique = async () => {
+    if (!result) return
+    setCritiquing(true)
+    setCritiqueErr(null)
+    setCritiqueMd('')
+    try {
+      const resp = await api.tradeAiStreamCritiqueAB({ ab_result: result, profile })
+      if (!resp.ok || !resp.body) {
+        throw new Error(`HTTP ${resp.status}`)
+      }
+      const reader = resp.body.getReader()
+      const decoder = new TextDecoder()
+      let buf = ''
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+        const lines = buf.split('\n')
+        buf = lines.pop() ?? ''
+        for (const line of lines) {
+          if (!line.trim()) continue
+          const evt = JSON.parse(line)
+          if (evt.type === 'delta') setCritiqueMd(prev => prev + String(evt.content || ''))
+          else if (evt.type === 'parsed') {
+            if (evt.markdown) setCritiqueMd(evt.markdown)
+            if (evt.adopt_recommendation) setCritiqueRec(evt.adopt_recommendation)
+            if (evt.refine_instruction) setCritiqueRefine(evt.refine_instruction)
+          } else if (evt.type === 'error') {
+            setCritiqueErr(String(evt.message || 'AI 复核失败'))
+          }
+        }
+      }
+    } catch (e) {
+      setCritiqueErr((e as Error).message)
+    } finally {
+      setCritiquing(false)
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-card border border-border bg-surface p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="text-sm font-semibold text-foreground">A/B 分环境对比回测与过拟合复核</h4>
+          <p className="text-[11px] text-muted">
+            对比 <code className="font-mono">{faithfulId}</code>（还原版）与 <code className="font-mono">{optimizedId}</code>（优化版）在强势 / 震荡 / 弱势环境与样本外表现
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={start}
+            onChange={e => setStart(e.target.value)}
+            className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground"
+          />
+          <input
+            type="date"
+            value={end}
+            onChange={e => setEnd(e.target.value)}
+            className="h-8 rounded-btn border border-border bg-base px-2 text-xs text-foreground"
+          />
+          <button
+            type="button"
+            disabled={running}
+            onClick={runAB}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-btn bg-accent px-3 text-xs font-medium text-white hover:bg-accent/90 disabled:opacity-50"
+          >
+            {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
+            {running ? '回测中…' : '一键运行 A/B 回测'}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{error}</div>
+      )}
+
+      {result && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+            {([
+              ['总收益', 'total_return', true],
+              ['夏普', 'sharpe', false],
+              ['最大回撤', 'max_drawdown', true],
+              ['胜率', 'win_rate', true],
+              ['交易笔数', 'n_trades', false],
+            ] as const).map(([label, key, pct]) => (
+              <div key={key} className="rounded-lg border border-border/60 bg-base/40 px-3 py-2 text-xs">
+                <div className="text-[10px] text-muted">{label}</div>
+                <div className="mt-0.5 font-mono text-foreground">
+                  {fmtMetric(result.faithful.stats[key], pct)} → <span className="font-semibold text-accent">{fmtMetric(result.optimized.stats[key], pct)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-border/50 text-[11px] text-muted">
+                  <th className="py-1.5 pr-3">市场环境</th>
+                  <th className="py-1.5 pr-3">还原版笔数/胜率/均盈</th>
+                  <th className="py-1.5 pr-3">优化版笔数/胜率/均盈</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/30">
+                {(['strong', 'neutral', 'weak'] as const).map(reg => {
+                  const f = result.faithful.by_regime[reg]
+                  const o = result.optimized.by_regime[reg]
+                  const regLabel = reg === 'strong' ? '强势' : reg === 'weak' ? '弱势' : '震荡'
+                  return (
+                    <tr key={reg}>
+                      <td className="py-1.5 pr-3 font-medium text-foreground">{regLabel}</td>
+                      <td className="py-1.5 pr-3 font-mono text-secondary">
+                        {f.n_trades} / {f.win_rate_pct != null ? `${f.win_rate_pct}%` : '—'} / {f.avg_pnl_pct != null ? `${f.avg_pnl_pct}%` : '—'}
+                      </td>
+                      <td className="py-1.5 pr-3 font-mono text-foreground">
+                        {o.n_trades} / {o.win_rate_pct != null ? `${o.win_rate_pct}%` : '—'} / {o.avg_pnl_pct != null ? `${o.avg_pnl_pct}%` : '—'}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {(result.optimized.overfit_warnings.length > 0 || result.faithful.overfit_warnings.length > 0) && (
+            <div className="space-y-1 rounded-btn border border-warning/35 bg-warning/5 px-3 py-2 text-[11px] text-warning">
+              {result.optimized.overfit_warnings.map((w, i) => (
+                <div key={`o-${i}`}>• 优化版风险：{w}</div>
+              ))}
+              {result.faithful.overfit_warnings.map((w, i) => (
+                <div key={`f-${i}`}>• 还原版风险：{w}</div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={critiquing}
+              onClick={runCritique}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-btn border border-accent/40 bg-accent/10 px-3 text-xs font-medium text-accent hover:bg-accent/20 disabled:opacity-50"
+            >
+              {critiquing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              {critiquing ? 'AI 复核中…' : 'AI 复核 A/B 结论'}
+            </button>
+            {critiqueRefine && (
+              <button
+                type="button"
+                onClick={() => onApplyRefine(critiqueRefine)}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-btn bg-accent px-3 text-xs font-medium text-white hover:bg-accent/90"
+              >
+                按 AI 建议迭代优化策略
+              </button>
+            )}
+          </div>
+
+          {critiqueErr && (
+            <div className="rounded-btn border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">{critiqueErr}</div>
+          )}
+          {critiqueRec && (
+            <div className="rounded-btn border border-accent/30 bg-accent/5 px-3 py-2 text-xs text-foreground">
+              <span className="font-semibold text-accent">评审结论：</span>{critiqueRec}
+            </div>
+          )}
+          {critiqueMd && (
+            <div className="rounded-lg border border-border/60 bg-base/40 p-3 text-[13px] text-foreground">
+              <MarkdownRenderer content={critiqueMd} />
+            </div>
+          )}
+        </div>
       )}
     </div>
   )

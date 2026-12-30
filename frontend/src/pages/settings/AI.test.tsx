@@ -148,3 +148,50 @@ it('excludes Modelflare and RunningHub sponsor presets and tests DeepSeek preset
   })
   expect(host.querySelector('[role=status]')?.textContent).toContain('连通成功')
 })
+
+it('selects, tests, and saves Claude Code CLI and Gemini CLI presets', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, model: 'claude-sonnet-4-6', response: 'OK' })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, ai_provider: 'claude_cli', ai_claude_model: 'claude-sonnet-4-6', ai_claude_command: 'claude', ai_configured: true })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, model: 'gemini-2.5-pro', response: 'OK' })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, ai_provider: 'gemini_cli', ai_gemini_model: 'gemini-2.5-pro', ai_gemini_command: 'gemini', ai_configured: true })))
+  vi.stubGlobal('fetch', fetcher)
+  await setup()
+
+  const cards = [...host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
+  const claudeCard = cards.find(c => c.textContent?.includes('Claude Code CLI'))!
+  const geminiCard = cards.find(c => c.textContent?.includes('Gemini CLI'))!
+  expect(claudeCard).toBeTruthy()
+  expect(geminiCard).toBeTruthy()
+
+  await act(async () => claudeCard.click())
+  const claudeChip = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'claude-sonnet-4-6')!
+  await act(async () => claudeChip.click())
+  await click('测试连接')
+  await click('保存配置')
+
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({
+    provider: 'claude_cli', model: 'claude-sonnet-4-6',
+  })
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toMatchObject({
+    provider: 'claude_cli', model: 'claude-sonnet-4-6', claude_command: 'claude',
+  })
+
+  await act(async () => geminiCard.click())
+  const geminiChip = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'gemini-2.5-pro')!
+  await act(async () => geminiChip.click())
+  await click('测试连接')
+  const saveBtn = [...host.querySelectorAll('button')].find(el => {
+    const t = el.textContent?.trim()
+    return t === '保存配置' || t === '已保存'
+  })
+  expect(saveBtn).toBeTruthy()
+  await act(async () => saveBtn!.click())
+
+  expect(JSON.parse(fetcher.mock.calls[2][1].body)).toEqual({
+    provider: 'gemini_cli', model: 'gemini-2.5-pro',
+  })
+  expect(JSON.parse(fetcher.mock.calls[3][1].body)).toMatchObject({
+    provider: 'gemini_cli', model: 'gemini-2.5-pro', gemini_command: 'gemini',
+  })
+})
