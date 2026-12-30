@@ -411,3 +411,139 @@ def test_bearer_session_listing_is_aggregate_only_without_changing_local_ui(tmp_
     assert set(result) == {"created_at", "updated_at", "paired_count", "win_rate_pct", "payoff_ratio"}
     assert result["paired_count"] == 1 and result["win_rate_pct"] == 0
     assert list_sessions(SimpleNamespace(app=app, headers={}), limit=5)["sessions"] == [data]
+
+
+def test_strategy_guide_context_uses_resolved_compiled_signal_columns(tmp_path: Path):
+    from app.strategy import custom_signals
+
+    custom_signals.save_one(tmp_path, {
+        "id": "ma5_breakdown",
+        "name": "跌破MA5",
+        "kind": "both",
+        "enabled": True,
+        "column": "signal_ma5_breakdown",
+        "conditions": [
+            {"left": "close", "op": "<", "right": "field:ma5", "leftDays": 0, "rightDays": 0},
+        ],
+    })
+    custom_signals.save_one(tmp_path, {
+        "id": "my_custom_sig",
+        "name": "我的自定义信号",
+        "kind": "entry",
+        "enabled": True,
+        "conditions": [
+            {"left": "close", "op": ">", "right": "10", "leftDays": 0, "rightDays": 0},
+        ],
+    })
+    custom_signals.save_one(tmp_path, {
+        "id": "disabled_sig",
+        "name": "已禁用信号",
+        "kind": "entry",
+        "enabled": False,
+        "conditions": [
+            {"left": "close", "op": ">", "right": "10", "leftDays": 0, "rightDays": 0},
+        ],
+    })
+
+    guide = service._build_strategy_guide_context(tmp_path)
+    assert "`signal_ma5_breakdown`" in guide
+    assert "`csg_my_custom_sig`" in guide
+    assert "`csg_ma5_breakdown`" not in guide
+    assert "`csg_disabled_sig`" not in guide
+
+
+def test_generate_strategy_rejects_wrong_signal_prefix_and_repairs(tmp_path: Path):
+    from app.strategy import custom_signals
+
+    custom_signals.save_one(tmp_path, {
+        "id": "ma5_breakdown",
+        "name": "跌破MA5",
+        "kind": "both",
+        "enabled": True,
+        "column": "signal_ma5_breakdown",
+        "conditions": [
+            {"left": "close", "op": "<", "right": "field:ma5", "leftDays": 0, "rightDays": 0},
+        ],
+    })
+
+    def _strategy_code(exit_signal: str, extra: str = "") -> str:
+        return f'''import polars as pl
+
+META = {{
+    "id": "ai_ta_sigfix",
+    "name": "测试信号修复策略",
+    "description": "测试",
+    "tags": ["测试"],
+    "asset_types": ["stock"],
+    "timeframes": ["1d"],
+    "basic_filter": {{"price_min": 5, "exclude_st": True}},
+    "params": [],
+    "scoring": {{}},
+    "order_by": "score",
+    "descending": True,
+    "limit": 50,
+}}
+EXECUTION_BACKEND = "polars_expr"
+ENTRY_SIGNALS = []
+EXIT_SIGNALS = ["{exit_signal}"]
+{extra}
+STOP_LOSS = -0.06
+MAX_HOLD_DAYS = 10
+
+RULES = """
+1. 测试规则
+"""
+
+def filter(df: pl.DataFrame, params: dict) -> pl.Expr:
+    return pl.col("close") > pl.col("ma5")
+'''
+
+    valid, err, _norm, _meta = service._validate_generated_code(
+        _strategy_code("csg_ma5_breakdown"), "ai_ta_sigfix", tmp_path
+    )
+    assert valid is False
+    assert err is not None and "csg_ma5_breakdown" in err
+
+    valid_req, err_req, _norm_req, _meta_req = service._validate_generated_code(
+        _strategy_code("signal_ma5_breakdown", 'REQUIRED_FEATURES = {"csg_ma5_breakdown"}\n'),
+        "ai_ta_sigfix",
+        tmp_path,
+    )
+    assert valid_req is False
+    assert err_req is not None and "csg_ma5_breakdown" in err_req
+
+    bad_reply = (
+        f"```python\n{_strategy_code('csg_ma5_breakdown')}```\n"
+        '```json\n{"name": "测试", "description": "坏信号", "quantified_rules": [], "manual_notes": []}\n```'
+    )
+    good_reply = (
+        f"```python\n{_strategy_code('signal_ma5_breakdown')}```\n"
+        '```json\n{"name": "测试", "description": "好信号", "quantified_rules": [], "manual_notes": []}\n```'
+    )
+    req = GenerateStrategyRequest(
+        profile=TradingProfile(),
+        diagnosis={"summary": {"total_paired": 5}},
+        strategy_id="ai_ta_sigfix",
+        mode="optimized",
+    )
+
+    async def _run():
+        events = []
+        with patch.object(service.ai_provider, "ai_configured", return_value=True), patch.object(
+            service.ai_provider,
+            "generate_ai_text",
+            new=AsyncMock(side_effect=[bad_reply, good_reply]),
+        ):
+            async for evt in service.generate_strategy_stream(req, tmp_path):
+                events.append(evt)
+        return events
+
+    events = asyncio.run(_run())
+    validations = [e for e in events if e["type"] == "validation"]
+    assert len(validations) == 2
+    assert validations[0]["valid"] is False
+    assert "csg_ma5_breakdown" in validations[0]["error"]
+    assert validations[1]["valid"] is True
+    result_evt = next(e for e in events if e["type"] == "result")
+    assert result_evt["valid"] is True
+    assert "signal_ma5_breakdown" in result_evt["code"]

@@ -64,7 +64,7 @@ _MATRIX_SCORING_FIELDS = frozenset({
     "boll_lower", "high_60d", "low_60d", "momentum_5d", "momentum_10d",
     "momentum_20d", "momentum_30d", "momentum_60d", "annual_vol_20d",
     "rsi_6", "rsi_14", "rsi_24", "vol_ratio_5d", "ma20_bias",
-})
+}) | frozenset(VIRTUAL_SCORING_DEPENDENCIES)
 
 
 # ================================================================

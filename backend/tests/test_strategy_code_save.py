@@ -192,3 +192,148 @@ def test_save_strategy_code_ok_when_custom_signal_defined(tmp_path):
     assert result["ok"] is True
     loaded = request.app.state.strategy_engine.get("custom_with_sig")
     assert "csg_oversold_macd_about_to_golden" in loaded.required_features
+
+
+def test_save_strategy_code_rejects_wrong_exit_signal_column_name(tmp_path):
+    """EXIT_SIGNALS / REQUIRED_FEATURES 引用错误前缀或已禁用信号 → 拒绝保存且不落盘。"""
+    from app.strategy import custom_signals
+
+    custom_signals.save_one(tmp_path, {
+        "id": "ma5_breakdown",
+        "name": "跌破MA5",
+        "kind": "both",
+        "enabled": True,
+        "column": "signal_ma5_breakdown",
+        "conditions": [
+            {"left": "close", "op": "<", "right": "field:ma5", "leftDays": 0, "rightDays": 0},
+        ],
+    })
+    request = _request(tmp_path)
+
+    bad_exit = _code("ai_bad_exit").replace(
+        "EXIT_SIGNALS = []", 'EXIT_SIGNALS = ["csg_ma5_breakdown"]'
+    )
+    with pytest.raises(ValueError, match="csg_ma5_breakdown"):
+        _save_strategy_code(
+            StrategyCodeSaveRequest(
+                strategy_id="ai_bad_exit", target_source="ai", mode="create", code=bad_exit
+            ),
+            request,
+        )
+    assert not (tmp_path / "strategies" / "ai" / "ai_bad_exit.py").exists()
+
+    bad_req = _code("ai_bad_req").replace(
+        "EXIT_SIGNALS = []", 'EXIT_SIGNALS = ["signal_ma5_breakdown"]'
+    ) + '\nREQUIRED_FEATURES = {"csg_ma5_breakdown"}\n'
+    with pytest.raises(ValueError, match="csg_ma5_breakdown"):
+        _save_strategy_code(
+            StrategyCodeSaveRequest(
+                strategy_id="ai_bad_req", target_source="ai", mode="create", code=bad_req
+            ),
+            request,
+        )
+    assert not (tmp_path / "strategies" / "ai" / "ai_bad_req.py").exists()
+
+    good_col = _code("ai_good_col").replace(
+        "EXIT_SIGNALS = []", 'EXIT_SIGNALS = ["signal_ma5_breakdown"]'
+    )
+    saved = _save_strategy_code(
+        StrategyCodeSaveRequest(
+            strategy_id="ai_good_col", target_source="ai", mode="create", code=good_col
+        ),
+        request,
+    )
+    assert saved["ok"] is True
+
+    good_short = _code("ai_good_short").replace(
+        "EXIT_SIGNALS = []", 'EXIT_SIGNALS = ["ma5_breakdown"]'
+    )
+    saved_short = _save_strategy_code(
+        StrategyCodeSaveRequest(
+            strategy_id="ai_good_short", target_source="ai", mode="create", code=good_short
+        ),
+        request,
+    )
+    assert saved_short["ok"] is True
+
+    sig = custom_signals.load_one(tmp_path, "ma5_breakdown")
+    sig["enabled"] = False
+    custom_signals.save_one(tmp_path, sig)
+    with pytest.raises(ValueError, match="signal_ma5_breakdown"):
+        _save_strategy_code(
+            StrategyCodeSaveRequest(
+                strategy_id="ai_disabled_sig", target_source="ai", mode="create", code=good_col
+            ),
+            request,
+        )
+    assert not (tmp_path / "strategies" / "ai" / "ai_disabled_sig.py").exists()
+
+
+def test_save_strategy_code_allows_matrix_native_custom_signals(tmp_path):
+    """matrix_native 策略自带 compute_signals，不要求信号存在于信号库。"""
+    request = _request(tmp_path)
+    code = '''"""矩阵测试策略"""
+from app.backtest.matrix import MarketDataMatrix, SignalMatrix, make_signal_matrix
+
+META = {
+    "id": "custom_matrix_ok",
+    "name": "矩阵测试策略",
+    "description": "测试",
+    "tags": ["测试"],
+    "params": [],
+    "scoring": {},
+}
+EXECUTION_BACKEND = "matrix_native"
+ENTRY_SIGNALS = ["signal_custom_matrix_entry"]
+EXIT_SIGNALS = ["signal_custom_matrix_exit"]
+
+class _DemoMatrixStrategy:
+    def required_fields(self):
+        return frozenset({"close"})
+
+    def required_warmup_bars(self, params):
+        return 1
+
+    def compute_signals(self, market: MarketDataMatrix, params: dict) -> SignalMatrix:
+        return make_signal_matrix(market.shape)
+
+MATRIX_STRATEGY = _DemoMatrixStrategy()
+'''
+    result = _save_strategy_code(
+        StrategyCodeSaveRequest(
+            strategy_id="custom_matrix_ok", target_source="custom", mode="create", code=code
+        ),
+        request,
+    )
+    assert result["ok"] is True
+
+
+def test_validate_strategy_code_endpoint_checks_signals(tmp_path):
+    from app.api.strategy import validate_strategy_code
+    from app.strategy import custom_signals
+
+    custom_signals.save_one(tmp_path, {
+        "id": "ma5_breakdown",
+        "name": "跌破MA5",
+        "kind": "both",
+        "enabled": True,
+        "column": "signal_ma5_breakdown",
+        "conditions": [
+            {"left": "close", "op": "<", "right": "field:ma5", "leftDays": 0, "rightDays": 0},
+        ],
+    })
+    request = _request(tmp_path)
+
+    bad = _code("ai_val_bad").replace(
+        "EXIT_SIGNALS = []", 'EXIT_SIGNALS = ["csg_ma5_breakdown"]'
+    )
+    res_bad = validate_strategy_code(StrategyCodeValidateRequest(strategy_id="ai_val_bad", code=bad), request)
+    assert res_bad["valid"] is False
+    assert "csg_ma5_breakdown" in res_bad["error"]
+
+    good = _code("ai_val_good").replace(
+        "EXIT_SIGNALS = []", 'EXIT_SIGNALS = ["signal_ma5_breakdown"]'
+    )
+    res_good = validate_strategy_code(StrategyCodeValidateRequest(strategy_id="ai_val_good", code=good), request)
+    assert res_good["valid"] is True
+    assert res_good["error"] is None

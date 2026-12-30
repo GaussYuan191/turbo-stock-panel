@@ -16,6 +16,7 @@ from fastapi import Request
 from app.api.strategy import (
     StrategyCodeSaveRequest,
     StrategyCodeValidateRequest,
+    _extract_required_features,
     _missing_custom_signals,
     _prepare_strategy_code,
     _save_strategy_code,
@@ -23,7 +24,7 @@ from app.api.strategy import (
 )
 from app.services import ai_provider, ai_router
 from app.strategy import custom_signals
-from app.strategy.ai_generator import GUIDE_PATH
+from app.strategy.ai_generator import GUIDE_PATH, AIStrategyGenerator
 
 from . import store
 from .parser import sanitize_for_llm
@@ -70,17 +71,26 @@ def _build_strategy_guide_context(data_dir: Path) -> str:
         sigs = custom_signals.load_all(data_dir)
     except Exception:  # noqa: BLE001
         sigs = []
-    if sigs:
-        lines = ["", "## 当前可用自定义信号（仅可引用下列列名）"]
-        for s in sigs:
-            sid = s.get("id")
-            if not sid:
-                continue
-            label = s.get("name") or sid
-            lines.append(f"- `{custom_signals.PREFIX}{sid}`：{label}")
+    compiled = custom_signals.build_expressions(sigs)
+    labels: dict[str, str] = {}
+    for s in sigs:
+        if s.get("enabled") is False:
+            continue
+        try:
+            col = custom_signals.resolve_column(s)
+        except Exception:  # noqa: BLE001
+            continue
+        if col in compiled:
+            labels[col] = s.get("name") or s.get("id") or col
+    signal_cols = sorted(col for col in compiled if col.startswith(("signal_", "csg_")))
+    if signal_cols:
+        lines = ["", "## 当前可用信号（仅可引用下列列名）"]
+        for col in signal_cols:
+            label = labels.get(col)
+            lines.append(f"- `{col}`：{label}" if label else f"- `{col}`")
         parts.append("\n".join(lines))
     else:
-        parts.append("\n## 当前可用自定义信号\n（暂无已定义自定义信号；ENTRY_SIGNALS / EXIT_SIGNALS 请优先留空 `[]`，在过滤函数中实现逻辑）")
+        parts.append("\n## 当前可用信号\n（暂无可用信号；ENTRY_SIGNALS / EXIT_SIGNALS 请写 `[]`，在过滤函数中实现逻辑）")
     return "\n\n".join(parts)
 
 
@@ -130,9 +140,12 @@ def _validate_generated_code(code: str, strategy_id: str, data_dir: Path) -> tup
         )
         norm_code = prepared["code"]
         meta = prepared["meta"]
-        missing = _missing_custom_signals(data_dir, meta.get("required_features") or [])
+        gen_check = AIStrategyGenerator(data_dir=data_dir).validate_code(norm_code)
+        if not gen_check["valid"]:
+            return False, gen_check["error"], norm_code, meta
+        missing = _missing_custom_signals(data_dir, _extract_required_features(norm_code, meta))
         if missing:
-            return False, f"引用了未定义的自定义信号: {', '.join(sorted(missing))}", norm_code, meta
+            return False, f"引用了未定义或未启用的信号: {', '.join(sorted(missing))}", norm_code, meta
         return True, None, norm_code, meta
     except Exception as exc:  # noqa: BLE001
         return False, str(exc), code, {}

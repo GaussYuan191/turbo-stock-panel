@@ -88,20 +88,76 @@ def _invalidate_strategy_runtime(request: Request) -> None:
     paper_watch.sync_from_state(request.app.state, _data_dir(request))
 
 
-def _missing_custom_signals(data_dir: Path, required_features) -> list[str]:
-    """required_features 中 csg_ 列对应信号未定义的部分 (保存策略前校验)。
-
-    自定义信号列 (csg_ 前缀) 只有在 data/user_data/custom_signals/*.json
-    有对应定义时才会被注入; 引用不存在的信号运行必报缺列错, 保存时早失败。
-    """
+def _available_signal_columns(data_dir: Path) -> set[str]:
+    """返回当前已启用且可编译的信号列名集合 (含迁移自内置的 signal_* 与自定义 csg_*)。"""
     from app.strategy import custom_signals
 
-    defined = {s.get("id") for s in custom_signals.load_all(data_dir)}
-    return [
-        name for name in (required_features or ())
-        if isinstance(name, str) and name.startswith(custom_signals.PREFIX)
-        and name[len(custom_signals.PREFIX):] not in defined
-    ]
+    exprs = custom_signals.build_expressions(custom_signals.load_all(data_dir))
+    return {col for col in exprs if col.startswith(("signal_", "csg_"))}
+
+
+def _extract_required_features(code: str, meta: dict | None = None) -> set[str]:
+    """从 META.required_features 与模块顶层字面量 REQUIRED_FEATURES 中提取依赖列名。"""
+    import ast
+
+    out: set[str] = set()
+    for item in (meta or {}).get("required_features") or ():
+        if isinstance(item, str) and item:
+            out.add(item)
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return out
+    from app.strategy.ai_generator import _top_level_assignment
+
+    found = _top_level_assignment(tree, "REQUIRED_FEATURES")
+    if found is not None and found[1] is not None:
+        try:
+            value = ast.literal_eval(found[1])
+        except (SyntaxError, ValueError):
+            value = None
+        if isinstance(value, (list, tuple, set, frozenset)):
+            for item in value:
+                if isinstance(item, str) and item:
+                    out.add(item)
+    return out
+
+
+def _missing_custom_signals(
+    data_dir: Path,
+    required_features,
+    *,
+    entry_signals=(),
+    exit_signals=(),
+    execution_backend: str = "",
+) -> list[str]:
+    """校验策略引用的信号列是否已定义、已启用且可编译。
+
+    - ``required_features`` 中 ``csg_`` / ``signal_`` 列必须存在于编译后的信号列名集合。
+    - 非 ``matrix_native`` 策略的 ``ENTRY_SIGNALS`` / ``EXIT_SIGNALS`` 也按同一集合校验
+      (与回测特征解析口径一致: 无 ``signal_``/``csg_`` 前缀的短名补 ``signal_``)。
+    """
+    available = _available_signal_columns(data_dir)
+    missing: list[str] = []
+    seen: set[str] = set()
+
+    def _check(col: str) -> None:
+        if col not in available and col not in seen:
+            seen.add(col)
+            missing.append(col)
+
+    for name in (required_features or ()):
+        if isinstance(name, str) and name.startswith(("csg_", "signal_")):
+            _check(name)
+
+    if execution_backend != "matrix_native":
+        for sig in (*(entry_signals or ()), *(exit_signals or ())):
+            if not isinstance(sig, str) or not sig:
+                continue
+            col = sig if sig.startswith(("signal_", "csg_")) else f"signal_{sig}"
+            _check(col)
+
+    return missing
 
 
 def _cleanup_deleted_strategy(request: Request, strategy_id: str) -> list[str]:
@@ -941,13 +997,19 @@ def save_strategy_code_core(
             raise ValueError("策略加载到了非预期文件，请检查是否存在重复 strategy_id")
         if loaded.source != expected_source:
             raise ValueError(f"策略来源异常: 期望 {expected_source}, 实际 {loaded.source}")
-        # 自定义信号存在性校验: REQUIRED_FEATURES 里 csg_ 列必须已有定义,
-        # 否则运行必报缺列错。早失败并恢复文件, 提示用户先创建信号。
-        missing = _missing_custom_signals(data_dir, loaded.required_features)
+        # 信号存在性校验: REQUIRED_FEATURES 与 ENTRY/EXIT_SIGNALS 引用的列
+        # 必须存在于已启用且可编译的信号列名集合, 否则运行/回测必报缺信号错。
+        missing = _missing_custom_signals(
+            data_dir,
+            loaded.required_features,
+            entry_signals=loaded.entry_signals,
+            exit_signals=loaded.exit_signals,
+            execution_backend=loaded.execution_backend,
+        )
         if missing:
             raise ValueError(
-                "策略引用了未定义的自定义信号: " + ", ".join(sorted(missing))
-                + " — 请先在「自定义信号」管理中创建对应信号后再保存"
+                "策略引用了未定义或未启用的信号: " + ", ".join(sorted(missing))
+                + " — 请核对可用信号列名，或在「自定义信号」管理中创建并启用后再保存"
             )
     except Exception as e:
         _restore_strategy_file(path, previous_code)
@@ -1298,6 +1360,29 @@ def delete_ai_iteration_memory(entry_id: str, request: Request):
 def validate_strategy_code(req: StrategyCodeValidateRequest, request: Request):
     try:
         prepared = _prepare_strategy_code(req)
+        data_dir = _data_dir(request)
+        gen_check = AIStrategyGenerator(data_dir=data_dir).validate_code(prepared["code"])
+        if not gen_check["valid"]:
+            return {
+                "valid": False,
+                "error": gen_check["error"],
+                "code": prepared["code"],
+                "meta": prepared["meta"],
+            }
+        missing = _missing_custom_signals(
+            data_dir,
+            _extract_required_features(prepared["code"], prepared["meta"]),
+        )
+        if missing:
+            return {
+                "valid": False,
+                "error": (
+                    "策略引用了未定义或未启用的信号: " + ", ".join(sorted(missing))
+                    + " — 请核对可用信号列名，或在「自定义信号」管理中创建并启用后再保存"
+                ),
+                "code": prepared["code"],
+                "meta": prepared["meta"],
+            }
         return {"valid": True, "error": None, **prepared}
     except Exception as e:
         return {"valid": False, "error": str(e), "code": req.code, "meta": {}}
