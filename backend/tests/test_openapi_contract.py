@@ -16,6 +16,20 @@ from app.services import api_gateway
 # 冻结的开放面 (method + OpenAPI 路径模板), 按字母序。
 # 变更此表 = 契约变更, 请在 commit message 与 changelog 中明示。
 EXPECTED_OPEN_ENDPOINTS: set[str] = {
+    # v0.7.7: explicit read:trading GETs; never infer arbitrary descendants.
+    "GET /api/backtest/guardian/overview",
+    "GET /api/cockpit/memory/search",
+    "GET /api/cockpit/portfolio-risk",
+    "GET /api/cockpit/snapshot",
+    "GET /api/cockpit/trader-profile",
+    "GET /api/custom/trade-ai-analysis/global-profile",
+    "GET /api/custom/trade-ai-analysis/sessions",
+    "GET /api/journal/entries",
+    "GET /api/journal/stats",
+    "GET /api/lots",
+    "GET /api/lots/closed",
+    "GET /api/watchlist",
+    "GET /api/watchlist/groups",
     "GET /api/alerts",
     "GET /api/backtest/candidates",
     "POST /api/backtest/factor/batch",
@@ -120,3 +134,17 @@ def test_open_contract_snapshot():
             f"  移除: {sorted(removed) or '无'}\n"
             "确认无误后, 同步更新本文件的 EXPECTED_OPEN_ENDPOINTS 并在 commit 中说明。",
         )
+
+def test_read_trading_grants_only_enumerated_gets(tmp_path):
+    from app.services import api_tokens
+
+    _, analysis = api_tokens.create_token(tmp_path, "analysis", ["read:analysis"])
+    _, trading = api_tokens.create_token(tmp_path, "trading", ["read:trading"])
+    allowed = "/api/custom/trade-ai-analysis/sessions"
+    assert api_gateway.evaluate(tmp_path, "GET", allowed, trading)["status"] is None
+    assert api_gateway.evaluate(tmp_path, "GET", allowed, analysis)["status"] == 403
+    for path in (allowed + "/private-session", "/api/watchlist/ocr-status", "/api/watchlist/future",
+                 "/api/lots/new-admin-route", "/api/journal/export", "/api/cockpit/trader-profile/private"):
+        assert api_gateway.evaluate(tmp_path, "GET", path, trading)["status"] == 403
+    for method in ("PUT", "DELETE", "POST", "PATCH"):
+        assert api_gateway.evaluate(tmp_path, method, allowed, trading)["status"] == 403

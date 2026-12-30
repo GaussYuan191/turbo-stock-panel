@@ -398,3 +398,16 @@ def test_unknown_market_state_is_not_counted_as_range():
     from app.custom.trade_ai_analysis.ab_backtest import _bucket_regime
     assert _bucket_regime("range") == "neutral"
     assert _bucket_regime("unavailable") == "unknown"
+
+def test_bearer_session_listing_is_aggregate_only_without_changing_local_ui(tmp_path, monkeypatch):
+    from app.custom.trade_ai_analysis import list_sessions
+    data = {"id":"local-id", "title":"private review title", "saved_strategies":[{"name":"private name"}],
+            "created_at":"2026-10-08", "updated_at":"2026-10-09", "paired_count":1, "win_rate_pct":0,
+            "payoff_ratio":None}
+    monkeypatch.setattr(store, "list_sessions", lambda *_a, **_kw: [data])
+    app = SimpleNamespace(state=SimpleNamespace(repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))))
+    req = SimpleNamespace(app=app, headers={"authorization":"Bearer synthetic-test-only"})
+    result = list_sessions(req, limit=5)["sessions"][0]
+    assert set(result) == {"created_at", "updated_at", "paired_count", "win_rate_pct", "payoff_ratio"}
+    assert result["paired_count"] == 1 and result["win_rate_pct"] == 0
+    assert list_sessions(SimpleNamespace(app=app, headers={}), limit=5)["sessions"] == [data]

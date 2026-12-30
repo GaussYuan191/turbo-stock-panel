@@ -174,7 +174,13 @@ def delete_profile(profile_id: str, request: Request):
 
 @router.get("/sessions")
 def list_sessions(request: Request, limit: int = Query(default=50, ge=1, le=200)):
-    return {"sessions": store.list_sessions(_data_dir(request), limit=limit)}
+    sessions = store.list_sessions(_data_dir(request), limit=limit)
+    # External research tokens get aggregates, not user-entered titles, local
+    # identifiers, saved strategy names, raw fills or the original report.
+    if request.headers.get("authorization", "").startswith("Bearer "):
+        keys = ("created_at", "updated_at", "paired_count", "win_rate_pct", "payoff_ratio")
+        sessions = [{k: item.get(k) for k in keys} for item in sessions]
+    return {"sessions": sessions}
 
 
 @router.get("/sessions/{session_id}")

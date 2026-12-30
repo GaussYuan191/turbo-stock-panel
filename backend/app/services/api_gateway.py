@@ -21,6 +21,24 @@ from pathlib import Path
 
 from app.services import api_tokens
 
+# Sensitive trading context is opt-in, read-only and EXACT: new child routes and
+# raw diagnosis session contents must not inherit this scope from their parent.
+_TRADING_READ_PATHS = frozenset({
+    "/api/backtest/guardian/overview",
+    "/api/cockpit/memory/search",
+    "/api/cockpit/portfolio-risk",
+    "/api/cockpit/snapshot",
+    "/api/cockpit/trader-profile",
+    "/api/custom/trade-ai-analysis/global-profile",
+    "/api/custom/trade-ai-analysis/sessions",
+    "/api/journal/entries",
+    "/api/journal/stats",
+    "/api/lots",
+    "/api/lots/closed",
+    "/api/watchlist",
+    "/api/watchlist/groups",
+})
+
 # (method, 路径前缀, scope) — method 用 "*" 表示任意; 顺序敏感, 具体规则在前
 _RULES: list[tuple[str, str, str]] = [
     # read:market — 行情读取
@@ -49,18 +67,6 @@ _RULES: list[tuple[str, str, str]] = [
     ("GET", "/api/backtest/factor/columns", "read:analysis"),
     ("GET", "/api/regime", "read:analysis"),
     ("GET", "/api/alerts", "read:analysis"),
-    # read:trading — 只读自选/持仓/复盘/作战室/守护/交割单诊断会话 (严禁开放写操作)
-    ("GET", "/api/watchlist", "read:trading"),
-    ("GET", "/api/lots", "read:trading"),
-    ("GET", "/api/journal/entries", "read:trading"),
-    ("GET", "/api/journal/stats", "read:trading"),
-    ("GET", "/api/cockpit/snapshot", "read:trading"),
-    ("GET", "/api/cockpit/trader-profile", "read:trading"),
-    ("GET", "/api/cockpit/memory/search", "read:trading"),
-    ("GET", "/api/cockpit/portfolio-risk", "read:trading"),
-    ("GET", "/api/backtest/guardian/overview", "read:trading"),
-    ("GET", "/api/custom/trade-ai-analysis/sessions", "read:trading"),
-    ("GET", "/api/custom/trade-ai-analysis/global-profile", "read:trading"),
     # run:backtest — 触发计算任务
     ("POST", "/api/screener/run", "run:backtest"),
     ("POST", "/api/screener/run_preset", "run:backtest"),
@@ -187,6 +193,8 @@ def required_scope(method: str, path: str) -> str | None:
 
     返回 "*" 表示仅需有效 Token (不做特定 scope 校验)。
     """
+    if method == "GET" and path in _TRADING_READ_PATHS:
+        return "read:trading"
     # Iteration memory contains local research notes, not a public strategy definition.
     if path == "/api/strategies/ai/memory" or path.startswith("/api/strategies/ai/memory/"):
         return None
