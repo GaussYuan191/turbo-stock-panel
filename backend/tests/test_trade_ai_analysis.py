@@ -36,11 +36,11 @@ def test_fifo_pair_partial_and_unmatched_sell():
     # Newest sell first
     assert paired[0].sell_date == "2026-10-15"
     assert paired[0].qty == 100.0
-    assert paired[0].realized_pnl_pct == 2.0
+    assert paired[0].realized_pnl_pct == pytest.approx((3000 - 13) / 150000 * 100)
 
     assert paired[1].sell_date == "2026-10-12"
     assert paired[1].qty == 100.0
-    assert paired[1].realized_pnl_pct == 4.0
+    assert paired[1].realized_pnl_pct == pytest.approx((6000 - 13) / 150000 * 100)
 
 
 def test_parse_broker_csv_sandbox_gbk_and_skip_non_trades(tmp_path: Path):
@@ -59,7 +59,7 @@ def test_parse_broker_csv_sandbox_gbk_and_skip_non_trades(tmp_path: Path):
     t = res.paired_trades[0]
     assert t.symbol == "000001.SZ"
     assert t.realized_pnl == 780.0
-    assert t.realized_pnl_pct == 8.0
+    assert t.realized_pnl_pct == pytest.approx(7.8)
 
 
 def test_privacy_sanitizer_strict_mode_strips_pii_and_yuan():
@@ -273,8 +273,141 @@ def test_parse_broker_statement_tsv_and_whitespace(tmp_path: Path):
         pt = res.paired_trades[0]
         assert pt.symbol == "600036.SH"
         assert pt.realized_pnl == 812.92
-        assert pt.realized_pnl_pct == 3.24
+        assert pt.realized_pnl_pct == pytest.approx(812.92 / 25920 * 100)
         open_syms = [o.symbol for o in res.open_lots]
         assert open_syms.count("000333.SZ") == 1
         assert open_syms.count("601088.SH") == 1
         assert open_syms.count("000063.SZ") == 2
+
+
+def test_fill_boundaries_and_close_baseline_are_not_execution_efficiency(tmp_path):
+    days = [date(2026, 10, d) for d in (8, 9, 12, 13, 14, 15, 16)]
+    closes = [10.0, 10.90, 10.94, 11.0, 11.02, 11.09, 11.20]
+    bars = pl.DataFrame({
+        "symbol": ["000001.SZ"] * 7, "date": days,
+        "raw_close": closes, "close": closes,
+        "raw_low": [9.0, 10.10, *closes[2:]], "raw_high": [10.30, 11.40, *closes[2:]],
+    })
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),
+        resolve_asset_type=lambda _: "stock", get_enriched_range=lambda *a, **kw: bars)
+    trade = PairedTrade(id="synthetic", symbol="000001.SZ", buy_date=str(days[0]),
+        sell_date=str(days[1]), buy_price=10.0, sell_price=10.20, qty=100, realized_pnl_pct=2)
+    d = analyzer.diagnose_trades(repo, [trade])
+    t = d["aligned_trades"][0]
+    assert (t["mfe_pct"], t["mae_pct"]) == (14.0, -10.0)  # bounds, including pre/post execution
+    assert d["mfe_mae_stats"]["basis"] == "daily_envelope_not_holding_extrema"
+    assert d["mfe_mae_stats"]["avg_profit_capture_pct"] is None
+    assert round((11.20 / 10.20 - 1) * 100, 2) == 9.80
+    assert t["post_5d_return_pct"] == 2.75
+    assert d["post_exit_stats"]["sold_too_early_rate_pct"] == 0
+    assert d["post_exit_stats"]["basis"] == "adjusted_sell_session_close_to_future_close"
+    missing = analyzer.diagnose_trades(repo, [trade.model_copy(update={"sell_date":"2026-10-10"})])
+    assert missing["coverage"]["aligned_count"] == 0
+    assert missing["aligned_trades"][0]["post_5d_return_pct"] is None
+
+
+@pytest.mark.parametrize("mode,expect", [("optimized", True), ("faithful", False)])
+def test_only_explicitly_selected_suggestions_reach_generator(tmp_path, mode, expect):
+    req = GenerateStrategyRequest(profile=TradingProfile(), diagnosis={}, mode=mode,
+        accepted_suggestions=[{"id": "keep", "title": "KEEP_SELECTED"}],
+        ai_report_summary="SKIP_REJECTED")
+    captured = []
+    async def collect(messages, *_):
+        captured.append(messages[-1]["content"])
+        yield {"type":"done"}
+    async def run():
+        with patch.object(service.ai_provider, "ai_configured", return_value=True), patch.object(
+            service, "_run_code_generation_with_repair", collect):
+            return [e async for e in service.generate_strategy_stream(req, tmp_path)]
+    asyncio.run(run())
+    assert ("KEEP_SELECTED" in captured[0]) == expect
+    assert "SKIP_REJECTED" not in captured[0]
+
+
+def test_save_and_regime_backtest_use_real_contracts(tmp_path, monkeypatch):
+    from app.backtest import worker
+    from app.custom.trade_ai_analysis import ab_backtest as ab
+    from app.custom.trade_ai_analysis.schemas import SaveStrategyRequest
+    from app.services.regime_builder import regime_path
+
+    assert SaveStrategyRequest(strategy_id="ai_fixture", code="x").research_only
+    path = regime_path(tmp_path)
+    path.parent.mkdir()
+    pl.DataFrame({"date": [date(2026, 10, 8)], "state":["lean_strong"]}).write_parquet(path)
+    assert ab._load_regime_map(tmp_path) == {"2026-10-08":"strong"}
+    tasks = []
+    def recv(task):
+        tasks.append(task)
+        return {"stats": {}, "trades":[{"entry_date":"2026-10-08", "pnl_pct":3.5, "pnl_amount":350}]}
+    monkeypatch.setattr(worker, "run_worker_task", recv)
+    report = ab.run_ab_regime_backtest(tmp_path, faithful_strategy_id="ai_f", optimized_strategy_id="ai_o",
+        start="2026-10-08", end="2026-12-01", initial_capital=123456)
+    assert [x["config"]["initial_capital"] for x in tasks] == [123456, 123456]
+    assert report["optimized"]["by_regime"]["strong"]["avg_pnl_pct"] == 350.0
+    assert report["optimized"]["top3_profit_share_pct"] == 100.0
+    no_regime = ab.analyze_strategy_backtest_result(recv(tasks[0]), {})
+    assert no_regime["by_regime"]["neutral"]["n_trades"] == 0
+    assert any("缺少入场日" in w for w in no_regime["overfit_warnings"])
+
+
+def test_fee_reverses_gross_winner_across_import_and_saved_history(tmp_path, monkeypatch):
+    trade = parser._build_paired_trade(symbol="600000.SH", name="", account="", buy_date="2026-10-08",
+        sell_date="2026-10-09", buy_price=10, sell_price=10.01, qty=100, fees=10, source="manual")
+    assert trade.realized_pnl == -9
+    assert trade.realized_pnl_pct == pytest.approx(-0.9)
+    ledger_row = dict(trade.model_dump(), realized_pnl_pct=0.1)
+    monkeypatch.setattr(parser.lots_domain, "load_closed_trades", lambda _: [ledger_row])
+    imported = parser.parse_trades_sandbox(ParseTradesRequest(source="closed_trades"), tmp_path).paired_trades[0]
+    assert ledger_row["realized_pnl_pct"] == 0.1  # original ledger not modified
+    assert imported.realized_pnl_pct == pytest.approx(-0.9)
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path), resolve_asset_type=lambda _: "stock",
+        get_enriched_range=lambda *a, **k: pl.DataFrame(), get_persisted_enriched_range=lambda *a, **k: None)
+    report = analyzer.diagnose_trades(repo, [imported])
+    assert report["summary"]["win_count"] == 0 and report["summary"]["loss_count"] == 1
+    assert report["summary"]["win_rate_pct"] == 0
+    assert not report["top_wins"] and report["top_losses"][0]["realized_pnl"] == -9
+
+
+def test_ab_provider_receives_only_research_metrics_and_no_client_private_text(monkeypatch):
+    from app.custom.trade_ai_analysis.schemas import AICritiqueABRequest
+    captured = []
+    async def stream(messages, **kwargs):
+        captured.append(messages[-1]["content"])
+        yield "fixture completed"
+    monkeypatch.setattr(service.ai_provider, "ai_configured", lambda: False)
+    monkeypatch.setattr(service.ai_router, "resolve_profile_override", lambda task: {
+        "provider": "openai", "model": "reasoning-fixture", "api_key": "SYNTHETIC-SECRET"})
+    assert service.task_ai_status("trade_ai.ab_critique") == {
+        "ai_configured": True, "ai_provider": "openai", "ai_model": "reasoning-fixture"}
+    monkeypatch.setattr(service.ai_provider, "stream_ai_text", stream)
+    profile = TradingProfile(id="PRIVATE-IDENTIFIER", name="PRIVATE-NAME",
+                             notes="PRIVATE-NOTE", initial_capital=246813.57)
+    req = AICritiqueABRequest(profile=profile, ab_result={
+        "faithful_strategy_id":"PRIVATE-STRATEGY", "faithful":{"stats":{"total_return":0.147856,
+        "avg_pnl":123456.78, "raw_fills":"PRIVATE-TRADES"}}, "optimized":{},
+        "deltas":{"win_rate":0.123}, "extra":"PRIVATE-EXTRA"})
+    async def collect():
+        return [e async for e in service.critique_ab_stream(req)]
+    assert [event["type"] for event in asyncio.run(collect())][-2:] == ["parsed", "done"]
+    assert "0.147856" in captured[0] and "0.123" in captured[0]
+    for forbidden in ("PRIVATE", "initial_capital", "246813.57", "123456.78", "SYNTHETIC-SECRET"):
+        assert forbidden not in captured[0]
+
+
+def test_unknown_market_state_is_not_counted_as_range():
+    from app.custom.trade_ai_analysis.ab_backtest import _bucket_regime
+    assert _bucket_regime("range") == "neutral"
+    assert _bucket_regime("unavailable") == "unknown"
+
+def test_bearer_session_listing_is_aggregate_only_without_changing_local_ui(tmp_path, monkeypatch):
+    from app.custom.trade_ai_analysis import list_sessions
+    data = {"id":"local-id", "title":"private review title", "saved_strategies":[{"name":"private name"}],
+            "created_at":"2026-10-08", "updated_at":"2026-10-09", "paired_count":1, "win_rate_pct":0,
+            "payoff_ratio":None}
+    monkeypatch.setattr(store, "list_sessions", lambda *_a, **_kw: [data])
+    app = SimpleNamespace(state=SimpleNamespace(repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))))
+    req = SimpleNamespace(app=app, headers={"authorization":"Bearer synthetic-test-only"})
+    result = list_sessions(req, limit=5)["sessions"][0]
+    assert set(result) == {"created_at", "updated_at", "paired_count", "win_rate_pct", "payoff_ratio"}
+    assert result["paired_count"] == 1 and result["win_rate_pct"] == 0
+    assert list_sessions(SimpleNamespace(app=app, headers={}), limit=5)["sessions"] == [data]

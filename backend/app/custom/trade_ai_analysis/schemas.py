@@ -70,6 +70,18 @@ class PairedTrade(BaseModel):
     price_basis_warning: str | None = None
 
 
+    @model_validator(mode="after")
+    def _align_net_return(self) -> PairedTrade:
+        # Historical ledgers and client-side saved sessions can carry a gross
+        # price change. Financial summaries must use the same net P&L as cash.
+        if self.buy_price and self.buy_price > 0 and self.qty > 0:
+            if self.realized_pnl is None and self.sell_price is not None:
+                self.realized_pnl = round((self.sell_price - self.buy_price) * self.qty - self.fees, 2)
+            if self.realized_pnl is not None:
+                self.realized_pnl_pct = self.realized_pnl / (self.buy_price * self.qty) * 100.0
+        return self
+
+
 class OpenPositionLot(BaseModel):
     id: str
     symbol: str
@@ -223,7 +235,7 @@ class SaveStrategyRequest(BaseModel):
     description: str = ""
     mode: Literal["create", "update"] = "create"
     gen_mode: StrategyGenMode = "optimized"
-    research_only: bool = False
+    research_only: bool = True
     session_id: str | None = None
     pair_strategy_id: str | None = None
 

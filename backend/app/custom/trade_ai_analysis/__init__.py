@@ -11,7 +11,6 @@ from fastapi.responses import StreamingResponse
 from app.api.auth import require_management
 from app.extensions.contracts import BACKEND_EXTENSION_API_VERSION
 from app.extensions.registry import BackendExtensionRegistrar
-from app.services import ai_provider
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.strategy import lots as lots_domain
 
@@ -92,9 +91,7 @@ def get_status(request: Request) -> dict[str, Any]:
             latest_date = None
 
     return {
-        "ai_configured": ai_provider.ai_configured(),
-        "ai_provider": ai_provider.current_ai_provider(),
-        "ai_model": ai_provider.current_ai_model(),
+        **service.task_ai_status("trade_ai.diagnose"),
         "closed_trades_count": closed_count,
         "accounts": accounts,
         "enriched_latest_date": latest_date,
@@ -123,21 +120,21 @@ def diagnose(req: DiagnoseRequest, request: Request):
 
 @router.post("/ai/analyze/stream")
 async def stream_analyze(req: AIAnalyzeRequest):
-    if not ai_provider.ai_configured():
+    if not service.task_ai_status("trade_ai.diagnose")["ai_configured"]:
         raise HTTPException(status_code=503, detail="尚未配置 AI 服务，请前往「设置 → AI 配置」完成配置")
     return _ndjson_response(service.analyze_stream(req))
 
 
 @router.post("/ai/generate-strategy/stream")
 async def stream_generate_strategy(req: GenerateStrategyRequest, request: Request):
-    if not ai_provider.ai_configured():
+    if not service.task_ai_status("trade_ai.strategy_gen")["ai_configured"]:
         raise HTTPException(status_code=503, detail="尚未配置 AI 服务，请前往「设置 → AI 配置」完成配置")
     return _ndjson_response(service.generate_strategy_stream(req, _data_dir(request)))
 
 
 @router.post("/ai/refine-strategy/stream")
 async def stream_refine_strategy(req: RefineStrategyRequest, request: Request):
-    if not ai_provider.ai_configured():
+    if not service.task_ai_status("trade_ai.strategy_gen")["ai_configured"]:
         raise HTTPException(status_code=503, detail="尚未配置 AI 服务，请前往「设置 → AI 配置」完成配置")
     return _ndjson_response(service.refine_strategy_stream(req, _data_dir(request)))
 
@@ -177,7 +174,13 @@ def delete_profile(profile_id: str, request: Request):
 
 @router.get("/sessions")
 def list_sessions(request: Request, limit: int = Query(default=50, ge=1, le=200)):
-    return {"sessions": store.list_sessions(_data_dir(request), limit=limit)}
+    sessions = store.list_sessions(_data_dir(request), limit=limit)
+    # External research tokens get aggregates, not user-entered titles, local
+    # identifiers, saved strategy names, raw fills or the original report.
+    if request.headers.get("authorization", "").startswith("Bearer "):
+        keys = ("created_at", "updated_at", "paired_count", "win_rate_pct", "payoff_ratio")
+        sessions = [{k: item.get(k) for k in keys} for item in sessions]
+    return {"sessions": sessions}
 
 
 @router.get("/sessions/{session_id}")
@@ -233,7 +236,7 @@ def run_ab_backtest(req: ABBacktestRequest, request: Request):
 
 @router.post("/ai/critique-ab/stream")
 async def stream_critique_ab(req: AICritiqueABRequest):
-    if not ai_provider.ai_configured():
+    if not service.task_ai_status("trade_ai.ab_critique")["ai_configured"]:
         raise HTTPException(status_code=503, detail="尚未配置 AI 服务，请前往「设置 → AI 配置」完成配置")
     return _ndjson_response(service.critique_ab_stream(req))
 

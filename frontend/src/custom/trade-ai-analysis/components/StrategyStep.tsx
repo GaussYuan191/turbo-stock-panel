@@ -81,10 +81,11 @@ export function StrategyStep({
   const [saveName, setSaveName] = useState('')
   const [saveId, setSaveId] = useState('')
   const [saveDesc, setSaveDesc] = useState('')
-  const [researchOnly, setResearchOnly] = useState(false)
+  const [researchOnly, setResearchOnly] = useState(true)
 
   useEffect(() => {
     if (!draft) return
+    setResearchOnly(true)
     setSaveName(draft.name || draft.strategy_id)
     setSaveId(draft.strategy_id)
     setSaveDesc(draft.description || '')
@@ -353,7 +354,7 @@ export function StrategyStep({
               </div>
               <button
                 type="button"
-                disabled={saving || generating || !saveId.trim()}
+                disabled={saving || generating || !draft.valid || !saveId.trim()}
                 onClick={() => onSave({
                   mode: activeMode,
                   strategy_id: saveId.trim(),
@@ -373,21 +374,21 @@ export function StrategyStep({
                 <div className="flex items-center gap-1.5 text-xs font-medium text-success">
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                   已入库：{savedForCurrent.name}（{savedForCurrent.strategy_id}）
-                  {savedForCurrent.research_only ? ' · 当前为研究草稿' : ' · 已正式发布'}
+                  {savedForCurrent.research_only ? ' · 研究草稿不进入正式策略池；常规回测与选股前须在策略池中明确发布' : ' · 已正式发布'}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Link
-                    to={savedForCurrent.links.screener}
+                    to={savedForCurrent.research_only ? '/screener' : savedForCurrent.links.screener}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-btn border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/20"
                   >
-                    <Target className="h-3.5 w-3.5" /> 去策略页选股 <ExternalLink className="h-3 w-3" />
+                    <Target className="h-3.5 w-3.5" /> {savedForCurrent.research_only ? '去策略池审核草稿' : '去策略页选股'} <ExternalLink className="h-3 w-3" />
                   </Link>
-                  <Link
+                  {!savedForCurrent.research_only && <Link
                     to={`/backtest?strategy=${encodeURIComponent(savedForCurrent.strategy_id)}&entry_fill=${encodeURIComponent(profile.entry_fill)}&exit_fill=${encodeURIComponent(profile.exit_fill)}&max_positions=${profile.max_positions}&initial_capital=${profile.initial_capital}`}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-btn border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-elevated"
                   >
                     <FlaskConical className="h-3.5 w-3.5" /> 去策略回测验证 <ExternalLink className="h-3 w-3" />
-                  </Link>
+                  </Link>}
                   <Link
                     to={abHistoryLink || savedForCurrent.links.backtest_history}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-btn border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-elevated"
@@ -418,9 +419,9 @@ export function StrategyStep({
   )
 }
 
-function fmtMetric(v: number | null | undefined, pct = false) {
+export function fmtMetric(v: number | null | undefined, pct = false) {
   if (v == null || !Number.isFinite(v)) return '—'
-  if (pct) return `${(Math.abs(v) <= 3 ? v * 100 : v).toFixed(2)}%`
+  if (pct) return `${(v * 100).toFixed(2)}%`
   return Number(v).toFixed(2)
 }
 
