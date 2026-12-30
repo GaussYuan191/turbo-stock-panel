@@ -217,6 +217,47 @@ https://github.com/user-attachments/assets/304d998d-1347-4e15-bb44-66f47604a199
 
 ![外部系统工作台与多页签浏览器](./screenshots/turbo/external-systems.png)
 
+### 16. AI 策略分析（交割单诊断 → 策略提炼 → A/B 分环境回测闭环）
+
+- **页面入口**：侧栏 **「选股与研究 → AI 策略分析」**（`/trade-ai-analysis`）· 设计文档：[ai-trade-analysis-design.md](./docs/ai-trade-analysis-design.md)。
+- **沙盒交割单解析与 A 股微观结构支持**：
+  - 支持上传或粘贴 **CSV / TSV / XLSX / 空格分隔文本**（纯标准库解析 Excel 工作簿，兼容 `sys.frozen` 桌面版）、导入系统平仓台账或手动录入，默认自动识别 UTF-8 / GBK 与券商表头；
+  - 纯内存 FIFO 配对（支持「独立回合」与「波段归并」），不修改实盘持仓与监控规则；孤立卖出单独列示且不伪造买入价与盈亏；
+  - 自动识别 **同日做 T 交易**（正 T / 反 T 盈亏与每股降本），并对 **红股 / 股息 / 送转 / 除权** 关键字及持仓跨度大且价格跳变异常的记录给出核对告警。
+- **确定性诊断与隐私脱敏 AI 报告**：
+  - 本地行情对齐计算胜率、盈亏比、盈利因子、MFE/MAE、卖飞率 / 躲跌率、月度与市场环境切片（缺数据返回空值 `—`，不伪造 0）；
+  - 发送 LLM 前默认开启 **严格隐私脱敏**（剥离账号信息、匿名化股票代码、隐藏绝对金额），流式输出知行一致性对照表、可勾选优化建议与 Markdown 排版报告（带实时阶段进度条）。
+- **双版本策略生成、自动 A/B 分环境回测与全局画像**：
+  - 支持同步生成 **「AI 优化版」** 与 **「习惯还原版（A/B 对照）」** 两套可运行策略代码，自动执行安全与契约校验（最多 2 轮自动修复）；
+  - 保存入库后可一键运行 **A/B 分环境对比回测**（按 **强势 / 震荡 / 弱势** 三段市场环境切分，附前 3 笔盈利集中度与 70%/30% 样本内外留存预警），并支持 AI 复核结论一键带入策略迭代；
+  - 支持 **「设为全局画像」**，将交易纪律与高频亏损行为标签同步至 **今日作战室** 预案护栏体检、**个股分析** 与 **AI 助手**。
+
+![AI 策略分析与交割单诊断工作台](./screenshots/turbo/trade-ai-analysis.png)
+
+### 17. 多 CLI Agent 接入、多场景模型路由与外部 Agent 生态
+
+完整演进路线与验收标准见 [architecture-ai-evolution-plan.md](./docs/architecture-ai-evolution-plan.md)。
+
+- **可插拔本地 CLI AI 适配器（P0-2）**：
+  - 在原有 `Codex CLI` 基础上新增 **`Claude Code CLI`（`claude -p`）** 与 **`Gemini CLI`（`gemini -p`）** 适配器，复用本机已登录订阅额度；
+  - 采用固定命令白名单、隔离空工作目录、最小环境变量白名单并禁用宿主文件 / Shell 工具；支持文本、流式、连通性探测与结构化工具轮次校验；
+  - 为 `Claude Code CLI` 提供可选的 **临时只读 MCP 挂载模式**（动态签发 5 分钟只读临时 Token，调用结束无条件吊销并清理临时目录）。
+- **多场景 AI 模型路由与隐私安全调用台账（P1-1）**：
+  - 在 **「设置 → AI 设置 → 按场景路由与调用统计」** 支持按任务分流至 **`fast` / `reasoning` / `coding_agent`** 三档可选模型覆盖（未启用时 100% 回退全局配置）；
+  - 本地 `data/user_data/ai_usage/YYYY-MM.jsonl` 按月记录调用元数据（耗时、成功率、估算 Token、错误类型，不落 Prompt / 响应正文与 Key）。
+- **外部 Agent 生态：`read:trading` 权限、MCP 扩充与薄封装 `tsp` CLI（P1-3）**：
+  - 开放接口新增只读 scope **`read:trading`**（仅放行 `GET` 路由：自选、持仓、复盘日志、作战室、策略守护、AI 诊断会话、跨模块记忆检索、组合风控），严禁写操作；
+  - [mcp-server](./mcp-server/README.md) 同步新增 `get_watchlist`、`get_lots`、`get_journal_entries`、`get_cockpit_snapshot`、`get_guardian_overview`、`list_trade_ai_sessions`、`search_trading_memory`、`get_portfolio_risk` 共 8 个只读工具；
+  - 新增零第三方依赖的薄封装 **[`tsp` CLI](./cli/README.md)**（配套 [`SKILL.md`](./cli/SKILL.md)），支持任意 Bash / Coding Agent 通过 `--json` 直接调用工作台。
+- **长期记忆、组合风控与底座稳定性增强（P0-1 / P2）**：
+  - **SQLite 跨模块交易记忆索引**：基于 `data/user_data/research_index.db` 关联交割单、复盘日志、AI 诊断会话与策略守护状态，支持按 `regime` / 行为标签 / 标的 / 关键词跨模块检索；
+  - **组合级风控与策略守护归因**：作战室新增行业 / 板块暴露集中度、Regime 仓位上限核验与日 / 周回撤熔断提示；策略守护支持一键归因「风格逆风」vs「逻辑失效」；
+  - **稳定性与隔离**：修复实时矩阵 `listing_date` 无效全量重建循环，新增多开 / 研究模式开关 **`REALTIME_POLLING_ENABLED=false`** 与重计算 Polars 子进程隔离开关 **`POLARS_SUBPROCESS_ISOLATION=true`**。
+
+![AI 设置多 CLI Agent 预设与多场景模型路由](./screenshots/turbo/settings-ai-cli-routing.png)
+
+![开放接口 read:trading 权限与外部 Agent 接入](./screenshots/turbo/settings-api-tokens.png)
+
 ---
 
 ## 快速开始
