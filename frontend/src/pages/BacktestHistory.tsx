@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -220,6 +220,7 @@ function summarizePeriod(
 }
 
 export function BacktestHistory() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const task = useHistoryBacktestTask()
   const isPending = task?.isPending ?? false
 
@@ -277,6 +278,19 @@ export function BacktestHistory() {
     () => (strategiesQuery.data?.presets ?? []).filter(s => s.execution_backend !== 'minute_filter'),
     [strategiesQuery.data],
   )
+  const requestedStrategiesParam = searchParams.get('strategy')
+  useEffect(() => {
+    if (!requestedStrategiesParam || strategiesQuery.isPending) return
+    const wanted = requestedStrategiesParam.split(',').map(x => x.trim()).filter(Boolean)
+    const matched = wanted.filter(id => allDailyStrategies.some(s => s.id === id))
+    if (matched.length > 0) {
+      setSelectedStrategyIds(matched)
+      if (matched.length === 1) setSelectedStrategyId(matched[0])
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('strategy')
+    setSearchParams(next, { replace: true })
+  }, [requestedStrategiesParam, strategiesQuery.isPending, allDailyStrategies, searchParams, setSearchParams])
   const archivedStrategyCount = useMemo(
     () => allDailyStrategies.filter(s => s.library?.archived).length,
     [allDailyStrategies],

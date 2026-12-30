@@ -292,6 +292,12 @@ export const QK = {
   // K线策略盲盒训练
   klineTrainingStatus:   ['kline-training', 'status'] as const,
   klineTrainingSessions: ['kline-training', 'sessions'] as const,
+
+  // AI 交易分析与策略提炼
+  tradeAiStatus:         ['trade-ai-analysis', 'status'] as const,
+  tradeAiProfiles:       ['trade-ai-analysis', 'profiles'] as const,
+  tradeAiSessions:       ['trade-ai-analysis', 'sessions'] as const,
+  tradeAiSession:        (id: string) => ['trade-ai-analysis', 'session', id] as const,
 } as const
 
 // ===== SSE 应该 invalidate 的 key 前缀列表 =====

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { ScanSearch, Search, Clock, TrendingUp, Star, Filter, Layers, Network, Sparkles, RefreshCw, Settings2, Store, RotateCcw, X, SlidersHorizontal, ShieldCheck } from 'lucide-react'
@@ -79,6 +79,16 @@ export function Screener() {
   const [showComposite, setShowComposite] = useState(false)
   const strategyPool = useStrategyPool()
   const { pool, addToPool, removeFromPool, prune, metaMap, groups, handleStrategyDeleted, isLoading: poolLoading } = strategyPool
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedStrategy = searchParams.get('strategy')
+  useEffect(() => {
+    if (!requestedStrategy || poolLoading) return
+    if (!pool.includes(requestedStrategy)) addToPool(requestedStrategy)
+    setActiveStrategy(requestedStrategy)
+    const next = new URLSearchParams(searchParams)
+    next.delete('strategy')
+    setSearchParams(next, { replace: true })
+  }, [requestedStrategy, poolLoading, pool, addToPool, searchParams, setSearchParams])
   const [cardSize, setCardSize] = useState<CardSize>(loadCardSize)
   // 日k蜡烛图显示开关（仅当 candle 列可见时才有意义；持久化）
   const [dailyKChartVisible, setDailyKChartVisible] = useState<boolean>(() => storage.screenerCandle.get(true))

@@ -84,6 +84,36 @@ export function Backtest() {
     navigate({ pathname: location.pathname, search: location.search }, { replace: true })
   }, [stateCandidate, location.pathname, location.search, navigate])
 
+  // 深链预选策略: 支持 /backtest?strategy=<id>&entry_fill=...&exit_fill=...&max_positions=...
+  const requestedStrategy = searchParams.get('strategy')
+  useEffect(() => {
+    if (!requestedStrategy) return
+    const cfg: Record<string, any> = { strategy_id: requestedStrategy }
+    const ef = searchParams.get('entry_fill')
+    const xf = searchParams.get('exit_fill')
+    const mp = searchParams.get('max_positions')
+    const ic = searchParams.get('initial_capital')
+    if (ef === 'close_t' || ef === 'open_t+1') cfg.entry_fill = ef
+    if (xf === 'close_t' || xf === 'open_t+1' || xf === 'signal_next_minute') cfg.exit_fill = xf
+    if (mp && Number.isFinite(Number(mp))) cfg.max_positions = Number(mp)
+    if (ic && Number.isFinite(Number(ic))) cfg.initial_capital = Number(ic)
+    setPendingLoad({
+      id: `deeplink_${requestedStrategy}`,
+      name: requestedStrategy,
+      kind: 'strategy',
+      config: cfg,
+      summary: {},
+      created_at: new Date().toISOString(),
+    } as unknown as ResearchCandidate)
+    const next = new URLSearchParams(searchParams)
+    next.delete('strategy')
+    next.delete('entry_fill')
+    next.delete('exit_fill')
+    next.delete('max_positions')
+    next.delete('initial_capital')
+    setSearchParams(next, { replace: true })
+  }, [requestedStrategy, searchParams, setSearchParams])
+
   if (searchParams.has('snapshotJob') || searchParams.has('snapshotNode')) {
     return <SnapshotBacktest jobId={searchParams.get('snapshotJob') ?? ''} nodeId={searchParams.get('snapshotNode') ?? ''} />
   }

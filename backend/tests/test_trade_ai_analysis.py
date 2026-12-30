@@ -1,0 +1,280 @@
+"""Unit tests for app.custom.trade_ai_analysis extension."""
+from __future__ import annotations
+
+import asyncio
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import polars as pl
+import pytest
+
+from app.custom.trade_ai_analysis import analyzer, parser, service, store
+from app.custom.trade_ai_analysis.schemas import (
+    GenerateStrategyRequest,
+    PairedTrade,
+    ParseTradesRequest,
+    TradingProfile,
+)
+
+
+def test_fifo_pair_partial_and_unmatched_sell():
+    rows = [
+        {"row": 1, "date": "2026-10-08", "symbol": "600519.SH", "name": "贵州茅台", "side": "buy", "qty": 200, "price": 1500.0, "fees": 10.0},
+        {"row": 2, "date": "2026-10-12", "symbol": "600519.SH", "name": "贵州茅台", "side": "sell", "qty": 100, "price": 1560.0, "fees": 8.0},
+        {"row": 3, "date": "2026-10-15", "symbol": "600519.SH", "name": "贵州茅台", "side": "sell", "qty": 150, "price": 1530.0, "fees": 12.0},
+    ]
+    paired, open_lots, unmatched = parser.fifo_pair_rows(rows)
+    assert len(paired) == 2
+    assert len(open_lots) == 0
+    # 50 shares unmatched sell: never fabricate buy_price or realized_pnl
+    assert len(unmatched) == 1
+    assert unmatched[0].qty == 50.0
+    assert unmatched[0].sell_price == 1530.0
+
+    # Newest sell first
+    assert paired[0].sell_date == "2026-10-15"
+    assert paired[0].qty == 100.0
+    assert paired[0].realized_pnl_pct == 2.0
+
+    assert paired[1].sell_date == "2026-10-12"
+    assert paired[1].qty == 100.0
+    assert paired[1].realized_pnl_pct == 4.0
+
+
+def test_parse_broker_csv_sandbox_gbk_and_skip_non_trades(tmp_path: Path):
+    csv_content = (
+        "成交日期,证券代码,证券名称,操作,成交数量,成交均价,手续费\n"
+        "20261008,000001,平安银行,证券买入,1000,10.00,5.00\n"
+        "20261009,204001,GC001,逆回购,1000,2.00,0.00\n"
+        "20261014,000001,平安银行,证券卖出,1000,10.80,15.00\n"
+    )
+    res = parser.parse_trades_sandbox(
+        ParseTradesRequest(source="csv", content_text=csv_content),
+        tmp_path,
+    )
+    assert len(res.paired_trades) == 1
+    assert res.skipped_count == 1
+    t = res.paired_trades[0]
+    assert t.symbol == "000001.SZ"
+    assert t.realized_pnl == 780.0
+    assert t.realized_pnl_pct == 8.0
+
+
+def test_privacy_sanitizer_strict_mode_strips_pii_and_yuan():
+    diagnosis = {
+        "summary": {"total_realized_pnl": 12345.0, "total_fees": 88.0, "win_rate_pct": 60.0},
+        "top_wins": [
+            {
+                "symbol": "600519.SH",
+                "name": "贵州茅台",
+                "account": "资金账号1234567890",
+                "realized_pnl": 8888.0,
+                "realized_pnl_pct": 12.5,
+                "fees": 20.0,
+                "qty": 100,
+                "buy_price": 1500.0,
+                "sell_price": 1687.5,
+                "note": "手机号13812345678",
+            }
+        ],
+        "top_losses": [],
+        "monthly_breakdown": [{"month": "2026-10", "total_pnl": 12345.0, "win_rate_pct": 60.0}],
+    }
+    profile = {"id": "pf_x", "initial_capital": 500000.0, "notes": "资金账号:9988776655"}
+    d_out, p_out = parser.sanitize_for_llm(diagnosis, profile, privacy_mode="strict")
+
+    assert "total_realized_pnl" not in d_out["summary"]
+    assert "total_fees" not in d_out["summary"]
+    assert d_out["summary"]["win_rate_pct"] == 60.0
+    assert d_out["top_wins"][0]["symbol"] == "STOCK_01"
+    assert "600519" not in str(d_out)
+    assert "8888" not in str(d_out)
+    assert "13812345678" not in str(d_out)
+    assert "initial_capital" not in p_out
+    assert "9988776655" not in p_out["notes"]
+
+
+def test_analyzer_units_mfe_mae_and_post_exit(tmp_path: Path):
+    bars = pl.DataFrame({
+        "symbol": ["000001.SZ"] * 8,
+        "date": [
+            date(2026, 10, 8), date(2026, 10, 9), date(2026, 10, 12), date(2026, 10, 13),
+            date(2026, 10, 14), date(2026, 10, 15), date(2026, 10, 16), date(2026, 10, 19),
+        ],
+        "open": [10.0, 10.1, 10.5, 10.8, 11.0, 11.2, 11.5, 12.0],
+        "high": [10.2, 10.6, 11.2, 11.0, 11.4, 11.6, 12.1, 12.3],
+        "low": [9.6, 9.9, 10.2, 10.6, 10.9, 11.0, 11.2, 11.8],
+        "close": [10.0, 10.5, 10.8, 10.9, 11.1, 11.4, 11.8, 12.1],
+        "raw_high": [10.2, 10.6, 11.2, 11.0, 11.4, 11.6, 12.1, 12.3],
+        "raw_low": [9.6, 9.9, 10.2, 10.6, 10.9, 11.0, 11.2, 11.8],
+        "raw_close": [10.0, 10.5, 10.8, 10.9, 11.1, 11.4, 11.8, 12.1],
+        # change_pct is decimal ratio (0.0366 == 3.66%)
+        "change_pct": [0.0366, 0.05, 0.028, 0.009, 0.018, 0.027, 0.035, 0.025],
+        "amplitude": [0.06, 0.07, 0.09, 0.04, 0.04, 0.05, 0.08, 0.04],
+        "ma20": [9.5, 9.6, 9.7, 9.8, 9.9, 10.0, 10.1, 10.2],
+        "vol_ratio_5d": [1.5, 1.8, 1.2, 1.0, 1.1, 1.2, 1.3, 1.4],
+        # turnover_rate in enriched is ALREADY percentage (5.0 == 5%)
+        "turnover_rate": [5.0, 6.2, 4.1, 3.5, 3.2, 4.0, 5.1, 4.8],
+        "rsi_14": [55.0, 60.0, 62.0, 63.0, 65.0, 68.0, 70.0, 72.0],
+        "consecutive_limit_ups": [0, 0, 0, 0, 0, 0, 0, 0],
+    })
+    fake_repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        resolve_asset_type=lambda _sym: "stock",
+        get_enriched_range=lambda *_a, **_kw: bars,
+    )
+    trade = PairedTrade(
+        id="pt_1",
+        symbol="000001.SZ",
+        name="平安银行",
+        buy_date="2026-10-08",
+        sell_date="2026-10-12",
+        buy_price=10.0,
+        sell_price=10.8,
+        qty=1000,
+        fees=10.0,
+        realized_pnl=790.0,
+        realized_pnl_pct=8.0,
+    )
+    report = analyzer.diagnose_trades(fake_repo, [trade])
+    assert report["coverage"]["aligned_count"] == 1
+    at = report["aligned_trades"][0]
+    assert at["buy_change_pct"] == 3.66
+    assert at["buy_turnover_rate_pct"] == 5.0  # NOT multiplied by 100
+    assert at["hold_trading_days"] == 2
+    assert at["mfe_pct"] == 12.0  # (11.2 / 10.0 - 1) * 100
+    assert at["mae_pct"] == -4.0  # (9.6 / 10.0 - 1) * 100
+    # sell_date idx=2 (close=10.8); +3d idx=5 (11.4), +5d idx=7 (12.1)
+    assert at["post_3d_return_pct"] == round((11.4 / 10.8 - 1) * 100, 2)
+    assert at["post_5d_return_pct"] == round((12.1 / 10.8 - 1) * 100, 2)
+    assert report["post_exit_stats"]["sold_too_early_rate_pct"] == 100.0
+
+
+def test_analyzer_missing_market_data_never_fabricates_zero(tmp_path: Path):
+    fake_repo = SimpleNamespace(
+        store=SimpleNamespace(data_dir=tmp_path),
+        resolve_asset_type=lambda _sym: "stock",
+        get_enriched_range=lambda *_a, **_kw: pl.DataFrame(),
+        get_persisted_enriched_range=lambda *_a, **_kw: None,
+    )
+    trade = PairedTrade(
+        id="pt_2",
+        symbol="999999.SH",
+        buy_date="2026-10-08",
+        sell_date="2026-10-12",
+        buy_price=10.0,
+        sell_price=9.5,
+        qty=100,
+        realized_pnl=-50.0,
+        realized_pnl_pct=-5.0,
+    )
+    report = analyzer.diagnose_trades(fake_repo, [trade])
+    assert report["coverage"]["aligned_count"] == 0
+    assert report["mfe_mae_stats"]["loss_mae_avg_pct"] is None
+    assert report["post_exit_stats"]["post_5d_avg_pct"] is None
+
+
+def test_store_path_traversal_rejected(tmp_path: Path):
+    with pytest.raises(ValueError):
+        store.get_session(tmp_path, "../evil")
+    with pytest.raises(ValueError):
+        store.save_session(tmp_path, {"id": "../evil", "title": "bad"})
+
+
+def test_generate_strategy_auto_repair_retry(tmp_path: Path):
+    bad_reply = "```python\nimport os\nMETA = {'id': 'ai_ta_test'}\n```"
+    good_reply = '''```python
+import polars as pl
+
+META = {
+    "id": "ai_ta_test12",
+    "name": "测试回踩策略",
+    "description": "测试策略",
+    "tags": ["回踩"],
+    "asset_types": ["stock"],
+    "timeframes": ["1d"],
+    "basic_filter": {"price_min": 5, "exclude_st": True},
+    "params": [],
+    "scoring": {"vol_ratio_5d": 1.0},
+    "order_by": "score",
+    "descending": True,
+    "limit": 50,
+}
+EXECUTION_BACKEND = "polars_expr"
+ENTRY_SIGNALS = []
+EXIT_SIGNALS = []
+STOP_LOSS = -0.06
+MAX_HOLD_DAYS = 10
+
+RULES = """
+1. 收盘价站上 MA20
+2. 量比大于 1
+3. 止损 -6%
+"""
+
+def filter(df: pl.DataFrame, params: dict) -> pl.Expr:
+    return (pl.col("close") > pl.col("ma20")) & (pl.col("vol_ratio_5d") > 1.0)
+```
+```json
+{"name": "测试回踩策略", "description": "测试", "quantified_rules": ["close > ma20"], "manual_notes": []}
+```'''
+
+    req = GenerateStrategyRequest(
+        profile=TradingProfile(),
+        diagnosis={"summary": {"total_paired": 5}},
+        strategy_id="ai_ta_test12",
+        mode="optimized",
+    )
+
+    async def _run():
+        events = []
+        with patch.object(service.ai_provider, "ai_configured", return_value=True), patch.object(
+            service.ai_provider,
+            "generate_ai_text",
+            new=AsyncMock(side_effect=[bad_reply, good_reply]),
+        ):
+            async for evt in service.generate_strategy_stream(req, tmp_path):
+                events.append(evt)
+        return events
+
+    events = asyncio.run(_run())
+    validations = [e for e in events if e["type"] == "validation"]
+    assert len(validations) == 2
+    assert validations[0]["valid"] is False
+    assert validations[1]["valid"] is True
+    result_evt = next(e for e in events if e["type"] == "result")
+    assert result_evt["valid"] is True
+    assert result_evt["risk_summary"]["stop_loss"] == -0.06
+    assert result_evt["risk_summary"]["max_hold_days"] == 10
+
+
+def test_parse_broker_statement_tsv_and_whitespace(tmp_path: Path):
+    tsv_text = (
+        "成交日期\t成交时间\t证券代码\t证券名称\t操作\t成交均价\t成交数量\t成交金额\t佣金\t印花税\t过户费\t发生金额\n"
+        "2026-10-14\t09:42:18\t600036\t招商银行\t买入\t43.20\t600\t25920.00\t6.48\t0.00\t0.26\t-25926.74\n"
+        "2026-11-05\t10:18:45\t000333\t美的集团\t买入\t74.50\t400\t29800.00\t7.45\t0.00\t0.00\t-29807.45\n"
+        "2026-11-19\t14:06:11\t601088\t中国神华\t买入\t49.80\t500\t24900.00\t6.23\t0.00\t0.25\t-24906.48\n"
+        "2026-12-03\t11:04:29\t000063\t中兴通讯\t买入\t26.80\t700\t18760.00\t5.00\t0.00\t0.00\t-18765.00\n"
+        "2026-12-15\t13:52:37\t600036\t招商银行\t卖出\t44.60\t600\t26760.00\t6.69\t13.38\t0.27\t26739.66\n"
+        "2026-12-22\t10:33:50\t000063\t中兴通讯\t买入\t27.10\t900\t24390.00\t6.10\t0.00\t0.00\t-24396.10"
+    )
+    space_text = tsv_text.replace("\t", "  ")
+
+    for content in (tsv_text, space_text):
+        res = parser.parse_trades_sandbox(
+            ParseTradesRequest(source="csv", content_text=content),
+            tmp_path,
+        )
+        assert len(res.paired_trades) == 1
+        assert len(res.open_lots) == 4
+        assert len(res.unmatched_sells) == 0
+        pt = res.paired_trades[0]
+        assert pt.symbol == "600036.SH"
+        assert pt.realized_pnl == 812.92
+        assert pt.realized_pnl_pct == 3.24
+        open_syms = [o.symbol for o in res.open_lots]
+        assert open_syms.count("000333.SZ") == 1
+        assert open_syms.count("601088.SH") == 1
+        assert open_syms.count("000063.SZ") == 2

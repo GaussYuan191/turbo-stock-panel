@@ -7276,6 +7276,122 @@ export const api = {
     }
   },
 
+  // ── AI 交易分析与策略提炼 (/api/custom/trade-ai-analysis) ──
+  tradeAiStatus: () =>
+    request<TradeAIStatus>('/api/custom/trade-ai-analysis/status'),
+
+  tradeAiParseTrades: (req: TradeAIParseRequest) =>
+    request<TradeAIParseResponse>('/api/custom/trade-ai-analysis/parse-trades', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  tradeAiDiagnose: (req: { paired_trades: TradeAIPairedTrade[]; open_lots: TradeAIOpenLot[] }) =>
+    request<TradeAIDiagnosisReport>('/api/custom/trade-ai-analysis/diagnose', {
+      method: 'POST',
+      body: JSON.stringify(req),
+      timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
+    }),
+
+  async *tradeAiAnalyzeStream(
+    req: { diagnosis: TradeAIDiagnosisReport; profile: TradingProfile; privacy_mode: 'strict' | 'standard' },
+    signal?: AbortSignal,
+  ): AsyncGenerator<{
+    type: 'meta' | 'delta' | 'structured' | 'done' | 'error' | 'ping'
+    content?: string
+    markdown?: string
+    consistency_rows?: TradeAIConsistencyRow[]
+    suggestions?: TradeAISuggestion[]
+    privacy_mode?: string
+    model?: string
+    message?: string
+  }> {
+    yield* _streamNdjsonPost('/api/custom/trade-ai-analysis/ai/analyze/stream', req, signal)
+  },
+
+  async *tradeAiGenerateStrategyStream(
+    req: {
+      profile: TradingProfile
+      diagnosis: TradeAIDiagnosisReport
+      accepted_suggestions: TradeAISuggestion[]
+      ai_report_summary?: string
+      mode: 'optimized' | 'faithful'
+      privacy_mode: 'strict' | 'standard'
+      strategy_id?: string
+    },
+    signal?: AbortSignal,
+  ): AsyncGenerator<TradeAIStrategyStreamEvent> {
+    yield* _streamNdjsonPost('/api/custom/trade-ai-analysis/ai/generate-strategy/stream', req, signal)
+  },
+
+  async *tradeAiRefineStrategyStream(
+    req: {
+      strategy_id: string
+      code: string
+      instruction: string
+      history: { role: 'user' | 'assistant'; content: string }[]
+      profile?: TradingProfile
+      mode: 'optimized' | 'faithful'
+    },
+    signal?: AbortSignal,
+  ): AsyncGenerator<TradeAIStrategyStreamEvent> {
+    yield* _streamNdjsonPost('/api/custom/trade-ai-analysis/ai/refine-strategy/stream', req, signal)
+  },
+
+  tradeAiSaveStrategy: (req: {
+    strategy_id: string
+    code: string
+    name: string
+    description: string
+    mode: 'create' | 'update'
+    gen_mode: 'optimized' | 'faithful'
+    research_only: boolean
+    session_id?: string | null
+    pair_strategy_id?: string | null
+  }) =>
+    request<{
+      ok: boolean
+      strategy_id: string
+      path: string
+      research_only: boolean
+      meta: Record<string, any>
+      links: { screener: string; backtest: string; backtest_history: string }
+    }>('/api/custom/trade-ai-analysis/save-strategy', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  tradeAiListProfiles: () =>
+    request<{ profiles: TradingProfile[] }>('/api/custom/trade-ai-analysis/profiles'),
+
+  tradeAiUpsertProfile: (profileId: string, profile: TradingProfile) =>
+    request<{ ok: boolean; profile: TradingProfile }>(`/api/custom/trade-ai-analysis/profiles/${encodeURIComponent(profileId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    }),
+
+  tradeAiDeleteProfile: (profileId: string) =>
+    request<{ ok: boolean }>(`/api/custom/trade-ai-analysis/profiles/${encodeURIComponent(profileId)}`, {
+      method: 'DELETE',
+    }),
+
+  tradeAiListSessions: (limit = 50) =>
+    request<{ sessions: TradeAISessionSummary[] }>(`/api/custom/trade-ai-analysis/sessions?limit=${limit}`),
+
+  tradeAiGetSession: (sessionId: string) =>
+    request<{ session: TradeAISession }>(`/api/custom/trade-ai-analysis/sessions/${encodeURIComponent(sessionId)}`),
+
+  tradeAiSaveSession: (payload: Partial<TradeAISession>) =>
+    request<{ ok: boolean; session: TradeAISession }>('/api/custom/trade-ai-analysis/sessions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  tradeAiDeleteSession: (sessionId: string) =>
+    request<{ ok: boolean }>(`/api/custom/trade-ai-analysis/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+
   async *journalPeriodSummaryStream(days = 20): AsyncGenerator<{
     type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
     window_days?: number
@@ -8505,4 +8621,342 @@ export interface ExternalSystemMeta {
   icon_url: string
   iframe_blocked: boolean
   recommended_mode: ExternalSystemEmbedMode
+}
+
+// ── AI 交易分析与策略提炼类型 ──
+async function* _streamNdjsonPost(path: string, body: unknown, signal?: AbortSignal): AsyncGenerator<any> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const j = JSON.parse(await res.text())
+      detail = j.detail ?? j.message ?? ''
+    } catch { /* ignore */ }
+    const msg = detail || `${res.status} ${res.statusText}`
+    toast(msg, 'error')
+    throw new Error(msg)
+  }
+  if (!res.body) throw new Error('响应无 body')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    const lines = buf.split('\n')
+    buf = lines.pop() ?? ''
+    for (const line of lines) {
+      const s = line.trim()
+      if (!s) continue
+      try { yield JSON.parse(s) } catch { /* ignore */ }
+    }
+  }
+  if (buf.trim()) {
+    try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
+  }
+}
+
+export interface TradeAIStatus {
+  ai_configured: boolean
+  ai_provider: string
+  ai_model: string
+  closed_trades_count: number
+  accounts: string[]
+  enriched_latest_date: string | null
+}
+
+export interface TradeAIManualInput {
+  date: string
+  symbol: string
+  name?: string
+  side: 'buy' | 'sell'
+  qty: number
+  price: number
+  fees?: number
+  note?: string
+}
+
+export interface TradeAIPairedTrade {
+  id: string
+  symbol: string
+  name: string
+  account: string
+  buy_date: string | null
+  sell_date: string | null
+  buy_price: number | null
+  sell_price: number | null
+  qty: number
+  fees: number
+  realized_pnl: number | null
+  realized_pnl_pct: number | null
+  hold_calendar_days: number | null
+  hold_trading_days: number | null
+  r_multiple: number | null
+  source: string
+  note: string
+  buy_change_pct: number | null
+  buy_ma20_bias_pct: number | null
+  buy_vol_ratio_5d: number | null
+  buy_turnover_rate_pct: number | null
+  buy_rsi_14: number | null
+  buy_amplitude_pct: number | null
+  buy_consecutive_limit_ups: number | null
+  buy_regime_state: string | null
+  mfe_pct: number | null
+  mae_pct: number | null
+  post_3d_return_pct: number | null
+  post_5d_return_pct: number | null
+  post_10d_return_pct: number | null
+  price_basis_warning: string | null
+}
+
+export interface TradeAIOpenLot {
+  id: string
+  symbol: string
+  name: string
+  account: string
+  buy_date: string | null
+  cost_price: number
+  qty: number
+  fees: number
+}
+
+export interface TradeAIUnmatchedSell {
+  id: string
+  symbol: string
+  name: string
+  sell_date: string | null
+  sell_price: number
+  qty: number
+  fees: number
+  reason: string
+}
+
+export interface TradeAIParseRequest {
+  source: 'csv' | 'closed_trades' | 'manual'
+  content_text?: string
+  content_base64?: string
+  account?: string
+  start_date?: string
+  end_date?: string
+  include_open_lots?: boolean
+  manual_rows?: TradeAIManualInput[]
+  pair_mode?: 'round_trip' | 'swing_merge'
+}
+
+export interface TradeAIParseResponse {
+  ok: boolean
+  source: string
+  broker_hint: string
+  encoding: string
+  pair_mode: 'round_trip' | 'swing_merge'
+  paired_trades: TradeAIPairedTrade[]
+  open_lots: TradeAIOpenLot[]
+  unmatched_sells: TradeAIUnmatchedSell[]
+  duplicate_count: number
+  skipped_count: number
+  skipped: { row?: number; reason?: string; symbol?: string; name?: string }[]
+  warnings: string[]
+  raw_buy_count: number
+  raw_sell_count: number
+}
+
+export interface TradingProfile {
+  id: string
+  name: string
+  holding_style: 'ultra_short' | 'short_swing' | 'mid_trend' | 'long_term'
+  boards: string[]
+  exclude_st: boolean
+  exclude_new_days: number
+  price_min: number | null
+  price_max: number | null
+  amount_min: number | null
+  market_cap_min: number | null
+  entry_tags: string[]
+  entry_notes: string
+  entry_fill: 'close_t' | 'open_t+1'
+  regime_states: string[]
+  stop_loss_pct: number | null
+  take_profit_pct: number | null
+  trailing_stop_pct: number | null
+  trailing_tp_activate_pct: number | null
+  trailing_tp_drawdown_pct: number | null
+  max_hold_days: number | null
+  exit_tags: string[]
+  exit_notes: string
+  exit_fill: 'close_t' | 'open_t+1'
+  max_positions: number
+  max_exposure_pct: number
+  initial_capital: number
+  optimization_goal: 'win_rate' | 'payoff_ratio' | 'drawdown' | 'sharpe_balanced'
+  forbidden_rules: string[]
+  notes: string
+}
+
+export interface TradeAIFeatureComparison {
+  key: string
+  label: string
+  unit: string
+  win_mean: number | null
+  win_median: number | null
+  loss_mean: number | null
+  loss_median: number | null
+  win_count: number
+  loss_count: number
+}
+
+export interface TradeAIDiagnosisReport {
+  sample_level: 'small' | 'medium' | 'sufficient'
+  summary: {
+    total_paired: number
+    open_lots_count: number
+    win_count: number
+    loss_count: number
+    flat_count: number
+    win_rate_pct: number | null
+    avg_win_pct: number | null
+    avg_loss_pct: number | null
+    payoff_ratio: number | null
+    profit_factor: number | null
+    expectancy_pct: number | null
+    total_realized_pnl: number | null
+    total_fees: number | null
+    fee_ratio_pct: number | null
+    avg_hold_trading_days: number | null
+    avg_win_hold_days: number | null
+    avg_loss_hold_days: number | null
+  }
+  win_vs_loss_features: TradeAIFeatureComparison[]
+  mfe_mae_stats: {
+    win_mae_avg_pct?: number | null
+    win_mae_p20_pct?: number | null
+    loss_mae_avg_pct?: number | null
+    win_mfe_avg_pct?: number | null
+    loss_mfe_avg_pct?: number | null
+    avg_profit_capture_pct?: number | null
+    sample_count?: number
+  }
+  post_exit_stats: {
+    post_3d_avg_pct?: number | null
+    post_5d_avg_pct?: number | null
+    post_10d_avg_pct?: number | null
+    sold_too_early_rate_pct?: number | null
+    dodged_drop_rate_pct?: number | null
+    sample_5d_count?: number
+  }
+  monthly_breakdown: { month: string; count: number; win_rate_pct: number | null; avg_return_pct: number | null; total_pnl: number | null }[]
+  regime_breakdown: { regime: string; count: number; win_rate_pct: number | null; avg_return_pct: number | null; total_pnl: number | null }[]
+  top_wins: TradeAIPairedTrade[]
+  top_losses: TradeAIPairedTrade[]
+  coverage: {
+    aligned_count: number
+    total_count: number
+    missing_date_range: string | null
+    missing_symbols_sample: string[]
+  }
+  warnings: string[]
+  aligned_trades?: TradeAIPairedTrade[]
+}
+
+export interface TradeAIConsistencyRow {
+  dimension: string
+  stated: string
+  actual: string
+  rating: string
+  impact: string
+}
+
+export interface TradeAISuggestion {
+  id: string
+  priority: 'P0' | 'P1' | 'P2'
+  category: string
+  title: string
+  evidence: string
+  action: string
+  quantifiable: boolean
+}
+
+export interface TradeAIStrategyDraft {
+  strategy_id: string
+  mode: 'optimized' | 'faithful'
+  code: string
+  meta: Record<string, any>
+  valid: boolean
+  error: string | null
+  name: string
+  description: string
+  summary?: string
+  quantified_rules: string[]
+  manual_notes: string[]
+  risk_summary: {
+    stop_loss?: number
+    take_profit?: number
+    trailing_stop?: number
+    trailing_take_profit_activate?: number
+    trailing_take_profit_drawdown?: number
+    max_hold_days?: number
+  }
+}
+
+export interface TradeAIStrategyStreamEvent {
+  type: 'meta' | 'status' | 'validation' | 'result' | 'done' | 'error' | 'ping'
+  strategy_id?: string
+  mode?: 'optimized' | 'faithful'
+  message?: string
+  attempt?: number
+  valid?: boolean
+  error?: string | null
+  code?: string
+  meta?: Record<string, any>
+  name?: string
+  description?: string
+  summary?: string
+  quantified_rules?: string[]
+  manual_notes?: string[]
+  risk_summary?: TradeAIStrategyDraft['risk_summary']
+}
+
+export interface TradeAISavedStrategyRef {
+  strategy_id: string
+  name: string
+  gen_mode: 'optimized' | 'faithful'
+  research_only: boolean
+  links: { screener: string; backtest: string; backtest_history: string }
+  saved_at: string
+}
+
+export interface TradeAISessionSummary {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+  paired_count: number
+  win_rate_pct: number | null
+  payoff_ratio: number | null
+  saved_strategies: TradeAISavedStrategyRef[]
+}
+
+export interface TradeAISession {
+  id: string
+  title: string
+  created_at?: string
+  updated_at?: string
+  trade_summary?: Record<string, any>
+  paired_trades: TradeAIPairedTrade[]
+  open_lots: TradeAIOpenLot[]
+  unmatched_sells: TradeAIUnmatchedSell[]
+  profile: TradingProfile
+  diagnosis: TradeAIDiagnosisReport | null
+  ai_report_markdown: string
+  consistency_rows: TradeAIConsistencyRow[]
+  suggestions: TradeAISuggestion[]
+  accepted_suggestion_ids: string[]
+  generated_strategies: Partial<Record<'optimized' | 'faithful', TradeAIStrategyDraft>>
+  saved_strategies: TradeAISavedStrategyRef[]
 }

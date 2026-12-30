@@ -42,7 +42,7 @@ export const RECOMMENDED_NAV_GROUPS: readonly RecommendedNavGroupSpec[] = [
   {
     id: 'group:research-picking',
     label: '选股与研究',
-    pages: ['/screener', '/factors', '/signals', '/stock-analysis', '/financials', '/event-calendar', '/national-team'],
+    pages: ['/screener', '/trade-ai-analysis', '/factors', '/signals', '/stock-analysis', '/financials', '/event-calendar', '/national-team'],
   },
   {
     id: 'group:backtest-training',
@@ -66,6 +66,7 @@ export const canonicalNavId = (id: string) => id.startsWith('/') ? id : `/analys
 export const navPageIds = (node: NavNode) => node.type === 'group' ? node.children.map(x => x.id) : [node.id]
 
 const ANCHORED_AFTER: Record<string, string> = {
+  '/trade-ai-analysis': '/screener',
   '/backtest-history': '/backtest',
   '/overfit-lab': '/backtest-history',
   '/event-calendar': '/stock-analysis',
